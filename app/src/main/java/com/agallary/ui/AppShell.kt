@@ -91,6 +91,7 @@ import com.agallary.ui.screens.TimelineScreen
 import com.agallary.ui.screens.TrashScreen
 import com.agallary.util.AppLog
 import com.agallary.util.Permissions
+import kotlinx.coroutines.launch
 
 /** 页面栈里的目标。用密封类而不是字符串路由：编译期就能发现漏处理的分支。 */
 sealed interface Route {
@@ -107,7 +108,12 @@ sealed interface Route {
          * 查看器也必定是全新的组合，不会复用上一张的 index/状态。
          * 不能用 data class 的 equals 做 key —— 它会逐项比较整个 items 列表。
          */
-        val navToken: Long = System.nanoTime()
+        val navToken: Long = System.nanoTime(),
+        /**
+         * 时间流（索引版面）打开时为点中条目的绝对位置：items 只放点中的那一条，
+         * 查看器按位置从索引读前后（placeholder 下"已加载列表"不完整，不能再传它）。
+         */
+        val timelinePosition: Int? = null
     ) : Route
 
     data object Search : Route
@@ -157,6 +163,8 @@ fun GalleryRoot(vm: GalleryViewModel) {
                 val now = Permissions.granted(context)
                 if (now != granted) AppLog.i("[Perm] 权限状态变化：$granted -> $now")
                 granted = now
+                // 只授权了部分照片时，用户可能刚在系统里改了选择（不一定触发媒体库回调），回来时对账一次
+                if (now && Permissions.partial(context)) vm.requestSync("resume-partial")
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -172,6 +180,8 @@ fun GalleryRoot(vm: GalleryViewModel) {
             }
         )
     } else {
+        // 之前因为没有权限跳过的索引同步，授权后补一次
+        LaunchedEffect(Unit) { vm.onPermissionGranted() }
         AppNavigation(vm, onRequestMore = { launcher.launch(Permissions.requested()) })
     }
 }
@@ -257,6 +267,7 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
             selection = selection,
             onRequestMore = onRequestMore,
             onOpenViewer = { list, index -> stack.add(Route.Viewer(list, index)) },
+            onOpenViewerIndexed = { pos, item -> stack.add(Route.Viewer(listOf(item), 0, timelinePosition = pos)) },
             onOpenAlbum = { stack.add(Route.AlbumDetail(it.id, it.name)) },
             onOpenFolder = { stack.add(Route.FolderDetail(it.bucketId, it.name)) },
             onOpenSearch = { stack.add(Route.Search) },
@@ -329,11 +340,22 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
                         gridState = folderGridStates.getOrPut(r.bucketId) { LazyGridState() }
                     )
 
-                    is Route.Viewer -> AvViewerHost(
-                        items = r.items,
-                        startIndex = r.index,
-                        onBack = { stack.removeAt(stack.lastIndex) }
-                    )
+                    is Route.Viewer -> if (r.timelinePosition != null && r.items.isNotEmpty()) {
+                        IndexedViewerHost(
+                            start = r.items[0],
+                            startPosition = r.timelinePosition,
+                            loadWindow = vm::timelineWindow,
+                            positionOf = vm::timelinePositionOf,
+                            count = vm::timelineCount,
+                            onBack = { stack.removeAt(stack.lastIndex) }
+                        )
+                    } else {
+                        AvViewerHost(
+                            items = r.items,
+                            startIndex = r.index,
+                            onBack = { stack.removeAt(stack.lastIndex) }
+                        )
+                    }
 
                     is Route.Search -> SearchScreen(
                         vm = vm,
@@ -424,6 +446,7 @@ private fun HomeScaffold(
     selection: SelectionController,
     onRequestMore: () -> Unit,
     onOpenViewer: (List<MediaItem>, Int) -> Unit,
+    onOpenViewerIndexed: (Int, MediaItem) -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onOpenFolder: (com.agallary.data.FolderEntry) -> Unit,
     onOpenSearch: () -> Unit,
@@ -436,6 +459,7 @@ private fun HomeScaffold(
     timelineGridState: LazyGridState = rememberLazyGridState()
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     val albums by vm.albums.collectAsStateWithLifecycle()
     val folders by vm.folders.collectAsStateWithLifecycle()
@@ -462,11 +486,12 @@ private fun HomeScaffold(
                     title = { Text("已选择 ${selection.count} 项") },
                     actions = {
                         TextButton(onClick = {
-                            val snapshot = when (tab) {
-                                0 -> vm.lastTimelineSnapshot
-                                else -> vm.lastTimelineSnapshot
+                            // 只有「照片」页有可多选的网格；全选取索引里的全部可见项（不是已加载的那几页）
+                            if (tab == 0) scope.launch {
+                                val all = vm.timelineAll()
+                                if (all.isNotEmpty()) selection.selectAll(all)
+                                AppLog.i("[Select] 全选 ${all.size} 项")
                             }
-                            if (snapshot.isNotEmpty()) selection.selectAll(snapshot)
                         }) { Text("全选") }
                     }
                 )
@@ -603,6 +628,7 @@ private fun HomeScaffold(
                     selection = selection,
                     columns = prefs.gridColumns,
                     onOpen = onOpenViewer,
+                    onOpenIndexed = { pos, item, _ -> onOpenViewerIndexed(pos, item) },
                     gridState = timelineGridState
                 )
                 1 -> AlbumsScreen(
@@ -670,7 +696,7 @@ private fun androidx.compose.foundation.layout.RowScope.SelectionAction(
 /** 日志用的路由简写：Viewer 只打 index/key/令牌，不把整个列表 toString 出来 */
 private fun routeTag(r: Route?): String = when (r) {
     null -> "null"
-    is Route.Viewer -> "Viewer(i=${r.index},key=${r.items.getOrNull(r.index)?.key},n=${r.items.size},tok=${r.navToken % 100000})"
+    is Route.Viewer -> "Viewer(i=${r.index},pos=${r.timelinePosition},key=${r.items.getOrNull(r.index)?.key},n=${r.items.size},tok=${r.navToken % 100000})"
     is Route.AlbumDetail -> "AlbumDetail(${r.id})"
     is Route.FolderDetail -> "FolderDetail(${r.bucketId})"
     else -> r::class.simpleName ?: "?"

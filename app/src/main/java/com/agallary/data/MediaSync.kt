@@ -1,0 +1,233 @@
+package com.agallary.data
+
+import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import android.provider.MediaStore
+import com.agallary.util.AppLog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.time.ZoneId
+
+/**
+ * MediaStore → 本地时间流索引的后台同步。
+ *
+ * 判定顺序（每个外部卷各自判断）：
+ * 1. 索引结构版本 / 时区变了（day 列按本地时区算）、或 MediaStore.getVersion 变了（数据库被重建）→ FULL 全量重建；
+ * 2. API 30+：getGeneration 比上次大 → DELTA，只查 generation_modified > 上次代号 的行，
+ *    已进回收站/待定/不再属于时间流的删掉，其余 upsert；
+ * 3. 删除不会改动幸存行的 generation_modified，所以每次都拿"可见行 _id 列表"与索引对账：
+ *    数量或集合不一致就按 id 差集补删/补加（只取一列，几万行几十毫秒）；
+ * 4. API 29 没有 generation：(行数, MAX(_id), MAX(date_modified)) 签名不一致就全量重建。
+ *
+ * 全程在 IO 线程、串行（Mutex）；结果里 changed=false 时界面什么都不做（不 invalidate、不回顶部）。
+ */
+class MediaSync(
+    private val context: Context,
+    private val repo: MediaStoreRepo,
+    private val index: TimelineIndexStore
+) {
+
+    data class Result(
+        val changed: Boolean,
+        val mode: String,
+        val added: Int,
+        val removed: Int,
+        val tookMs: Long
+    )
+
+    private val mutex = Mutex()
+
+    suspend fun run(reason: String, hiddenUris: Set<String>): Result = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val started = SystemClock.elapsedRealtime()
+            val r = runCatching { syncLocked(hiddenUris) }
+                .onFailure { AppLog.e("[Index] 同步失败（$reason）：${it.message}") }
+                .getOrElse { Stats("ERROR") }
+            val took = SystemClock.elapsedRealtime() - started
+            val result = Result(r.added + r.removed + r.updated > 0 || r.full, r.mode, r.added, r.removed, took)
+            AppLog.i(
+                "[Index] sync reason=$reason mode=${r.mode} ${r.genInfo} +${r.added}/-${r.removed} ~${r.updated} " +
+                    "total=${index.count()} range=${index.rangeLabel()} took=${took}ms changed=${result.changed}"
+            )
+            result
+        }
+    }
+
+    private class Stats(var mode: String = "NOOP") {
+        var added = 0
+        var removed = 0
+        var updated = 0
+        var full = false
+        var genInfo = ""
+    }
+
+    private fun volumes(): List<String> =
+        runCatching { MediaStore.getExternalVolumeNames(context).toList() }
+            .getOrDefault(listOf(MediaStore.VOLUME_EXTERNAL_PRIMARY))
+            .ifEmpty { listOf(MediaStore.VOLUME_EXTERNAL_PRIMARY) }
+
+    private fun syncLocked(hiddenUris: Set<String>): Stats {
+        val s = Stats()
+        val meta = index.metaAll()
+        val tz = ZoneId.systemDefault().id
+        val schemaOk = meta["schema"] == TimelineIndexStore.SCHEMA.toString() && meta["tz"] == tz
+        val vols = volumes()
+
+        // 已拔出的卷：索引里的行一并移除（本地补充项 local 不归 MediaStore 管）
+        val gone = index.volumes().filter { it != TimelineIndexStore.LOCAL_VOLUME && it !in vols }
+        if (gone.isNotEmpty()) {
+            index.write {
+                gone.forEach { v ->
+                    s.removed += clearVolume(v)
+                    removeMeta("ver:$v"); removeMeta("gen:$v"); removeMeta("sig:$v")
+                }
+            }
+            AppLog.i("[Index] 卷已移除：$gone")
+        }
+
+        for (vol in vols) {
+            val version = runCatching {
+                if (Build.VERSION.SDK_INT >= 30) MediaStore.getVersion(context, vol) else MediaStore.getVersion(context)
+            }.getOrNull()
+            val gen = if (Build.VERSION.SDK_INT >= 30) {
+                runCatching { MediaStore.getGeneration(context, vol) }.getOrNull()
+            } else null
+            val storedVer = meta["ver:$vol"]
+            val storedGen = meta["gen:$vol"]?.toLongOrNull()
+
+            val needFull = !schemaOk || version == null || storedVer != version ||
+                (Build.VERSION.SDK_INT >= 30 && (gen == null || storedGen == null || gen < storedGen))
+            if (needFull) {
+                s.mode = "FULL"
+                if (!fullRebuild(vol, version, gen, tz, s)) continue
+                s.genInfo += "[$vol gen=${gen ?: "-"}] "
+                continue
+            }
+
+            if (Build.VERSION.SDK_INT >= 30) {
+                // gen 非空、storedGen 非空，否则上面已经走 FULL
+                if (gen!! > storedGen!!) {
+                    if (s.mode == "NOOP") s.mode = "DELTA"
+                    delta(vol, storedGen, gen, hiddenUris, s)
+                }
+                s.genInfo += "[$vol gen $storedGen→$gen] "
+                reconcileIds(vol, hiddenUris, s)
+            } else {
+                val sig = repo.signature(vol) ?: continue
+                if (sig != meta["sig:$vol"]) {
+                    s.mode = "FULL"
+                    AppLog.i("[Index] API 29 签名变化 $vol：${meta["sig:$vol"]} → $sig，全量重建")
+                    fullRebuild(vol, version, null, tz, s, sig)
+                }
+                s.genInfo += "[$vol sig=$sig] "
+            }
+        }
+        if (s.full) {
+            // 重建后隐藏集合整体回写一次（隐藏是本地标记，MediaStore 不知道）
+            index.write { applyHidden(hiddenUris) }
+        }
+        return s
+    }
+
+    /** 全量重建一个卷：单事务内先删后插，WAL 下读者在提交前一直看到旧数据（不会闪空） */
+    private fun fullRebuild(
+        vol: String,
+        version: String?,
+        gen: Long?,
+        tz: String,
+        s: Stats,
+        signature: String? = null
+    ): Boolean {
+        val t0 = SystemClock.elapsedRealtime()
+        val before = index.countVolume(vol)
+        var n = -1
+        index.write {
+            clearVolume(vol)
+            n = repo.streamTimeline(vol) { item -> upsert(stored(item), hidden = false) }
+            if (n < 0) throw IllegalStateException("MediaStore 查询失败，保留旧索引")
+            setMeta("schema", TimelineIndexStore.SCHEMA.toString())
+            setMeta("tz", tz)
+            version?.let { setMeta("ver:$vol", it) }
+            gen?.let { setMeta("gen:$vol", it.toString()) }
+            (signature ?: if (Build.VERSION.SDK_INT < 30) repo.signature(vol) else null)?.let { setMeta("sig:$vol", it) }
+        }
+        s.full = true
+        s.added += n
+        s.removed += before
+        AppLog.i("[Index] FULL $vol rows=$n (旧 $before) took=${SystemClock.elapsedRealtime() - t0}ms")
+        return true
+    }
+
+    private fun delta(vol: String, since: Long, gen: Long, hiddenUris: Set<String>, s: Stats) {
+        val t0 = SystemClock.elapsedRealtime()
+        var rows = 0
+        index.write {
+            rows = repo.streamChangedSince(vol, since) { item, visible ->
+                if (visible) {
+                    upsert(stored(item), hidden = item.uri.toString() in hiddenUris)
+                    s.updated++
+                } else if (delete(item.volume, item.id)) {
+                    s.removed++
+                }
+            }
+            if (rows < 0) throw IllegalStateException("增量查询失败")
+            setMeta("gen:$vol", gen.toString())
+        }
+        AppLog.i("[Index] DELTA $vol gen $since→$gen rows=$rows took=${SystemClock.elapsedRealtime() - t0}ms")
+    }
+
+    /** 删除对账：MediaStore 可见 id 集合 vs 索引 id 集合，差集补删/补加 */
+    private fun reconcileIds(vol: String, hiddenUris: Set<String>, s: Stats) {
+        val t0 = SystemClock.elapsedRealtime()
+        val live = repo.liveTimelineIds(vol) ?: return
+        val local = index.idsOfVolume(vol)
+        live.sort(); local.sort()
+        if (live.contentEquals(local)) {
+            if (com.agallary.util.AppLog.verbose) {
+                AppLog.d("[Index] 对账一致 $vol n=${live.size} took=${SystemClock.elapsedRealtime() - t0}ms")
+            }
+            return
+        }
+        val missing = ArrayList<Long>()
+        val extra = ArrayList<Long>()
+        var i = 0
+        var j = 0
+        while (i < live.size || j < local.size) {
+            when {
+                j >= local.size || (i < live.size && live[i] < local[j]) -> { missing += live[i]; i++ }
+                i >= live.size || local[j] < live[i] -> { extra += local[j]; j++ }
+                else -> { i++; j++ }
+            }
+        }
+        index.write {
+            extra.forEach { if (delete(vol, it)) s.removed++ }
+            repo.itemsByIds(vol, missing) { item ->
+                upsert(stored(item), hidden = item.uri.toString() in hiddenUris)
+                s.added++
+            }
+        }
+        AppLog.i(
+            "[Index] 对账 $vol live=${live.size} local=${local.size} 补加=${missing.size} 补删=${extra.size} " +
+                "took=${SystemClock.elapsedRealtime() - t0}ms"
+        )
+    }
+
+    /** API 29 的收藏在本地表里，读出时合并；索引里只存系统列，免得取消收藏后残留 */
+    private fun stored(item: MediaItem): MediaItem =
+        if (Build.VERSION.SDK_INT < 30 && item.isFavorite) item.copy(isFavorite = false) else item
+
+    /** 全盘扫描补充项（volume=local）整体替换；关掉扫描时传空列表 */
+    suspend fun replaceLocal(items: List<MediaItem>, hiddenUris: Set<String>): Int = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            index.write {
+                val removed = clearVolume(TimelineIndexStore.LOCAL_VOLUME)
+                items.forEach { if (!it.isAudio) upsert(it, hidden = it.uri.toString() in hiddenUris) }
+                AppLog.i("[Index] 本地补充项替换：-$removed +${items.count { !it.isAudio }}")
+                removed + items.size
+            }
+        }
+    }
+}

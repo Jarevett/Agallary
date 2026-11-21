@@ -37,28 +37,45 @@ class AgallaryApp : Application() {
     }
 
     /**
-     * 缩略图加载器：内存 20% + 磁盘 256MB。
-     * 磁盘缓存是"万级列表滚动不掉帧"的关键——第二次进相册不该再解一遍缩略图。
+     * 缩略图加载器：内存 25% + 兜底缩略图持久缓存（cacheDir/thumbs_v1，上限 512MB）。
+     *
+     * 磁盘缓存由 ThumbnailFetcher 自己读写（Coil 2 只有 HTTP 取图器会用 DiskCache，
+     * 旧的 thumb_cache 目录实际一直是空的）。只存系统缩略图拿不到、要整图解码的那部分
+     * （JXL/TIFF/SVG、系统失败、视频抽帧）；普通图片/视频走 MediaProvider 自己的持久缩略图缓存。
+     * 系统清理 cacheDir 只会让缩略图重新生成，不影响数据。
+     * 内存缓存原先 20% 实测只有 38MB（约 50 张 384 档 ARGB 缩略图），往回滑就要重取；调到 25%。
      */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
     private fun installImageLoader() {
         val loader = ImageLoader.Builder(this)
             // 缩略图并发限到 6：默认并发在几万张的库里会把 CPU/IO 打满，
             // 表现就是网格一直"转圈"、滑动掉帧。
             .dispatcher(kotlinx.coroutines.Dispatchers.IO.limitedParallelism(6))
             .components { add(ThumbnailFetcher.Factory(this@AgallaryApp)) }
-            .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.20).build() }
+            .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).strongReferencesEnabled(true).build() }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("thumb_cache"))
-                    .maxSizeBytes(256L * 1024 * 1024)
+                    .directory(cacheDir.resolve("thumbs_v1"))
+                    .maxSizeBytes(512L * 1024 * 1024)
                     .build()
             }
             .crossfade(false)
             .build()
         Coil.setImageLoader(loader)
-        AppLog.i("[App] 缩略图加载器已装配（内存 20% / 磁盘 256MB）")
+        AppLog.i("[App] 缩略图加载器已装配（内存 25% / 兜底持久缓存 512MB）")
         // 内存缓存的实际上限取决于 memoryClass，按实测值记录，别再靠估算
         AppLog.i("[Coil] memCacheMax=${(loader.memoryCache?.maxSize ?: 0) / 1024 / 1024}MB")
+        // 旧版的空缓存目录（从没写进过东西），后台删掉
+        Thread {
+            // 先在后台把磁盘缓存的 journal 读进来：DiskLruCache 第一次访问时同步初始化，
+            // 放在首屏缩略图请求里做的话，实测 debug 包首屏前几张要多等 200ms+
+            runCatching { loader.diskCache?.openSnapshot("th:warmup")?.close() }
+            runCatching { cacheDir.resolve("thumb_cache").takeIf { it.exists() }?.deleteRecursively() }
+            val dir = cacheDir.resolve("thumbs_v1")
+            val bytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            val files = dir.walkTopDown().count { it.isFile }
+            AppLog.i("[Thumb] 持久缓存现有 ${files} 个文件 ${bytes / 1024 / 1024}MB")
+        }.apply { priority = Thread.MIN_PRIORITY }.start()
     }
 
     companion object {
@@ -71,6 +88,8 @@ class AgallaryApp : Application() {
 class AppContainer(context: Context) {
     val albums = AlbumStore(context.applicationContext)
     val repo = MediaStoreRepo(context.applicationContext, albums)
+    /** 时间流持久索引（timeline_index.db），进程内单例 */
+    val timelineIndex = com.agallary.data.TimelineIndexStore(context.applicationContext)
     val settings = SettingsStore(context.applicationContext)
     val imageRouter = ImageRouter(AvifDecoder())
     val appContext = context.applicationContext

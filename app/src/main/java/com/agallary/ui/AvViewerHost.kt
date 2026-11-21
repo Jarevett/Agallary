@@ -55,8 +55,6 @@ fun AvViewerHost(
         LaunchedEffect(Unit) { onBack() }
         return
     }
-    val context = LocalContext.current
-    val avVm: AppViewModel = viewModel()
     // 必须以 (items, startIndex) 为 key：退出动画还没播完就点开下一张时，
     // 这个组合可能被复用，不带 key 的 remember 会留住上一张的 index。
     var index by remember(items, startIndex) { mutableIntStateOf(startIndex.coerceIn(0, items.lastIndex)) }
@@ -68,6 +66,92 @@ fun AvViewerHost(
             AppLog.d("[Viewer] startIndex=$startIndex index=$index key=${item.key} name=${item.name} n=${items.size}")
         }
     }
+    ViewerBody(
+        item = item,
+        canPrev = index > 0,
+        canNext = index < items.lastIndex,
+        onPrev = { if (index > 0) index-- },
+        onNext = { if (index < items.lastIndex) index++ },
+        onBack = onBack
+    )
+}
+
+/**
+ * 时间流（索引）里打开：路由只带"点中的那条 + 它的绝对位置"，左右翻页按位置从索引读一小段。
+ *
+ * 开了 placeholder 后，网格里大部分位置并没有加载，不能再把"已加载列表"传给查看器；
+ * 快速滚动到 2021 年点开一张，也只需要这一条和位置。点中的那条直接显示（不等任何查询），
+ * 打开后先用 (卷, id) 在索引里校准位置（打开前后可能刚好同步进新照片），再按需读前后窗口。
+ */
+@Composable
+fun IndexedViewerHost(
+    start: MediaItem,
+    startPosition: Int,
+    loadWindow: suspend (from: Int, count: Int) -> List<MediaItem>,
+    positionOf: suspend (MediaItem) -> Int?,
+    count: suspend () -> Int,
+    onBack: () -> Unit
+) {
+    val cache = remember(start.key, startPosition) { androidx.compose.runtime.mutableStateMapOf(startPosition to start) }
+    var position by remember(start.key, startPosition) { mutableIntStateOf(startPosition) }
+    var total by remember(start.key, startPosition) { mutableIntStateOf(startPosition + 1) }
+    var calibrated by remember(start.key, startPosition) { mutableStateOf(false) }
+
+    LaunchedEffect(start.key, startPosition) {
+        val actual = positionOf(start) ?: startPosition
+        total = count().coerceAtLeast(actual + 1)
+        if (actual != startPosition) {
+            cache.clear()
+            cache[actual] = start
+            position = actual
+        }
+        calibrated = true
+        AppLog.i("[Viewer] indexed start key=${start.key} pos=$startPosition→$actual total=$total")
+    }
+    // 当前位置附近没缓存就读一段（前后各 30 条），翻页不等待
+    LaunchedEffect(position, calibrated) {
+        if (!calibrated) return@LaunchedEffect
+        val need = (position - 1..position + 1).filter { it in 0 until total && it !in cache }
+        if (need.isEmpty()) return@LaunchedEffect
+        val from = (position - 30).coerceAtLeast(0)
+        loadWindow(from, 61).forEachIndexed { i, m -> cache.putIfAbsent(from + i, m) }
+    }
+    val item = cache[position]
+    if (item == null) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White, strokeWidth = 2.dp)
+        }
+        return
+    }
+    LaunchedEffect(item.key) {
+        if (AppLog.verbose) AppLog.d("[Viewer] indexed position=$position key=${item.key} name=${item.name} total=$total")
+    }
+    ViewerBody(
+        item = item,
+        canPrev = position > 0,
+        canNext = position < total - 1,
+        onPrev = { if (position > 0) position-- },
+        onNext = { if (position < total - 1) position++ },
+        onBack = onBack
+    )
+}
+
+/** 查看器本体：一条媒体 + 屏幕边缘滑动翻页 */
+@Composable
+private fun ViewerBody(
+    item: MediaItem,
+    canPrev: Boolean,
+    canNext: Boolean,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val avVm: AppViewModel = viewModel()
+    val latestPrev by androidx.compose.runtime.rememberUpdatedState(onPrev)
+    val latestNext by androidx.compose.runtime.rememberUpdatedState(onNext)
+    val latestCanPrev by androidx.compose.runtime.rememberUpdatedState(canPrev)
+    val latestCanNext by androidx.compose.runtime.rememberUpdatedState(canNext)
 
     var mediaInfo by remember(item.key) { mutableStateOf<MediaInfo?>(null) }
     var decision by remember(item.key) { mutableStateOf<MediaCapability.Decision?>(null) }
@@ -100,7 +184,7 @@ fun AvViewerHost(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(index, items.size) {
+            .pointerInput(Unit) {
                 // 只在屏幕左右边缘起手时接管，中间区域完全不碰
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -126,8 +210,8 @@ fun AvViewerHost(
                     } while (pressed)
 
                     if (pointers == 1 && abs(dx) > 56.dp.toPx() && abs(dx) > abs(dy) * 1.2f) {
-                        if (dx > 0 && index > 0) index--
-                        else if (dx < 0 && index < items.lastIndex) index++
+                        if (dx > 0 && latestCanPrev) latestPrev()
+                        else if (dx < 0 && latestCanNext) latestNext()
                     }
                 }
             }

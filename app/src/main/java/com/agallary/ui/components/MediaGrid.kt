@@ -75,10 +75,12 @@ import android.graphics.drawable.BitmapDrawable
 import coil.memory.MemoryCache
 import coil.request.SuccessResult
 import com.agallary.util.ThumbnailFetcher
+import com.agallary.util.ThumbStats
 import coil.request.ImageRequest
 import coil.request.ImageResult
 import coil.size.Precision
 import com.agallary.data.MediaItem
+import com.agallary.data.TimelineLayout
 import com.agallary.ui.SelectionController
 import com.agallary.data.thumbUri
 import com.agallary.util.AppLog
@@ -370,33 +372,35 @@ fun MediaGrid(
         }
 
         if (chipLabel.isNotBlank()) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-                shadowElevation = 8.dp,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset {
-                        IntOffset(
-                            x = -with(density) { 64.dp.roundToPx() },
-                            y = chipY.roundToInt().coerceAtLeast(0)
-                        )
-                    }
-            ) {
-                Text(
-                    chipLabel,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                )
-            }
+            ScrubChip(chipLabel, chipY, Modifier.align(Alignment.TopEnd))
         }
 
         if (entries.size > fastScrollThreshold) {
+            // 年份分界：每个年份第一条记录在列表中的位置。上万条目的遍历放到后台线程算。
+            val yearMarks by produceState(initialValue = emptyList<Pair<Float, Int>>(), entries) {
+                value = withContext(Dispatchers.Default) {
+                    val marks = ArrayList<Pair<Float, Int>>()
+                    var lastYear = Int.MIN_VALUE
+                    val denom = (entries.size - 1).coerceAtLeast(1)
+                    entries.forEachIndexed { i, e ->
+                        if (e is GridEntry.Header && e.year != lastYear) {
+                            lastYear = e.year
+                            if (e.year > 0) marks += (i.toFloat() / denom) to e.year
+                        }
+                    }
+                    marks
+                }
+            }
             FastScroller(
-                entries = entries,
+                rowCount = entries.size,
+                yearMarks = yearMarks,
+                labelAt = { index ->
+                    when (val e = latestEntries.getOrNull(index)) {
+                        is GridEntry.Header -> if (e.year > 0) "${e.year}年" else "未知"
+                        is GridEntry.Cell -> Fmt.year(e.item.timelineTime)
+                        null -> ""
+                    }
+                },
                 gridState = gridState,
                 onScrub = { label, y ->
                     chipLabel = label
@@ -413,8 +417,181 @@ fun MediaGrid(
     }
 }
 
+/**
+ * 时间流网格（索引版面驱动）。
+ *
+ * 与 [MediaGrid] 的区别：条目不再由"已加载的列表"推出，而是由 [TimelineLayout]（按天直方图）决定，
+ * 冷启动第一帧就有全部组头和格子位置（2021 年也在），未加载的格子画占位色块；
+ * 访问 items[位置] 本身就是 Paging 的加载提示，远处的位置由 jumping 直接跳读，不需要自定义预取。
+ * 快速滚动条的年份刻度和气泡文字也来自版面，拖到底立刻是最早的年份。
+ */
 @Composable
-private fun DayHeader(entry: GridEntry.Header) {
+fun TimelineGrid(
+    items: LazyPagingItems<MediaItem>,
+    layout: TimelineLayout,
+    columns: Int,
+    selection: SelectionController,
+    onOpen: (position: Int, item: MediaItem) -> Unit,
+    modifier: Modifier = Modifier,
+    gridState: LazyGridState = rememberLazyGridState(),
+    contentPadding: PaddingValues = PaddingValues(2.dp),
+    fastScrollThreshold: Int = 40,
+    emptyContent: @Composable () -> Unit = {}
+) {
+    val density = LocalDensity.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val thumbPx = with(density) {
+        ((screenWidthDp.dp - 4.dp) / columns).toPx().roundToInt().coerceIn(120, 720)
+    }
+    val latestOnOpen by rememberUpdatedState(onOpen)
+
+    var chipLabel by remember { mutableStateOf("") }
+    var chipY by remember { mutableFloatStateOf(0f) }
+    var chipTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(chipTick) {
+        if (chipLabel.isNotBlank()) {
+            delay(700)
+            chipLabel = ""
+        }
+    }
+
+    // 【仅调试版】版面变化（同步增删）后 1.5 秒内记录首个可见条目，确认网格按 key 停在原位
+    if (AppLog.verbose) {
+        LaunchedEffect(layout) {
+            kotlinx.coroutines.withTimeoutOrNull(1500) {
+                snapshotFlow {
+                    val first = gridState.layoutInfo.visibleItemsInfo.firstOrNull()
+                    Triple(gridState.firstVisibleItemIndex, first?.key, items.itemCount)
+                }.distinctUntilChanged().collect { (i, k, n) ->
+                    AppLog.d("[Grid] after-layout first=$i key=$k rows=${layout.rowCount} itemCount=$n")
+                }
+            }
+        }
+    }
+
+    Box(modifier.fillMaxSize()) {
+        if (layout.isEmpty) {
+            emptyContent()
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                state = gridState,
+                contentPadding = contentPadding,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(
+                    count = layout.rowCount,
+                    key = { row ->
+                        val pos = layout.positionOfRow(row)
+                        if (pos < 0) "h-${layout.days[layout.dayIndexOfRow(row)]}"
+                        // 已加载用真实 key（插入新照片时 LazyGrid 能按 key 保持位置）；占位用位置 key
+                        else (if (pos < items.itemCount) items.peek(pos)?.key else null) ?: "p-$pos"
+                    },
+                    span = { row -> if (layout.positionOfRow(row) < 0) GridItemSpan(maxLineSpan) else GridItemSpan(1) },
+                    contentType = { row -> if (layout.positionOfRow(row) < 0) "header" else "cell" }
+                ) { row ->
+                    val pos = layout.positionOfRow(row)
+                    if (pos < 0) {
+                        val k = layout.dayIndexOfRow(row)
+                        val day = layout.days[k]
+                        val label = remember(day) { TimelineLayout.dayLabel(day) }
+                        DayHeader(label, layout.counts[k])
+                    } else {
+                        // items[pos] 会发加载提示；版面比分页数据新（刚同步完）时越界的位置只画占位
+                        val item = if (pos < items.itemCount) items[pos] else null
+                        if (item == null) {
+                            PlaceholderCell()
+                        } else {
+                            val onClick = remember(item.key, pos) {
+                                {
+                                    if (selection.active) selection.toggle(item)
+                                    else latestOnOpen(pos, item)
+                                }
+                            }
+                            val onLongClick = remember(item.key) { { selection.enter(item) } }
+                            MediaCell(
+                                item = item,
+                                selection = selection,
+                                thumbSize = thumbPx,
+                                onClick = onClick,
+                                onLongClick = onLongClick
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (chipLabel.isNotBlank()) {
+            ScrubChip(chipLabel, chipY, Modifier.align(Alignment.TopEnd))
+        }
+
+        if (layout.rowCount > fastScrollThreshold) {
+            val yearMarks = remember(layout) { layout.yearMarks() }
+            FastScroller(
+                rowCount = layout.rowCount,
+                yearMarks = yearMarks,
+                labelAt = { row -> layout.scrubLabel(row) },
+                gridState = gridState,
+                onScrub = { label, y ->
+                    chipLabel = label
+                    chipY = y
+                    chipTick++
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(40.dp)
+                    .padding(vertical = 12.dp)
+            )
+        }
+    }
+}
+
+/** 未加载格子的占位：与格子同尺寸的底色块，不起任何协程 */
+@Composable
+private fun PlaceholderCell() {
+    Box(
+        Modifier
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(2.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+    )
+}
+
+/** 快速滚动条旁的年份/月份气泡 */
+@Composable
+private fun ScrubChip(label: String, y: Float, modifier: Modifier) {
+    val density = LocalDensity.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+        shadowElevation = 8.dp,
+        modifier = modifier.offset {
+            IntOffset(
+                x = -with(density) { 64.dp.roundToPx() },
+                y = y.roundToInt().coerceAtLeast(0)
+            )
+        }
+    ) {
+        Text(
+            label,
+            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+        )
+    }
+}
+
+@Composable
+private fun DayHeader(entry: GridEntry.Header) = DayHeader(entry.label, entry.count)
+
+@Composable
+private fun DayHeader(label: String, count: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -422,12 +599,12 @@ private fun DayHeader(entry: GridEntry.Header) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = entry.label,
+            text = label,
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold
         )
         Text(
-            text = "  ${entry.count}",
+            text = "  $count",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -457,7 +634,9 @@ private data class PrefetchSignal(
  */
 @Composable
 private fun FastScroller(
-    entries: List<GridEntry>,
+    rowCount: Int,
+    yearMarks: List<Pair<Float, Int>>,
+    labelAt: (Int) -> String,
     gridState: LazyGridState,
     modifier: Modifier = Modifier,
     onScrub: (String, Float) -> Unit = { _, _ -> }
@@ -467,7 +646,8 @@ private fun FastScroller(
     var dragging by remember { mutableStateOf(false) }
     var frac by remember { mutableFloatStateOf(0f) }
     var targetIndex by remember { mutableIntStateOf(-1) }
-    val latestEntries by rememberUpdatedState(entries)
+    val latestCount by rememberUpdatedState(rowCount)
+    val latestLabelAt by rememberUpdatedState(labelAt)
     val latestOnScrub by rememberUpdatedState(onScrub)
 
     val density = LocalDensity.current
@@ -476,22 +656,6 @@ private fun FastScroller(
     val glowPx = with(density) { 12.dp.toPx() }
     val tickPx = with(density) { 7.dp.toPx() }
     val colors = MaterialTheme.colorScheme
-
-    // 年份分界：每个年份第一条记录在列表中的位置。上万条目的遍历放到后台线程算。
-    val yearMarks by produceState(initialValue = emptyList<Pair<Float, Int>>(), entries) {
-        value = withContext(Dispatchers.Default) {
-            val marks = ArrayList<Pair<Float, Int>>()
-            var lastYear = Int.MIN_VALUE
-            val denom = (entries.size - 1).coerceAtLeast(1)
-            entries.forEachIndexed { i, e ->
-                if (e is GridEntry.Header && e.year != lastYear) {
-                    lastYear = e.year
-                    if (e.year > 0) marks += (i.toFloat() / denom) to e.year
-                }
-            }
-            marks
-        }
-    }
 
     // 拖动跳转：按帧取最新目标，下标没变就不滚
     LaunchedEffect(gridState) {
@@ -517,19 +681,14 @@ private fun FastScroller(
     }
 
     fun scrub(y: Float) {
-        val list = latestEntries
-        if (list.isEmpty()) return
+        val n = latestCount
+        if (n <= 0) return
         val track = trackH.toFloat().coerceAtLeast(1f)
         val thumb = thumbHeight()
         val travel = (track - thumb).coerceAtLeast(1f)
         frac = ((y - thumb / 2f) / travel).coerceIn(0f, 1f)
-        val index = (frac * (list.size - 1)).roundToInt().coerceIn(0, list.size - 1)
-        val text = when (val e = list.getOrNull(index)) {
-            is GridEntry.Header -> if (e.year > 0) "${e.year}年" else "未知"
-            is GridEntry.Cell -> Fmt.year(e.item.timelineTime)
-            null -> ""
-        }
-        latestOnScrub(text, frac * (trackH - thumb).coerceAtLeast(1f))
+        val index = (frac * (n - 1)).roundToInt().coerceIn(0, n - 1)
+        latestOnScrub(latestLabelAt(index), frac * (trackH - thumb).coerceAtLeast(1f))
         targetIndex = index
     }
 
@@ -703,18 +862,26 @@ private fun CellThumbnail(item: MediaItem, thumbSize: Int) {
     val bucket = ThumbnailFetcher.bucket(thumbSize, thumbSize)
     val cacheKey = remember(item.key, item.dateModified, bucket) { thumbCacheKey(item, bucket) }
     var bitmap by remember(cacheKey) {
-        mutableStateOf(loader.memoryCache?.get(MemoryCache.Key(cacheKey))?.bitmap)
+        mutableStateOf(
+            loader.memoryCache?.get(MemoryCache.Key(cacheKey))?.bitmap?.also { ThumbStats.memoryHit() }
+        )
     }
     if (bitmap == null) {
         LaunchedEffect(cacheKey) {
+            val started = SystemClock.elapsedRealtime()
             val request = ImageRequest.Builder(context)
                 // images/video 集合 Uri：能拿到 MediaProvider 的持久缩略图缓存
                 .data(item.thumbUri)
                 .size(thumbSize)
                 .precision(Precision.INEXACT)
                 .memoryCacheKey(cacheKey)
+                // 同一个 key 也作持久缓存 key：重启后直接读磁盘上的小 JPEG，不再重新生成
+                .diskCacheKey(cacheKey)
                 .build()
             val result = loader.execute(request)
+            if (result is SuccessResult) {
+                ThumbStats.loaded(ThumbStats.consumeDiskHit(cacheKey), SystemClock.elapsedRealtime() - started)
+            }
             bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
         }
     }

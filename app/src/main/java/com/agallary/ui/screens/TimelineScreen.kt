@@ -23,12 +23,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.agallary.data.MediaItem
-import com.agallary.data.thumbUri
-import kotlinx.coroutines.flow.first
 import com.agallary.ui.GalleryViewModel
 import com.agallary.ui.SelectionController
 import com.agallary.ui.components.EmptyState
 import com.agallary.ui.components.MediaGrid
+import com.agallary.ui.components.TimelineGrid
+import com.agallary.ui.TimelineState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
  * 时间流。
@@ -44,33 +45,14 @@ fun TimelineScreen(
     selection: SelectionController,
     columns: Int,
     onOpen: (List<MediaItem>, Int) -> Unit,
+    /** 索引版面下的打开：带绝对位置与总数，查看器从索引按位置翻页 */
+    onOpenIndexed: (position: Int, item: MediaItem, total: Int) -> Unit,
     gridState: LazyGridState = rememberLazyGridState()
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val items = vm.timeline.collectAsLazyPagingItems()
-    val list = items.itemSnapshotList.items
+    val state by vm.timelineState.collectAsStateWithLifecycle()
 
-    LaunchedEffect(list) { vm.lastTimelineSnapshot = list }
-
-    // 打开回调保持同一个实例，内部总是读最新的列表；不必每次重组都给网格一个新 lambda
-    val latestList by rememberUpdatedState(list)
+    val latestOnOpenIndexed by rememberUpdatedState(onOpenIndexed)
     val latestOnOpen by rememberUpdatedState(onOpen)
-    val openCb = remember { { i: Int -> latestOnOpen(latestList, i) } }
-
-    // 【仅调试版】一次性探针：同一个 id 用 files / images 两种 Uri 取系统缩略图的耗时
-    if (com.agallary.util.AppLog.verbose) {
-        LaunchedEffect(Unit) {
-            val probe = androidx.compose.runtime.snapshotFlow { latestList }
-                .first { l -> l.size > 350 }
-                .drop(300)
-                .firstOrNull { it.mediaType == android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE }
-            if (probe != null) {
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.agallary.util.ThumbnailFetcher.probeOnce(context, probe.uri, probe.thumbUri)
-                }
-            }
-        }
-    }
 
     val haptics = LocalHapticFeedback.current
     val currentColumns by rememberUpdatedState(columns)
@@ -127,21 +109,78 @@ fun TimelineScreen(
                 }
             }
     ) {
-        MediaGrid(
-            items = items,
-            columns = columns,
-            selection = selection,
-            onOpen = openCb,
-            gridState = gridState,
-            fastScrollThreshold = 40,
-            emptyContent = {
-                EmptyState(
-                    title = "还没有照片",
-                    subtitle = "如果系统相册里有照片，请检查权限是否只授予了「部分照片」。",
-                    actionLabel = "刷新",
-                    onAction = { vm.refresh() }
+        when (val st = state) {
+            is TimelineState.Ready -> {
+                val items = vm.timeline.collectAsLazyPagingItems()
+                // 冷启动打点：索引版面 + 第一页数据都到位后的第一帧（相对进程启动），每个进程只记一次
+                if (!firstContentFrameLogged && items.itemCount > 0 && items.peek(0) != null) {
+                    LaunchedEffect(Unit) {
+                        firstContentFrameLogged = true
+                        androidx.compose.runtime.withFrameNanos { }
+                        val since = android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()
+                        com.agallary.util.AppLog.i(
+                            "[Index] first content frame +${since}ms since process start (total=${st.layout.total})"
+                        )
+                    }
+                }
+                val openCb = remember {
+                    { pos: Int, item: MediaItem -> latestOnOpenIndexed(pos, item, items.itemCount) }
+                }
+                // 版面与分页数据必须同一帧切换：同步增删后版面先到、新数据晚一两帧才到，
+                // 中间那帧"新版面 + 旧数据"的 key 是错位的，LazyGrid 按 key 追位置会漂一行。
+                // 所以新版面先压着，等分页条数对上了（新数据到了）再一起换；条数没变的更新直接换。
+                val holder = remember { LayoutHolder() }
+                val layout = when {
+                    holder.shown == null || items.itemCount == st.layout.total || items.itemCount == 0 ->
+                        st.layout.also { holder.shown = it }
+                    else -> holder.shown!!
+                }
+                TimelineGrid(
+                    items = items,
+                    layout = layout,
+                    columns = columns,
+                    selection = selection,
+                    onOpen = openCb,
+                    gridState = gridState,
+                    fastScrollThreshold = 40,
+                    emptyContent = { EmptyContent(vm) }
                 )
             }
-        )
+            is TimelineState.NoIndex -> {
+                // 首次安装：索引第一次全量建立期间，用 MediaStore 分页先出首屏
+                val items = vm.timelineFallback.collectAsLazyPagingItems()
+                val list = items.itemSnapshotList.items
+                LaunchedEffect(list) { vm.lastTimelineSnapshot = list }
+                val latestList by rememberUpdatedState(list)
+                val openCb = remember { { i: Int -> latestOnOpen(latestList, i) } }
+                MediaGrid(
+                    items = items,
+                    columns = columns,
+                    selection = selection,
+                    onOpen = openCb,
+                    gridState = gridState,
+                    fastScrollThreshold = 40,
+                    emptyContent = { EmptyContent(vm) }
+                )
+            }
+            TimelineState.Loading -> Unit
+        }
     }
+}
+
+private var firstContentFrameLogged = false
+
+/** 当前网格正在用的版面（普通对象，不触发重组） */
+private class LayoutHolder {
+    var shown: com.agallary.data.TimelineLayout? = null
+}
+
+@Composable
+private fun EmptyContent(vm: GalleryViewModel) {
+    EmptyState(
+        title = "还没有照片",
+        subtitle = "如果系统相册里有照片，请检查权限是否只授予了「部分照片」。",
+        actionLabel = "刷新",
+        onAction = { vm.refresh() }
+    )
 }

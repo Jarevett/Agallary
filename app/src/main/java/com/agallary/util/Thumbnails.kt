@@ -14,6 +14,7 @@ import android.provider.MediaStore
 import android.util.Size
 import coil.ImageLoader
 import coil.decode.DataSource
+import coil.disk.DiskCache
 import coil.fetch.DrawableResult
 import coil.fetch.FetchResult
 import coil.fetch.Fetcher
@@ -22,6 +23,7 @@ import coil.size.pxOrElse
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 
@@ -40,13 +42,22 @@ import kotlin.math.max
  *
  * 取消：格子滑出屏幕后 Coil 会取消协程。各级解码都是阻塞调用，
  * 所以每级之前检查一次取消，并把 CancellationSignal 传给 loadThumbnail，让系统侧也能中止。
+ *
+ * 持久缓存（重启后不再重新生成）：Coil 2 只有 HTTP 取图器会读写 DiskCache，自定义 Fetcher 返回
+ * DrawableResult 时磁盘缓存永远是空的。这里自己做：
+ * · key = 请求的 diskCacheKey（th:v1:卷:id:修改时间:尺寸档位，见 thumbCacheKey），文件改了 key 就变；
+ * · 命中：BitmapFactory 直接解这张小图，返回 DrawableResult；
+ * · 未命中：照旧走三级策略；只有兜底档（非 system）的结果才写盘——system 档已经由 MediaProvider 持久缓存，
+ *   images/video 集合 Uri 冷启动直接命中它（实测数据见 fetch() 里的注释与 docs）。
+ * 测量开关：`adb shell setprop log.tag.AgallaryNoThumbDisk D` 关闭磁盘缓存（读写都跳过），用来对比冷启动耗时。
  */
+@OptIn(coil.annotation.ExperimentalCoilApi::class)
 class ThumbnailFetcher(
     private val context: Context,
     private val uri: Uri,
     private val options: Options,
-    /** 后续持久缓存要用（磁盘缓存/键），先保留引用 */
-    @Suppress("unused") private val imageLoader: ImageLoader
+    /** 取它的 diskCache 做持久缩略图缓存 */
+    private val imageLoader: ImageLoader
 ) : Fetcher {
 
     /** 请求尺寸归到固定档位：同一张图在 3/4/5 列之间切换时能命中同一份缓存 */
@@ -56,6 +67,21 @@ class ThumbnailFetcher(
 
     override suspend fun fetch(): FetchResult? {
         val started = SystemClock.elapsedRealtime()
+        val key = options.diskCacheKey
+        val disk: DiskCache? = if (diskEnabled && key != null) imageLoader.diskCache else null
+        if (disk != null && options.diskCachePolicy.readEnabled) {
+            // 命中：自己用 BitmapFactory 解这张小 JPEG（几毫秒）。不交给 Coil 的解码链（SourceResult）：
+            // 实测那条路（EXIF 读取 + 硬件位图分配 + 解码信号量）端到端 p50 165ms，比系统缩略图还慢。
+            readDisk(disk, key!!)?.let { bmp ->
+                ThumbStats.diskHit(key, SystemClock.elapsedRealtime() - started)
+                bmp.prepareToDraw()
+                return DrawableResult(
+                    drawable = BitmapDrawable(context.resources, bmp),
+                    isSampled = true,
+                    dataSource = DataSource.DISK
+                )
+            }
+        }
         val signal = CancellationSignal()
         val handle = coroutineContext.job.invokeOnCompletion { if (it != null) signal.cancel() }
         var tier = "system"
@@ -84,6 +110,16 @@ class ThumbnailFetcher(
             AppLog.w("[Thumb] 缩略图失败：$uri")
             return null
         }
+        // 只缓存"兜底解码"出来的缩略图：system 档本身就是 MediaProvider 的持久缓存，
+        // 实测（benchmark 包冷启动）系统档 fetch 12–14ms，自家磁盘命中 20–22ms、端到端 p50 34–47ms vs 42ms，
+        // 再存一份没有收益还白占几百 MB；兜底档（JXL/TIFF/SVG、系统缩略图失败、视频抽帧）每次都要整图解码，才值得存。
+        if (disk != null && tier != "system" && options.diskCachePolicy.writeEnabled) {
+            // 写盘不占加载时间：交给后台单线程，队列满了就丢（下次生成时再写）
+            val k = key!!
+            val px = targetPx
+            DiskIo.diskWriter.execute { DiskIo.writeDisk(disk, k, bitmap, px) }
+        }
+        ThumbStats.generated(tier, SystemClock.elapsedRealtime() - started)
         // 在 IO 线程上预先准备绘制（触发异步纹理上传），避免首帧上屏时卡在 RenderThread
         bitmap.prepareToDraw()
         if (AppLog.verbose && sampleCounter.incrementAndGet() % 20 == 0) {
@@ -97,6 +133,67 @@ class ThumbnailFetcher(
             isSampled = true,
             dataSource = DataSource.DISK
         )
+    }
+
+    /** 读持久缓存：快照打开期间读完再关，避免读到一半被 LRU 清掉 */
+    private fun readDisk(disk: DiskCache, key: String): Bitmap? {
+        val snapshot = runCatching { disk.openSnapshot(key) }.getOrNull() ?: return null
+        return try {
+            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            BitmapFactory.decodeFile(snapshot.data.toFile().path, opts)
+        } catch (t: Throwable) {
+            null
+        } finally {
+            runCatching { snapshot.close() }
+        }
+    }
+
+    private object DiskIo {
+        /**
+         * 写持久缓存的后台线程：单线程、低优先级、有界队列（满了丢弃）。
+         * 快速甩动几千张时不会把位图引用堆在队列里撑爆内存。
+         */
+        internal val diskWriter = java.util.concurrent.ThreadPoolExecutor(
+            1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+            java.util.concurrent.ArrayBlockingQueue(48),
+            { r -> Thread(r, "ThumbDiskWriter").apply { priority = Thread.MIN_PRIORITY; isDaemon = true } },
+            java.util.concurrent.ThreadPoolExecutor.DiscardPolicy()
+        )
+
+        /**
+         * 写持久缓存。短边超过档位 15% 以上先缩到档位（系统缩略图常给 480×640 应付 384 档），
+         * 一张 384 档 JPEG 约 15–30KB，1.2 万张约 300MB，在 512MB 预算内。带透明通道的存 PNG。
+         */
+        @OptIn(coil.annotation.ExperimentalCoilApi::class)
+        internal fun writeDisk(disk: DiskCache, key: String, bitmap: Bitmap, targetPx: Int) {
+            val editor = runCatching { disk.openEditor(key) }.getOrNull() ?: return
+            try {
+                val short = minOf(bitmap.width, bitmap.height)
+                val toWrite = if (short > targetPx * 1.15f) {
+                    val r = targetPx.toFloat() / short
+                    Bitmap.createScaledBitmap(
+                        bitmap,
+                        (bitmap.width * r).toInt().coerceAtLeast(1),
+                        (bitmap.height * r).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else bitmap
+                val alpha = toWrite.hasAlpha()
+                java.io.BufferedOutputStream(java.io.FileOutputStream(editor.data.toFile()), 32 * 1024).use { out ->
+                    toWrite.compress(
+                        if (alpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,
+                        85,
+                        out
+                    )
+                }
+                if (toWrite !== bitmap) toWrite.recycle()
+                editor.commit()
+                ThumbStats.written()
+            } catch (t: Throwable) {
+                runCatching { editor.abort() }
+                AppLog.w("[Thumb] 写磁盘缓存失败：${t.message}")
+            }
+        }
     }
 
     private fun isVideoUri(): Boolean =
@@ -178,6 +275,13 @@ class ThumbnailFetcher(
         private val BUCKETS = intArrayOf(192, 256, 384, 512)
         private val sampleCounter = AtomicInteger(0)
 
+        /** 测量用开关：setprop log.tag.AgallaryNoThumbDisk D 时不读不写磁盘缓存（进程启动时读一次） */
+        val diskEnabled: Boolean by lazy {
+            val off = android.util.Log.isLoggable("AgallaryNoThumbDisk", android.util.Log.DEBUG)
+            AppLog.i("[Thumb] 持久缓存${if (off) "已关闭（测量开关）" else "开启"}")
+            !off
+        }
+
         /** 取不小于请求边长的最小档位；超过 512 也只给 512（缩略图不需要更大） */
         fun bucket(w: Int, h: Int): Int {
             val need = max(w, h).coerceAtLeast(1)
@@ -199,5 +303,65 @@ class ThumbnailFetcher(
             val i1 = time(imagesUri); val f1 = time(filesUri)
             AppLog.d("[Thumb] probe files=$f1 images=$i1 (files=$filesUri images=$imagesUri)")
         }
+    }
+}
+
+/**
+ * 缩略图来源统计（冷启动对比用）：内存命中 / 磁盘缓存命中 / 现场生成（按档位统计端到端耗时）。
+ * 每 20 次加载打一行 `[Thumb] stats ...`，不随每张图打日志。
+ */
+object ThumbStats {
+    private val memHits = AtomicInteger(0)
+    private val diskHits = AtomicInteger(0)
+    private val diskMs = AtomicLong(0)
+    private val genCount = AtomicInteger(0)
+    private val genMs = AtomicLong(0)
+    private val genFetchMs = AtomicLong(0)
+    private val tiers = java.util.concurrent.ConcurrentHashMap<String, AtomicInteger>()
+    private val loads = AtomicInteger(0)
+    private val diskSamples = java.util.Collections.synchronizedList(ArrayList<Long>())
+    private val genSamples = java.util.Collections.synchronizedList(ArrayList<Long>())
+
+    private val diskKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val diskFetchMs = AtomicLong(0)
+    private val writes = AtomicInteger(0)
+
+    fun memoryHit() { memHits.incrementAndGet() }
+
+    /** fetcher 内部：持久缓存命中（只含读文件+解码） */
+    fun diskHit(key: String, ms: Long) { diskKeys += key; diskFetchMs.addAndGet(ms) }
+
+    /** 网格侧取走"这个 key 是不是磁盘命中" */
+    fun consumeDiskHit(key: String): Boolean = diskKeys.remove(key)
+
+    fun written() { writes.incrementAndGet() }
+
+    /** fetcher 内部：现场生成一张（含写盘）的耗时 */
+    fun generated(tier: String, ms: Long) {
+        tiers.getOrPut(tier) { AtomicInteger(0) }.incrementAndGet()
+        genFetchMs.addAndGet(ms)
+    }
+
+    /** 网格侧：一次 execute() 的端到端耗时（含排队与解码），fromDisk = 结果来自持久缓存 */
+    fun loaded(fromDisk: Boolean, ms: Long) {
+        if (fromDisk) { diskHits.incrementAndGet(); diskMs.addAndGet(ms); diskSamples += ms }
+        else { genCount.incrementAndGet(); genMs.addAndGet(ms); genSamples += ms }
+        if (loads.incrementAndGet() % 20 == 0) log("periodic")
+    }
+
+    private fun p(list: MutableList<Long>, q: Double): Long = synchronized(list) {
+        if (list.isEmpty()) 0 else list.sorted()[((list.size - 1) * q).toInt()]
+    }
+
+    fun log(reason: String) {
+        val d = diskHits.get()
+        val g = genCount.get()
+        AppLog.i(
+            "[Thumb] stats($reason) mem=${memHits.get()} disk=$d avg=${if (d > 0) diskMs.get() / d else 0}ms " +
+                "p50=${p(diskSamples, 0.5)} p90=${p(diskSamples, 0.9)} | gen=$g avg=${if (g > 0) genMs.get() / g else 0}ms " +
+                "p50=${p(genSamples, 0.5)} p90=${p(genSamples, 0.9)} fetchAvg=${if (g > 0) genFetchMs.get() / g else 0}ms " +
+                "diskFetchAvg=${if (d > 0) diskFetchMs.get() / d else 0}ms written=${writes.get()} " +
+                "tiers=${tiers.mapValues { it.value.get() }} diskEnabled=${ThumbnailFetcher.diskEnabled}"
+        )
     }
 }

@@ -24,7 +24,12 @@ import com.agallary.data.SearchFilter
 import com.agallary.data.FullScanner
 import com.agallary.data.InMemoryPagingSource
 import com.agallary.data.LocalIndexStore
+import com.agallary.data.IndexedTimelinePagingSource
+import com.agallary.data.MediaSync
 import com.agallary.data.SettingsStore
+import com.agallary.data.TimelineIndexStore
+import com.agallary.data.TimelineLayout
+import com.agallary.util.Permissions
 import com.agallary.util.AppLog
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -37,12 +42,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import android.os.SystemClock
 import java.security.MessageDigest
 
 /**
@@ -59,6 +70,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     val albumsStore: AlbumStore = container.albums
     private val settingsStore: SettingsStore = container.settings
     private val localIndex = LocalIndexStore(app)
+    /** 持久化时间流索引：冷启动直接从这里出版面和分页，MediaStore 只做后台增量同步 */
+    private val index: TimelineIndexStore = container.timelineIndex
+    private val mediaSync = MediaSync(container.appContext, repo, index)
     val imageRouter = container.imageRouter
 
     private val pageConfig = PagingConfig(
@@ -71,7 +85,20 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         enablePlaceholders = false
     )
 
-    /** 任何会改变媒体列表的操作都 +1，分页源随之重建 */
+    /**
+     * 时间流（索引）分页：开 placeholder + jumping，itemCount 一开始就是全库条数。
+     * maxSize 2000：只在内存里留当前附近两千条，远处的页丢掉后变回 placeholder，滚回来再按位置读（本地几毫秒）。
+     */
+    private val indexConfig = PagingConfig(
+        pageSize = 120,
+        initialLoadSize = 240,
+        prefetchDistance = 240,
+        enablePlaceholders = true,
+        jumpThreshold = 1200,
+        maxSize = 2000
+    )
+
+    /** 任何会改变媒体列表的操作都 +1，分页源随之重建（时间流除外：它走索引 + invalidate） */
     private val tick = MutableStateFlow(0)
 
     /**
@@ -99,19 +126,31 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private val _folders = MutableStateFlow<List<FolderEntry>>(emptyList())
     val folders: StateFlow<List<FolderEntry>> = _folders.asStateFlow()
 
-    val timeline: Flow<PagingData<MediaItem>> = ready.filter { it }.flatMapLatest {
-        combine(tick, scanEnabled) { t, enabled -> t to enabled }.flatMapLatest { (_, enabled) ->
-            if (enabled && shouldMergeInMemory()) {
-                flow {
-                    val merged = mergedItems()
-                    emitAll(Pager(pageConfig) { InMemoryPagingSource(merged.filterNot { it.isAudio }) }.flow)
-                }
-            } else {
-                // 库太大（几万条）时不做内存合并：直接走 keyset 分页，首屏才不会被全量读拖住
-                Pager(pageConfig) { repo.timelinePager() }.flow
+    private val _timelineState = MutableStateFlow<TimelineState>(TimelineState.Loading)
+    /** 时间流版面状态：Loading（正在读本地索引，几十毫秒）/ NoIndex（首次安装，索引还没建好）/ Ready */
+    val timelineState: StateFlow<TimelineState> = _timelineState.asStateFlow()
+
+    /** 当前时间流分页源；索引有变化时对它 invalidate()，Paging 按锚点原位重载，不再整个 Pager 重建回到今天 */
+    @Volatile
+    private var currentSource: IndexedTimelinePagingSource? = null
+
+    val timeline: Flow<PagingData<MediaItem>> = Pager(indexConfig) {
+        IndexedTimelinePagingSource(index) { repo.localFavorites }.also { currentSource = it }
+    }.flow.cachedIn(viewModelScope)
+
+    /**
+     * 兜底：仅首次安装、索引还在第一次全量建立时用 MediaStore keyset 分页先把首屏放出来。
+     * 索引就绪后这条流停掉（flatMapLatest 到空流），不会在后台继续查 MediaStore。
+     */
+    val timelineFallback: Flow<PagingData<MediaItem>> = _timelineState
+        .map { it is TimelineState.NoIndex }
+        .distinctUntilChanged()
+        .flatMapLatest { noIndex ->
+            if (!noIndex) emptyFlow()
+            else ready.filter { it }.flatMapLatest {
+                tick.flatMapLatest { Pager(pageConfig) { repo.timelinePager() }.flow }
             }
-        }
-    }.cachedIn(viewModelScope)
+        }.cachedIn(viewModelScope)
 
     val audio: Flow<PagingData<MediaItem>> = ready.filter { it }.flatMapLatest {
         combine(tick, scanEnabled) { t, enabled -> t to enabled }.flatMapLatest { (_, enabled) ->
@@ -180,42 +219,100 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    /** 时间流当前已加载的快照，「全选」用 */
+    /** 兜底（无索引）时时间流已加载的快照，「全选」用 */
     var lastTimelineSnapshot: List<MediaItem> = emptyList()
 
     private var refreshJob: Job? = null
 
-    /** 上一次"真正刷新"时的 MediaStore 代号（API 30+）；没变就不重建分页 */
-    @Volatile
-    private var lastGeneration = -1L
-
-    private fun currentGeneration(): Long =
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            runCatching {
-                MediaStore.getGeneration(container.appContext, MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            }.getOrDefault(-1L)
-        } else -1L
-
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             if (AppLog.verbose) AppLog.d("[Observer] MediaStore 变更：${uri ?: "unknown"}")
-            // 系统在批量操作时会连续回调几十次，这里合并成一次（1.5 秒内的变更只算一次）
+            // 系统在批量操作时会连续回调几十次，这里合并成一次（1.5 秒内的变更只算一次）；
+            // 是否真的有变化交给 MediaSync（generation / id 对账）判断，没变化界面什么都不动
             refreshJob?.cancel()
             refreshJob = viewModelScope.launch {
                 delay(1500)
-                val gen = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { currentGeneration() }
-                if (gen >= 0 && gen == lastGeneration) {
-                    AppLog.i("[Observer] refresh skipped gen=$gen（代号未变）")
-                    return@launch
-                }
-                AppLog.i("[Observer] refresh applied gen=$lastGeneration -> $gen")
-                lastGeneration = gen
-                refresh()
+                requestSync("observer")
             }
         }
     }
 
+    /** 上一次同步是否因为没有权限被跳过；授权后补一次 */
+    @Volatile
+    private var syncSkippedNoPermission = false
+
+    /**
+     * 后台同步索引；有变化才更新版面并 invalidate 当前分页源（停在原位）。
+     * 其它分页（文件夹/相簿/回收站/音频）仍按 tick 重建。
+     */
+    fun requestSync(reason: String) {
+        viewModelScope.launch {
+            if (!Permissions.granted(container.appContext)) {
+                syncSkippedNoPermission = true
+                AppLog.i("[Index] 跳过同步（$reason）：没有媒体权限")
+                return@launch
+            }
+            syncSkippedNoPermission = false
+            val r = mediaSync.run(reason, repo.hiddenUris)
+            // 首次建索引失败（查询出错）时不能切到"索引版面"：那会是一个空版面，把兜底分页也顶掉
+            val firstBuildDone = _timelineState.value !is TimelineState.Ready &&
+                withContext(Dispatchers.IO) { index.meta("schema") != null }
+            if (r.changed || firstBuildDone) {
+                reloadLayout("sync:$reason")
+                if (reason != "startup") tick.value += 1
+                if (foldersLoaded) reloadFolders()
+            }
+            if (reason == "startup") syncLocalExtrasIfNeeded()
+        }
+    }
+
+    /** 授权完成（或从设置页回来）后调用：之前因无权限跳过的同步补跑一次 */
+    fun onPermissionGranted() {
+        if (syncSkippedNoPermission) requestSync("permission")
+    }
+
+    /** 从索引重算版面（直方图，几毫秒）并让当前分页源失效 */
+    private suspend fun reloadLayout(reason: String) {
+        val t0 = SystemClock.elapsedRealtime()
+        val layout = withContext(Dispatchers.IO) { TimelineLayout.from(index) }
+        _timelineState.value = TimelineState.Ready(layout)
+        currentSource?.invalidate()
+        AppLog.i(
+            "[Index] layout reason=$reason total=${layout.total} days=${layout.days.size} " +
+                "took=${SystemClock.elapsedRealtime() - t0}ms"
+        )
+    }
+
+    /** 只有内容（收藏）变、条数不变时：版面不用重算，直接 invalidate */
+    private fun invalidateTimeline() {
+        currentSource?.invalidate()
+    }
+
     init {
+        // 冷启动：先从本地索引读版面（总数、按天直方图、年份刻度），不等任何 MediaStore 查询
+        viewModelScope.launch {
+            val t0 = SystemClock.elapsedRealtime()
+            var dbMs = 0L
+            val layout = withContext(Dispatchers.IO) {
+                val d0 = SystemClock.elapsedRealtime()
+                runCatching { if (index.meta("schema") != null) TimelineLayout.from(index) else null }
+                    .onFailure { AppLog.e("[Index] 读取本地索引失败：${it.message}") }
+                    .getOrNull()
+                    .also { dbMs = SystemClock.elapsedRealtime() - d0 }
+            }
+            val sinceStart = SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()
+            if (layout != null) {
+                _timelineState.value = TimelineState.Ready(layout)
+                val range = withContext(Dispatchers.IO) { index.rangeLabel() }
+                AppLog.i(
+                    "[Index] cold layout from DB total=${layout.total} range=$range days=${layout.days.size} " +
+                        "db=${dbMs}ms took=${SystemClock.elapsedRealtime() - t0}ms（含等主线程空闲） (进程启动后 +${sinceStart}ms，尚未查询 MediaStore)"
+                )
+            } else {
+                _timelineState.value = TimelineState.NoIndex
+                AppLog.i("[Index] 本地索引为空（首次启动），先用 MediaStore 分页兜底，后台全量建立索引")
+            }
+        }
         viewModelScope.launch {
             repo.hiddenUris = albumsStore.hiddenUris()
             repo.localFavorites = albumsStore.localFavorites()
@@ -224,10 +321,11 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             // 读到 true 后又取消重建（还要全量读一遍），冷启动白白多跑一轮。
             val firstPrefs = runCatching { settingsStore.flow.first() }.getOrNull()
             if (firstPrefs != null) scanEnabled.value = firstPrefs.fullScanEnabled
-            lastGeneration = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { currentGeneration() }
             // 先把首屏放出去，相簿列表晚一步加载：它不影响时间流，没必要挡在前面。
             ready.value = true
             AppLog.i("[App] 数据就绪，开始分页加载")
+            // 索引同步在后台跑：有索引时界面已经按索引画出来了，这里只补差量
+            requestSync("startup")
             reloadAlbums()
             AppLog.i("[App] 本地索引 ${localIndex.count()} 条，全盘扫描开关=${prefs.value.fullScanEnabled}")
         }
@@ -257,8 +355,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() {
         tick.value += 1
-        foldersLoaded = false
-        if (foldersJob?.isActive != true) ensureFoldersLoaded()
+        requestSync("refresh")
         AppLog.i("[App] 列表已刷新")
     }
 
@@ -271,19 +368,59 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private var foldersLoaded = false
     private var foldersJob: Job? = null
 
-    /** 惰性加载文件夹聚合：只在真正需要展示时算一次，之后复用；refresh() 会使其失效 */
+    /**
+     * 惰性加载文件夹聚合：只在真正需要展示时算一次，之后复用；索引同步有变化时重算。
+     * 有索引时直接 GROUP BY bucket_id（几十毫秒），不再把整个 MediaStore 流一遍。
+     */
     fun ensureFoldersLoaded(force: Boolean = false) {
         if (foldersLoaded && !force) return
         if (foldersJob?.isActive == true) return
-        foldersJob = viewModelScope.launch {
-            _folders.value = repo.loadFolders()
-            foldersLoaded = true
-        }
+        foldersJob = viewModelScope.launch { reloadFolders() }
     }
 
     suspend fun reloadFolders() {
-        _folders.value = repo.loadFolders()
+        val t0 = SystemClock.elapsedRealtime()
+        val fromIndex = _timelineState.value is TimelineState.Ready
+        _folders.value = if (fromIndex) {
+            withContext(Dispatchers.IO) { runCatching { index.folders() }.getOrNull() } ?: repo.loadFolders()
+        } else {
+            repo.loadFolders()
+        }
         foldersLoaded = true
+        AppLog.i("[Folder] 文件夹 ${_folders.value.size} 个，来源=${if (fromIndex) "索引" else "MediaStore"} took=${SystemClock.elapsedRealtime() - t0}ms")
+    }
+
+    // ---------------- 时间流索引的读取（全选 / 查看器按位置翻页） ----------------
+
+    /** 时间流全部可见项（全选用）；索引未建好时退回已加载快照 */
+    suspend fun timelineAll(): List<MediaItem> {
+        if (_timelineState.value !is TimelineState.Ready) return lastTimelineSnapshot
+        return withContext(Dispatchers.IO) { index.all(repo.localFavorites) }
+    }
+
+    /** 时间流 [from, from+count) 一段（查看器左右翻页用） */
+    suspend fun timelineWindow(from: Int, count: Int): List<MediaItem> =
+        withContext(Dispatchers.IO) { index.page(from.coerceAtLeast(0), count, repo.localFavorites) }
+
+    /** 某条在时间流里的当前位置（索引可能在打开查看器前后变过，用它校准） */
+    suspend fun timelinePositionOf(item: MediaItem): Int? =
+        withContext(Dispatchers.IO) { index.positionOf(item.volume, item.id) }
+
+    suspend fun timelineCount(): Int = withContext(Dispatchers.IO) { index.count() }
+
+    /** 全盘扫描补充项写进索引（volume=local），与 MediaStore 行统一排序 */
+    private suspend fun syncLocalExtras(entries: List<com.agallary.data.LocalEntry>?) {
+        // dateModified 用文件修改时间（秒）：缩略图缓存 key 带它，文件改了才会换 key
+        val items = entries?.map { e -> FullScanner.toMediaItem(container.appContext, e).copy(dateModified = e.mtime / 1000) }
+            ?: emptyList()
+        mediaSync.replaceLocal(items, repo.hiddenUris)
+        reloadLayout("local-extras")
+    }
+
+    private suspend fun syncLocalExtrasIfNeeded() {
+        val want = if (scanEnabled.value) localIndex.count() else 0
+        val have = withContext(Dispatchers.IO) { index.countVolume(TimelineIndexStore.LOCAL_VOLUME) }
+        if (want != have) syncLocalExtras(if (want > 0) localIndex.all() else null)
     }
 
     // ---------------- 分页入口 ----------------
@@ -319,6 +456,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             _scan.value = ScanState()
             mergedAt = 0L
             tick.value += 1
+            viewModelScope.launch { syncLocalExtras(null) }
         }
     }
 
@@ -339,6 +477,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 mergedAt = 0L
                 _scan.value = ScanState(done = true, found = entries.size, scanned = entries.size)
                 tick.value += 1
+                syncLocalExtras(entries)
                 AppLog.i("[Scan] 索引完成，补充 ${entries.size} 条")
             }.onFailure {
                 _scan.value = ScanState(error = it.message ?: "扫描失败")
@@ -447,6 +586,11 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleFavorite(items: List<MediaItem>, favorite: Boolean) {
         viewModelScope.launch {
             items.forEach { repo.setFavorite(it, favorite) }
+            // 索引里先改掉，时间流立刻显示；随后 MediaStore 的变更回调会走增量同步再核一遍
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                withContext(Dispatchers.IO) { index.write { items.forEach { setFavorite(it.volume, it.id, favorite) } } }
+            }
+            invalidateTimeline()
             tick.value += 1
             AppLog.i("[Media] 收藏 ${items.size} 项 -> $favorite")
         }
@@ -456,6 +600,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             albumsStore.hide(items)
             repo.hiddenUris = albumsStore.hiddenUris()
+            applyHiddenToIndex()
             tick.value += 1
             AppLog.i("[Hidden] 已隐藏 ${items.size} 项，当前共 ${repo.hiddenUris.size} 项")
         }
@@ -465,8 +610,16 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             albumsStore.unhide(items.map { it.uri.toString() })
             repo.hiddenUris = albumsStore.hiddenUris()
+            applyHiddenToIndex()
             tick.value += 1
         }
+    }
+
+    /** 隐藏集合落到索引的 hidden 列（SQL 过滤，条数与位置才准），然后重算版面 */
+    private suspend fun applyHiddenToIndex() {
+        val set = repo.hiddenUris
+        withContext(Dispatchers.IO) { index.write { applyHidden(set) } }
+        reloadLayout("hidden")
     }
 
     suspend fun hiddenItems(): List<MediaItem> {
@@ -503,9 +656,19 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val n = repo.deletePermanently(items)
             tick.value += 1
+            requestSync("delete")
             onDone(n)
         }
     }
+}
+
+/** 时间流版面状态 */
+sealed interface TimelineState {
+    /** 正在读本地索引（冷启动的头几十毫秒） */
+    data object Loading : TimelineState
+    /** 首次安装、索引还没建好：用 MediaStore keyset 分页兜底 */
+    data object NoIndex : TimelineState
+    data class Ready(val layout: TimelineLayout) : TimelineState
 }
 
 /** 隐藏相册的 PIN 只存哈希，不存明文 */

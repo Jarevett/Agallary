@@ -199,6 +199,137 @@ class MediaStoreRepo(
         }.onFailure { AppLog.w("[$TAG] 计数失败：${it.message}") }.getOrDefault(0)
     }
 
+    // ---------------- 时间流索引同步用（MediaSync） ----------------
+
+    /** 时间流可见行的判定，与 QuerySpec.timeline() 的 SQL 等价，增量查询拿到的行在应用层复核 */
+    internal fun isTimelineRow(mediaType: Int, name: String): Boolean =
+        mediaType == 1 || mediaType == 3 || (mediaType == 0 && kindOf(0, name) == MediaKind.IMAGE)
+
+    /**
+     * 流式读取某个卷的全部时间流可见行（全量重建用），不在内存里攒几万条列表。
+     * 不排序：排序交给本地索引，省掉 MediaProvider 对表达式排序的全表扫描。
+     * @return 读到的行数；查询失败返回 -1（调用方据此放弃本次重建，保留旧索引）
+     */
+    internal fun streamTimeline(volume: String, onRow: (MediaItem) -> Unit): Int {
+        val spec = QuerySpec.timeline()
+        val selection = "(${spec.selection}) AND volume_name = ?"
+        var n = 0
+        val c = queryFiles(projection(), selection, arrayOf(volume), includeTrashedPending = false) ?: return -1
+        c.use {
+            val cols = CursorCols(it)
+            while (it.moveToNext()) {
+                mapRow(it, cols)?.let { item -> onRow(item); n++ }
+            }
+        }
+        return n
+    }
+
+    /**
+     * 增量：generation_modified > since 的所有行（含回收站、待定项），
+     * 回调里给出"现在是否仍应出现在时间流里"，不出现的由调用方从索引删掉。
+     */
+    internal fun streamChangedSince(volume: String, since: Long, onRow: (MediaItem, Boolean) -> Unit): Int {
+        if (Build.VERSION.SDK_INT < 30) return -1
+        val proj = projection() + arrayOf("is_trashed", "is_pending")
+        var n = 0
+        val c = queryFiles(
+            proj, "generation_modified > CAST(? AS INTEGER) AND volume_name = ?",
+            arrayOf(since.toString(), volume), includeTrashedPending = true
+        ) ?: return -1
+        c.use {
+            val cols = CursorCols(it)
+            val trashedIdx = it.getColumnIndex("is_trashed")
+            val pendingIdx = it.getColumnIndex("is_pending")
+            while (it.moveToNext()) {
+                val id = cols.long(it, cols.id, -1L)
+                if (id < 0) continue
+                val type = cols.int(it, cols.mediaType, 0)
+                val name = cols.str(it, cols.name, "")
+                val trashed = cols.int(it, trashedIdx, 0) != 0
+                val pending = cols.int(it, pendingIdx, 0) != 0
+                val item = mapRow(it, cols)
+                val visible = item != null && !trashed && !pending && isTimelineRow(type, name)
+                // 不可见的行也要回调（只用到卷+id），索引里有就删
+                onRow(item ?: placeholderItem(volume, id), visible)
+                n++
+            }
+        }
+        return n
+    }
+
+    /** 某卷当前时间流可见行的全部 _id（只取一列，几万行几十毫秒）；失败返回 null */
+    internal fun liveTimelineIds(volume: String): LongArray? {
+        val spec = QuerySpec.timeline()
+        val c = queryFiles(arrayOf("_id"), "(${spec.selection}) AND volume_name = ?", arrayOf(volume), false)
+            ?: return null
+        return c.use {
+            val out = LongArray(it.count)
+            var i = 0
+            while (it.moveToNext()) out[i++] = it.getLong(0)
+            out
+        }
+    }
+
+    /**
+     * API 29 没有 generation：用 (行数, MAX(_id), MAX(date_modified)) 做签名，
+     * 一次只取两列的游标算出来。签名变了就后台全量重建。
+     */
+    internal fun signature(volume: String): String? {
+        val spec = QuerySpec.timeline()
+        val c = queryFiles(arrayOf("_id", "date_modified"), "(${spec.selection}) AND volume_name = ?", arrayOf(volume), false)
+            ?: return null
+        return c.use {
+            var maxId = 0L
+            var maxMod = 0L
+            while (it.moveToNext()) {
+                maxId = maxOf(maxId, it.getLong(0))
+                if (!it.isNull(1)) maxMod = maxOf(maxMod, it.getLong(1))
+            }
+            "${it.count}:$maxId:$maxMod"
+        }
+    }
+
+    /** 按 id 批量取完整行（对账时补回索引里缺的行） */
+    internal fun itemsByIds(volume: String, ids: List<Long>, onRow: (MediaItem) -> Unit) {
+        ids.chunked(400).forEach { chunk ->
+            val sel = "_id IN (${chunk.joinToString(",")}) AND volume_name = ?"
+            queryFiles(projection(), sel, arrayOf(volume), false)?.use { c ->
+                val cols = CursorCols(c)
+                while (c.moveToNext()) mapRow(c, cols)?.let(onRow)
+            }
+        }
+    }
+
+    private fun queryFiles(
+        projection: Array<String>,
+        selection: String,
+        args: Array<String>,
+        includeTrashedPending: Boolean
+    ): Cursor? {
+        val uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bundle = Bundle().apply {
+                    putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                    putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args)
+                    if (includeTrashedPending) {
+                        putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                        putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+                    }
+                }
+                resolver.query(uri, projection, bundle, null)
+            } else {
+                resolver.query(uri, projection, selection, args, null)
+            }
+        }.onFailure { AppLog.e("[$TAG] 索引同步查询失败：${it.message}") }.getOrNull()
+    }
+
+    private fun placeholderItem(volume: String, id: Long) = MediaItem(
+        uri = mediaUri(volume, id), id = id, volume = volume, name = "", mime = "",
+        kind = MediaKind.IMAGE, dateTaken = 0, dateAdded = 0, durationMs = 0, sizeBytes = 0,
+        width = 0, height = 0, bucketId = 0, bucketName = "", relativePath = "", isFavorite = false
+    )
+
     /** 全量读取（仅全盘扫描开启时用）：返回图片+视频+音频的完整元数据 */
     suspend fun allItems(): List<MediaItem> = withContext(Dispatchers.IO) {
         val out = ArrayList<MediaItem>(8192)
