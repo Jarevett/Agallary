@@ -96,11 +96,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         sessionStrategy.map { it != null }
             .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** 调试日志开关实时同步到 AppLog（正式版恒为关闭） */
+    /** 调试日志开关实时同步到 AppLog（debug 包恒开，正式版跟随设置） */
     init {
         viewModelScope.launch {
             settings.collect { current ->
-                AppLog.enabled = current.debugLogging
+                AppLog.enabled = com.agallary.BuildConfig.DEBUG || current.debugLogging
             }
         }
         // 预热：把原生库加载与线程池创建提前做掉，别让用户在点开图片时才等这一步

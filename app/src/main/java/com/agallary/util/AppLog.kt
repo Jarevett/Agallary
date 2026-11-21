@@ -48,14 +48,16 @@ object AppLog {
     fun attachFile(file: File?) {
         sink = file
         if (file != null && enabled) {
-            runCatching {
-                file.parentFile?.mkdirs()
-                if (file.length() > MAX_FILE_BYTES) {
-                    val old = File(file.parentFile, file.name + ".1")
-                    runCatching { old.delete() }
-                    runCatching { file.renameTo(old) }
+            writer.execute {
+                runCatching {
+                    file.parentFile?.mkdirs()
+                    if (file.length() > MAX_FILE_BYTES) {
+                        val old = File(file.parentFile, file.name + ".1")
+                        runCatching { old.delete() }
+                        runCatching { file.renameTo(old) }
+                    }
+                    file.appendText("===== 进程启动 ${fileFormat.format(Date())} =====\n")
                 }
-                file.appendText("===== 进程启动 ${fileFormat.format(Date())} =====\n")
             }
         }
     }
@@ -66,9 +68,15 @@ object AppLog {
     /** 把内存里的日志立刻刷到文件（导出诊断前调用，保证完整） */
     fun flushToFile() {
         val target = sink ?: return
+        // 先把排队中的行写完，再追加内存快照；在写线程上同步等待，保证顺序
         runCatching {
-            target.parentFile?.mkdirs()
-            target.appendText(recentLines().joinToString("\n", postfix = "\n"))
+            writer.submit {
+                flushPending()
+                runCatching {
+                    target.parentFile?.mkdirs()
+                    target.appendText(recentLines().joinToString("\n", postfix = "\n"))
+                }
+            }.get(2, java.util.concurrent.TimeUnit.SECONDS)
         }
     }
 
@@ -88,15 +96,18 @@ object AppLog {
             if (buffer.size >= MAX_LINES) buffer.removeFirst()
             buffer.addLast(line)
         }
-        // 追加到文件：单行 IO 很小，且失败绝不影响主流程
-        sink?.let { file ->
-            runCatching {
-                file.parentFile?.mkdirs()
-                file.appendText("${fileFormat.format(Date())} $level [${trimThread(thread)}] $message\n")
+        // 追加到文件：交给单线程写入器，调用线程（常常是主线程）不再做文件 IO。
+        // 之前每行 appendText 都是 open/write/close 一次，滚动时的日志直接拖慢主线程。
+        if (sink != null) {
+            val fileLine = buildString {
+                append(fileFormat.format(Date())).append(' ').append(level)
+                append(" [").append(trimThread(thread)).append("] ").append(message).append('\n')
                 if (throwable != null) {
-                    file.appendText("  ↳ ${throwable::class.java.simpleName}: ${throwable.message}\n")
+                    append("  ↳ ").append(throwable::class.java.simpleName).append(": ")
+                        .append(throwable.message).append('\n')
                 }
             }
+            enqueue(fileLine)
         }
         when (level) {
             "D" -> Log.d(TAG, message)
@@ -105,6 +116,59 @@ object AppLog {
             else -> Log.e(TAG, message, throwable)
         }
     }
+
+    // ---------------- 异步文件写入 ----------------
+
+    /** 单线程写入器：一个 BufferedWriter，每 1 秒或攒满 [FLUSH_LINES] 行刷一次 */
+    private val writer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "AppLog-writer").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
+    }
+    private const val FLUSH_LINES = 64
+    private val pending = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    private val pendingCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private var out: java.io.BufferedWriter? = null
+    private var outFile: File? = null
+
+    init {
+        writer.scheduleWithFixedDelay({ flushPending() }, 1, 1, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
+    private fun enqueue(line: String) {
+        pending.add(line)
+        if (pendingCount.incrementAndGet() >= FLUSH_LINES) {
+            pendingCount.set(0)
+            runCatching { writer.execute { flushPending() } }
+        }
+    }
+
+    /** 只在写线程上调用 */
+    private fun flushPending() {
+        val target = sink ?: run { pending.clear(); return }
+        if (pending.isEmpty()) return
+        runCatching {
+            if (out == null || outFile != target) {
+                runCatching { out?.close() }
+                target.parentFile?.mkdirs()
+                out = java.io.BufferedWriter(java.io.FileWriter(target, true), 16 * 1024)
+                outFile = target
+            }
+            val w = out!!
+            while (true) {
+                val line = pending.poll() ?: break
+                w.write(line)
+            }
+            w.flush()
+        }.onFailure {
+            runCatching { out?.close() }
+            out = null
+        }
+    }
+
+    /**
+     * 热路径日志（滚动、缩略图、帧统计）只在 debug 包里打：
+     * 正式版即使打开了诊断日志，也不在每帧/每格子上做字符串拼接。
+     */
+    val verbose: Boolean get() = com.agallary.BuildConfig.DEBUG && enabled
 
     /** 线程名太长（如 DefaultDispatcher-worker-3）截短，日志更好读 */
     private fun trimThread(name: String): String =

@@ -9,7 +9,12 @@ if [ -z "$ADDR" ]; then
   exit 1
 fi
 PKG="com.agallary.debug"
-APK="dist/A相册-1.1.0-debug.apk"
+# 取 dist/ 下最新的调试包，不再写死版本号（之前一直指向早已不存在的 1.1.0）
+APK="$(ls -t dist/*-debug.apk 2>/dev/null | head -1)"
+if [ -z "$APK" ]; then
+  echo "dist/ 下没有 *-debug.apk，请先 gradle assembleDebug"
+  exit 1
+fi
 OUT="dist/shots"
 mkdir -p "$OUT" tmp/realdevice-logs
 

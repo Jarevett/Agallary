@@ -251,6 +251,9 @@ object FullScanner {
     /** 本地文件 → 可被 ContentResolver / FileProvider 读取的 Uri */
     fun fileUri(context: Context, path: String): Uri = runCatching {
         FileProvider.getUriForFile(context, "${context.packageName}.files", File(path))
+    }.onFailure {
+        // authority 写错 / 路径不在 file_paths.xml 里时会走到这里，必须留痕，否则只看到"打不开"
+        com.agallary.util.AppLog.w("[Scan] FileProvider 失败，退回 file:// ：$path ${it.message}")
     }.getOrElse { Uri.fromFile(File(path)) }
 
     fun toMediaItem(context: Context, entry: LocalEntry): MediaItem {

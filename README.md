@@ -17,7 +17,7 @@
 
 | 项 | 版本 |
 | --- | --- |
-| JDK | 17（本机 `D:\Apps\jdk17`） |
+| JDK | 17（本机 `D:\Apps\jdk-17`，通过 `JAVA_HOME` 指定） |
 | Android SDK | `D:\Apps\Android\Sdk`（platform 35/36、build-tools 35） |
 | Gradle | 8.9 |
 | AGP / Kotlin | 8.7.3 / 2.3.0 |
@@ -25,9 +25,14 @@
 
 ## 构建
 
+项目没有 gradlew，需要 PATH 上有 Gradle 8.9。Git Bash 下可直接 `source tools/env.sh`；
+`ANDROID_HOME` 是 `/d/...` 这种 POSIX 路径时 Gradle 认不出，需在 `local.properties`（不入库）写 `sdk.dir=D\:/Apps/Android/Sdk`。
+
 ```bash
 gradle assembleDebug      # 调试包（arm64 + x86_64）：app/build/outputs/apk/debug/
 gradle assembleRelease    # 正式包（arm64）：app/build/outputs/apk/release/
+gradle assembleBenchmark  # 性能测量包（x86_64，R8 + 不可调试 + debug 签名）：测帧率用它，不要用 debug 包
+gradle assembleDebug -PcomposeReports   # 额外输出 Compose 编译器稳定性报告到 app/build/compose_compiler/
 ```
 
 产物同时输出到 `dist/`：
@@ -35,7 +40,9 @@ gradle assembleRelease    # 正式包（arm64）：app/build/outputs/apk/release
 - `dist/A相册-1.3.0.apk`（正式，arm64，已签名）
 - `dist/A相册-1.3.0-debug.apk`（调试，可装 x86_64 模拟器）
 
-签名文件：`keystore/agallary-release.jks`（不入库，密码见 `app/build.gradle.kts`）。
+签名文件：`keystore/agallary-release.jks`（不入库）。密码不再写在 `app/build.gradle.kts` 里，
+按顺序读取 Gradle 属性 / 环境变量 / `local.properties` 的 `AGALLARY_STORE_PW`、`AGALLARY_KEY_PW`
+（别名可选 `AGALLARY_KEY_ALIAS`，默认 `agallary`）；没有签名文件时正式包不签名，调试包不受影响。
 
 ## 安装
 
@@ -52,8 +59,10 @@ adb shell am start -n com.agallary.debug/com.agallary.MainActivity
 
 ```bash
 "$ANDROID_HOME/emulator/emulator.exe" -avd agallary -no-window -no-audio \
-  -no-boot-anim -gpu swiftshader_indirect -memory 3072
+  -no-boot-anim -gpu host -memory 3072
 ```
+
+测帧率/掉帧时必须用 `-gpu host`：`swiftshader_indirect` 是 CPU 软光栅，测出来的 GPU 与掉帧数据没有参考价值。
 
 灌测试素材后需要触发扫描（`adb push` 不会自动入库）：
 

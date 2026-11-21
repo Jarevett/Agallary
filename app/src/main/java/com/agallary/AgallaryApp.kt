@@ -42,7 +42,7 @@ class AgallaryApp : Application() {
      */
     private fun installImageLoader() {
         val loader = ImageLoader.Builder(this)
-            // 缩略图并发限到 4：默认并发在几万张的库里会把 CPU/IO 打满，
+            // 缩略图并发限到 6：默认并发在几万张的库里会把 CPU/IO 打满，
             // 表现就是网格一直"转圈"、滑动掉帧。
             .dispatcher(kotlinx.coroutines.Dispatchers.IO.limitedParallelism(6))
             .components { add(ThumbnailFetcher.Factory(this@AgallaryApp)) }
@@ -57,6 +57,8 @@ class AgallaryApp : Application() {
             .build()
         Coil.setImageLoader(loader)
         AppLog.i("[App] 缩略图加载器已装配（内存 20% / 磁盘 256MB）")
+        // 内存缓存的实际上限取决于 memoryClass，按实测值记录，别再靠估算
+        AppLog.i("[Coil] memCacheMax=${(loader.memoryCache?.maxSize ?: 0) / 1024 / 1024}MB")
     }
 
     companion object {

@@ -57,8 +57,17 @@ fun AvViewerHost(
     }
     val context = LocalContext.current
     val avVm: AppViewModel = viewModel()
-    var index by remember { mutableIntStateOf(startIndex.coerceIn(0, items.lastIndex)) }
-    val item = items[index]
+    // 必须以 (items, startIndex) 为 key：退出动画还没播完就点开下一张时，
+    // 这个组合可能被复用，不带 key 的 remember 会留住上一张的 index。
+    var index by remember(items, startIndex) { mutableIntStateOf(startIndex.coerceIn(0, items.lastIndex)) }
+    // 列表可能在打开后变短（刷新/删除），越界时夹到末项而不是崩溃
+    val item = items[index.coerceIn(0, items.lastIndex)]
+
+    LaunchedEffect(item.key) {
+        if (AppLog.verbose) {
+            AppLog.d("[Viewer] startIndex=$startIndex index=$index key=${item.key} name=${item.name} n=${items.size}")
+        }
+    }
 
     var mediaInfo by remember(item.key) { mutableStateOf<MediaInfo?>(null) }
     var decision by remember(item.key) { mutableStateOf<MediaCapability.Decision?>(null) }

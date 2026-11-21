@@ -47,7 +47,7 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setThemeMode(mode: Int) = context.dataStore.edit { it[Keys.theme] = mode }
-    suspend fun setGridColumns(n: Int) = context.dataStore.edit { it[Keys.columns] = n.coerceIn(2, 5) }
+    suspend fun setGridColumns(n: Int) = context.dataStore.edit { it[Keys.columns] = n.coerceIn(3, 8) }
     suspend fun setShowVideos(on: Boolean) = context.dataStore.edit { it[Keys.showVideos] = on }
     suspend fun setNewestFirst(on: Boolean) = context.dataStore.edit { it[Keys.newest] = on }
     suspend fun setFullScanEnabled(on: Boolean) = context.dataStore.edit { it[Keys.fullScan] = on }

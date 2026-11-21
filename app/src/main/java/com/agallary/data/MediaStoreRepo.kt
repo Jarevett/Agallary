@@ -196,7 +196,7 @@ class MediaStoreRepo(
                 spec.args.toTypedArray(),
                 null
             )?.use { it.count } ?: 0
-        }.getOrDefault(0)
+        }.onFailure { AppLog.w("[$TAG] 计数失败：${it.message}") }.getOrDefault(0)
     }
 
     /** 全量读取（仅全盘扫描开启时用）：返回图片+视频+音频的完整元数据 */
@@ -221,7 +221,7 @@ class MediaStoreRepo(
             val volume = segments.getOrNull(0) ?: MediaStore.VOLUME_EXTERNAL_PRIMARY
             val id = segments.lastOrNull()?.toLongOrNull() ?: return@mapNotNull null
             volume to id
-        }.getOrNull()
+        }.onFailure { AppLog.w("[$TAG] Uri 解析失败：$s ${it.message}") }.getOrNull()
     }
 
     /**
@@ -286,7 +286,12 @@ class MediaStoreRepo(
     data class QuerySpec(
         val selection: String,
         val args: List<String>,
-        val sortColumn: String = "COALESCE(datetaken, date_added*1000)",
+        /**
+         * 排序/游标表达式。必须与 [MediaItem.timelineTime] 完全一致（datetaken > 0 才用，否则退回
+         * date_added 毫秒）：之前用 COALESCE，datetaken=0 或负数的行 SQL 排序值与写进游标的值不同，
+         * 下一页会漏行或重复行（重复行 = LazyGrid key 重复 = 崩溃）。
+         */
+        val sortColumn: String = TIMELINE_SORT,
         val ascending: Boolean = false,
         val countOnly: Boolean = false,
         /** 映射后再按类型过滤一次，兜住系统 media_type 判错的文件 */
@@ -302,6 +307,8 @@ class MediaStoreRepo(
             get() = "$sortColumn ${if (ascending) "ASC" else "DESC"}, _id ${if (ascending) "ASC" else "DESC"}"
 
         companion object {
+            const val TIMELINE_SORT = "(CASE WHEN datetaken > 0 THEN datetaken ELSE date_added*1000 END)"
+
             private fun visibilityClauses(): MutableList<String> {
                 val list = mutableListOf("is_pending = 0")
                 if (Build.VERSION.SDK_INT >= 30) list += "is_trashed = 0"
@@ -366,8 +373,9 @@ class MediaStoreRepo(
                     c += "_display_name LIKE ?"
                     args += "%" + filter.query + "%"
                 }
-                filter.fromDate?.let { c += "date_taken >= ?"; args += it.toString() }
-                filter.toDate?.let { c += "date_taken <= ?"; args += it.toString() }
+                // 列名是 datetaken（没有下划线）；写成 date_taken 会让带日期的搜索直接查询失败
+                filter.fromDate?.let { c += "$TIMELINE_SORT >= CAST(? AS INTEGER)"; args += it.toString() }
+                filter.toDate?.let { c += "$TIMELINE_SORT <= CAST(? AS INTEGER)"; args += it.toString() }
                 return QuerySpec(c.joinToString(" AND "), args)
             }
         }
@@ -377,9 +385,12 @@ class MediaStoreRepo(
         val cols = mutableListOf(
             "_id", "_display_name", "mime_type", "datetaken", "date_added",
             "duration", "_size", "width", "height", "bucket_id", "bucket_display_name",
-            "relative_path", "volume_name", "media_type", "_data"
+            "relative_path", "volume_name", "media_type", "_data", "date_modified"
         )
-        if (Build.VERSION.SDK_INT >= 30) cols += "is_favorite"
+        if (Build.VERSION.SDK_INT >= 30) {
+            cols += "is_favorite"
+            cols += "generation_modified"
+        }
         return cols.toTypedArray()
     }
 
@@ -507,7 +518,10 @@ class MediaStoreRepo(
             bucketName = cols.str(c, cols.bucketName, ""),
             relativePath = cols.str(c, cols.relativePath, ""),
             isFavorite = favSystem || uri.toString() in localFavorites,
-            path = cols.str(c, cols.path, "")
+            path = cols.str(c, cols.path, ""),
+            mediaType = type,
+            dateModified = cols.long(c, cols.dateModified, 0L),
+            generationModified = cols.long(c, cols.generationModified, 0L)
         )
     }
 }
@@ -536,6 +550,8 @@ private class CursorCols(c: Cursor) {
     val mediaType = c.getColumnIndex("media_type")
     val isFavorite = c.getColumnIndex("is_favorite")
     val path = c.getColumnIndex("_data")
+    val dateModified = c.getColumnIndex("date_modified")
+    val generationModified = c.getColumnIndex("generation_modified")
 
     fun str(c: Cursor, i: Int, def: String): String =
         if (i >= 0 && !c.isNull(i)) c.getString(i) ?: def else def
@@ -604,9 +620,11 @@ private class MediaPagingSource(
     override suspend fun load(params: LoadParams<String>): LoadResult<String, MediaItem> =
         withContext(Dispatchers.IO) {
             try {
+                val started = android.os.SystemClock.elapsedRealtime()
                 val data = repo.page(spec, params.loadSize, params.key)
                 AppLog.i(
                     "[MediaStore] page loaded: ${data.items.size}/${data.rawCount}" +
+                        ", took=${android.os.SystemClock.elapsedRealtime() - started}ms" +
                         ", key=${params.key ?: "first"}, prev=${data.prevKey ?: "top"}, next=${data.nextKey ?: "end"}"
                 )
                 LoadResult.Page(data = data.items, prevKey = data.prevKey, nextKey = data.nextKey)

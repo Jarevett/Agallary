@@ -101,7 +101,13 @@ sealed interface Route {
         val items: List<MediaItem>,
         val index: Int,
         val albumId: Long? = null,
-        val hidden: Boolean = false
+        val hidden: Boolean = false,
+        /**
+         * 每次入栈生成的唯一令牌。覆盖层用它做 key()：同一位置连续打开两张图，
+         * 查看器也必定是全新的组合，不会复用上一张的 index/状态。
+         * 不能用 data class 的 equals 做 key —— 它会逐项比较整个 items 列表。
+         */
+        val navToken: Long = System.nanoTime()
     ) : Route
 
     data object Search : Route
@@ -263,8 +269,14 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
             timelineGridState = timelineGridState
         )
 
-        var overlayRoute by remember { mutableStateOf<Route?>(null) }
-        LaunchedEffect(route) { if (route !is Route.Home) overlayRoute = route }
+        // 覆盖层显示哪个路由：在组合期直接由 route 推出，不能再用 LaunchedEffect 复制一份。
+        // LaunchedEffect 要晚一帧才执行 —— 第一帧画的还是"上一个"覆盖层，
+        // 而查看器在那一帧就用旧的 items/index 组合并 remember 住了，表现就是
+        // "点第二张显示第一张、点第三张显示第二张"。
+        // lastOverlay 只用于退出动画期间（route 已回到 Home）继续画刚关掉的那一页。
+        val lastOverlay = remember { arrayOfNulls<Route>(1) }
+        val shownRoute: Route? = if (route !is Route.Home) route else lastOverlay[0]
+        androidx.compose.runtime.SideEffect { if (route !is Route.Home) lastOverlay[0] = route }
         androidx.compose.animation.AnimatedVisibility(
             visible = route !is Route.Home,
             enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
@@ -273,8 +285,14 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
                 androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(200), targetScale = 0.97f),
             label = "route"
         ) {
-            val r = overlayRoute
+            val r = shownRoute
             if (r != null && r !is Route.Home) {
+            if (AppLog.verbose) {
+                val drawn = routeTag(r)
+                androidx.compose.runtime.SideEffect { AppLog.d("[Nav] route=${routeTag(route)} drawn=$drawn") }
+            }
+            // Viewer 按入栈令牌分组：每次打开都是新的查看器实例（含退出动画还没结束就再次点开的情况）
+            androidx.compose.runtime.key(if (r is Route.Viewer) r.navToken else r) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -356,6 +374,7 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
 
                     is Route.Home -> Unit
                 }
+            }
             }
             }
         }
@@ -646,4 +665,13 @@ private fun androidx.compose.foundation.layout.RowScope.SelectionAction(
         }
         Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+/** 日志用的路由简写：Viewer 只打 index/key/令牌，不把整个列表 toString 出来 */
+private fun routeTag(r: Route?): String = when (r) {
+    null -> "null"
+    is Route.Viewer -> "Viewer(i=${r.index},key=${r.items.getOrNull(r.index)?.key},n=${r.items.size},tok=${r.navToken % 100000})"
+    is Route.AlbumDetail -> "AlbumDetail(${r.id})"
+    is Route.FolderDetail -> "FolderDetail(${r.bucketId})"
+    else -> r::class.simpleName ?: "?"
 }

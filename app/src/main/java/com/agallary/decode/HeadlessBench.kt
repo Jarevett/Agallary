@@ -18,10 +18,11 @@ import java.nio.ByteBuffer
  * 不依赖任何 UI —— 锁屏、后台都能跑。
  *
  * 触发：
- *   adb shell am start -n com.agallary/.MainActivity \
- *     --es bench2 "/data/data/com.agallary/files/a.avif;/sdcard/Download/b.avif" \
+ *   adb shell am start -n com.agallary.debug/com.agallary.MainActivity \
+ *     --es bench2 "/data/data/com.agallary.debug/files/a.avif;/sdcard/Download/b.avif" \
  *     --es mode "direct|image|soft|all"
- * 结果追加写入 Android/data/com.agallary/files/log/headless.txt
+ * 结果追加写入 Android/data/com.agallary.debug/files/log/headless.txt
+ * （调试包的 applicationId 带 .debug 后缀；正式包去掉后缀）
  */
 object HeadlessBench {
 

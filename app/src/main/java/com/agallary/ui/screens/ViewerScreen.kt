@@ -100,8 +100,9 @@ fun ViewerScreen(
         LaunchedEffect(Unit) { onBack() }
         return
     }
-    var index by remember { mutableIntStateOf(startIndex.coerceIn(0, items.lastIndex)) }
-    val item = items[index]
+    // 与 AvViewerHost 相同：以 (items, startIndex) 为 key，避免复用组合时留住旧 index
+    var index by remember(items, startIndex) { mutableIntStateOf(startIndex.coerceIn(0, items.lastIndex)) }
+    val item = items[index.coerceIn(0, items.lastIndex)]
     var chrome by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }

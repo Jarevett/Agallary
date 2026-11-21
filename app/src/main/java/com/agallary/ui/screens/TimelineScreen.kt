@@ -23,6 +23,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.agallary.data.MediaItem
+import com.agallary.data.thumbUri
+import kotlinx.coroutines.flow.first
 import com.agallary.ui.GalleryViewModel
 import com.agallary.ui.SelectionController
 import com.agallary.ui.components.EmptyState
@@ -44,10 +46,31 @@ fun TimelineScreen(
     onOpen: (List<MediaItem>, Int) -> Unit,
     gridState: LazyGridState = rememberLazyGridState()
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val items = vm.timeline.collectAsLazyPagingItems()
     val list = items.itemSnapshotList.items
 
     LaunchedEffect(list) { vm.lastTimelineSnapshot = list }
+
+    // 打开回调保持同一个实例，内部总是读最新的列表；不必每次重组都给网格一个新 lambda
+    val latestList by rememberUpdatedState(list)
+    val latestOnOpen by rememberUpdatedState(onOpen)
+    val openCb = remember { { i: Int -> latestOnOpen(latestList, i) } }
+
+    // 【仅调试版】一次性探针：同一个 id 用 files / images 两种 Uri 取系统缩略图的耗时
+    if (com.agallary.util.AppLog.verbose) {
+        LaunchedEffect(Unit) {
+            val probe = androidx.compose.runtime.snapshotFlow { latestList }
+                .first { l -> l.size > 350 }
+                .drop(300)
+                .firstOrNull { it.mediaType == android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE }
+            if (probe != null) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.agallary.util.ThumbnailFetcher.probeOnce(context, probe.uri, probe.thumbUri)
+                }
+            }
+        }
+    }
 
     val haptics = LocalHapticFeedback.current
     val currentColumns by rememberUpdatedState(columns)
@@ -108,7 +131,7 @@ fun TimelineScreen(
             items = items,
             columns = columns,
             selection = selection,
-            onOpen = { onOpen(list, it) },
+            onOpen = openCb,
             gridState = gridState,
             fastScrollThreshold = 40,
             emptyContent = {

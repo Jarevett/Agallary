@@ -23,7 +23,11 @@ enum class MediaKind {
  *
  * 刻意不持有 Bitmap / 不持有 Cursor：列表可能有几万条，只在需要显示时才解码。
  * [uri] 是带 volume 的完整地址（SD 卡也能正确定位）；[key] 用于去重与选中态。
+ *
+ * 标 @Immutable：所有字段都是只读值（Uri 本身不可变），Compose 才能在网格滚动时
+ * 跳过参数没变的格子；否则 android.net.Uri 被判为"不稳定"，每个格子每次都重组。
  */
+@androidx.compose.runtime.Immutable
 data class MediaItem(
     val uri: Uri,
     val id: Long,
@@ -42,9 +46,16 @@ data class MediaItem(
     val relativePath: String,
     val isFavorite: Boolean,
     /** MediaStore 的 _data 绝对路径；全盘扫描去重与本地文件比对用 */
-    val path: String = ""
+    val path: String = "",
+    /** MediaStore 原始 media_type（1 图片 / 2 音频 / 3 视频 / 0 其它）；-1 表示不是来自 MediaStore */
+    val mediaType: Int = -1,
+    /** date_modified（秒）；缩略图缓存失效判断用 */
+    val dateModified: Long = 0L,
+    /** generation_modified（API 30+）；0 表示没有 */
+    val generationModified: Long = 0L
 ) {
-    val key: String get() = "$volume:$id"
+    /** 存成字段：网格的 item key、选中态查询每帧都要用，不能每次拼一个新字符串 */
+    val key: String = "$volume:$id"
 
     /** 时间流与分组用的时间：拍摄时间缺失时退回添加时间 */
     val timelineTime: Long get() = if (dateTaken > 0) dateTaken else dateAdded
@@ -90,6 +101,26 @@ fun mediaUri(volume: String, id: Long): Uri {
     val collection = MediaStore.Files.getContentUri(volume.ifBlank { MediaStore.VOLUME_EXTERNAL })
     return ContentUris.withAppendedId(collection, id)
 }
+
+/**
+ * 缩略图用的 Uri。
+ *
+ * MediaProvider 只为 images/media、video/media 的条目提供系统缩略图（有持久缓存）；
+ * 拿 files 集合的 Uri 去 loadThumbnail，图片会退化成整图采样解码，
+ * 视频会一路失败到 MediaMetadataRetriever 抽帧。
+ * media_type=0 的 JXL/TIF/SVG 在 images 表里没有行，必须保留 files Uri。
+ */
+val MediaItem.thumbUri: Uri
+    get() {
+        val v = volume.ifBlank { MediaStore.VOLUME_EXTERNAL_PRIMARY }
+        return when (mediaType) {
+            MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE ->
+                ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(v), id)
+            MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ->
+                ContentUris.withAppendedId(MediaStore.Video.Media.getContentUri(v), id)
+            else -> uri
+        }
+    }
 
 /**
  * 删除 / 回收站要用的「媒体集合」Uri。

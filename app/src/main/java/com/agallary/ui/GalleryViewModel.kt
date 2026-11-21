@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -184,13 +185,31 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     private var refreshJob: Job? = null
 
+    /** 上一次"真正刷新"时的 MediaStore 代号（API 30+）；没变就不重建分页 */
+    @Volatile
+    private var lastGeneration = -1L
+
+    private fun currentGeneration(): Long =
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                MediaStore.getGeneration(container.appContext, MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            }.getOrDefault(-1L)
+        } else -1L
+
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
-            AppLog.i("[Observer] MediaStore 变更：${uri ?: "unknown"}")
-            // 系统在批量操作时会连续回调几十次，这里合并成一次
+            if (AppLog.verbose) AppLog.d("[Observer] MediaStore 变更：${uri ?: "unknown"}")
+            // 系统在批量操作时会连续回调几十次，这里合并成一次（1.5 秒内的变更只算一次）
             refreshJob?.cancel()
             refreshJob = viewModelScope.launch {
-                delay(400)
+                delay(1500)
+                val gen = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { currentGeneration() }
+                if (gen >= 0 && gen == lastGeneration) {
+                    AppLog.i("[Observer] refresh skipped gen=$gen（代号未变）")
+                    return@launch
+                }
+                AppLog.i("[Observer] refresh applied gen=$lastGeneration -> $gen")
+                lastGeneration = gen
                 refresh()
             }
         }
@@ -201,6 +220,11 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             repo.hiddenUris = albumsStore.hiddenUris()
             repo.localFavorites = albumsStore.localFavorites()
             AppLog.i("[App] 隐藏项 ${repo.hiddenUris.size} 条，本地收藏 ${repo.localFavorites.size} 条")
+            // 等 DataStore 的第一次真实值：否则 scanEnabled 先按默认 false 建一次 keyset 分页，
+            // 读到 true 后又取消重建（还要全量读一遍），冷启动白白多跑一轮。
+            val firstPrefs = runCatching { settingsStore.flow.first() }.getOrNull()
+            if (firstPrefs != null) scanEnabled.value = firstPrefs.fullScanEnabled
+            lastGeneration = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { currentGeneration() }
             // 先把首屏放出去，相簿列表晚一步加载：它不影响时间流，没必要挡在前面。
             ready.value = true
             AppLog.i("[App] 数据就绪，开始分页加载")
@@ -208,7 +232,8 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             AppLog.i("[App] 本地索引 ${localIndex.count()} 条，全盘扫描开关=${prefs.value.fullScanEnabled}")
         }
         viewModelScope.launch {
-            prefs.collect { p ->
+            // 直接收 DataStore（不经 stateIn 的默认值 AppPrefs()），避免开关先被置回 false 再变 true
+            settingsStore.flow.collect { p ->
                 scanEnabled.value = p.fullScanEnabled
                 if (p.fullScanEnabled && FullScanner.hasAllFilesAccess() && localIndex.count() == 0) {
                     // 开关是开的、权限也在，但还没有索引：启动时补建一次
