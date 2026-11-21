@@ -62,14 +62,25 @@ android {
         }
         // 性能测量包：与 release 同样的 R8/资源压缩、不可调试，但用 debug 签名、只打 x86_64，
         // 可以直接装到模拟器上跑 gfxinfo（debug 包的帧耗时被可调试 + 无 R8 放大，不能当结论）。
+        // -PbenchVariant=a 时包名变成 com.agallary.benchmark.a：新旧两版可以并排装在同一台机器上交替测（A/B）
         create("benchmark") {
             initWith(getByName("release"))
-            applicationIdSuffix = ".benchmark"
+            applicationIdSuffix = ".benchmark" +
+                (providers.gradleProperty("benchVariant").orNull?.let { ".$it" } ?: "")
             versionNameSuffix = "-benchmark"
             signingConfig = signingConfigs.getByName("debug")
             isDebuggable = false
             matchingFallbacks += listOf("release")
             ndk { abiFilters.clear(); abiFilters += "x86_64" }
+        }
+        // 采集 Baseline Profile 用：与 benchmark 相同但不混淆，采到的规则是源码类名，
+        // 打 release/benchmark 包时由 R8 按混淆映射改写（见 tools/baseline-profile.sh）
+        create("profiling") {
+            initWith(getByName("benchmark"))
+            applicationIdSuffix = ".profiling"
+            versionNameSuffix = "-profiling"
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 

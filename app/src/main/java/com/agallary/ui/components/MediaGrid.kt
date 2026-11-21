@@ -1,10 +1,22 @@
 package com.agallary.ui.components
 
 import androidx.compose.foundation.Canvas
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntSize
+import coil.ImageLoader
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -56,7 +68,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -68,9 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
-import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.painter.BitmapPainter
 import android.graphics.drawable.BitmapDrawable
 import coil.memory.MemoryCache
 import coil.request.SuccessResult
@@ -550,13 +559,12 @@ fun TimelineGrid(
     }
 }
 
-/** 未加载格子的占位：与格子同尺寸的底色块，不起任何协程 */
+/** 未加载格子的占位：与格子同尺寸的底色块，不起任何协程（不裁圆角：每格一个裁剪在 RenderThread 上是额外的 clip 操作） */
 @Composable
 private fun PlaceholderCell() {
     Box(
         Modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(2.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
     )
 }
@@ -590,25 +598,28 @@ private fun ScrubChip(label: String, y: Float, modifier: Modifier) {
 @Composable
 private fun DayHeader(entry: GridEntry.Header) = DayHeader(entry.label, entry.count)
 
+/**
+ * 日期组头：一个 Text（AnnotatedString 两段样式），不再是 Row + 两个 Text。
+ * 12000 张的库有 2000 多个日期组，甩动时组头和格子一样要现场组合/测量，少两个布局节点、一次文字排版。
+ */
 @Composable
 private fun DayHeader(label: String, count: Int) {
-    Row(
+    val typography = MaterialTheme.typography
+    val countColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val text = remember(label, count, typography, countColor) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(label) }
+            withStyle(typography.labelSmall.toSpanStyle().copy(color = countColor)) { append("  $count") }
+        }
+    }
+    Text(
+        text = text,
+        style = typography.titleMedium,
+        maxLines = 1,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 8.dp, top = 14.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold
-        )
-        Text(
-            text = "  $count",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
+            .padding(start = 8.dp, top = 14.dp, bottom = 6.dp)
+    )
 }
 
 private data class PrefetchSignal(
@@ -778,18 +789,52 @@ fun MediaCell(
     thumbSize: Int = 420
 ) {
     val selected = selection.map.containsKey(item.key)
+    val thumb = rememberCellThumb(item, thumbSize)
+    val placeholder = MaterialTheme.colorScheme.surfaceVariant
+    val dotColor = MaterialTheme.colorScheme.primary
+    val favorite = item.isFavorite
+    val latestClick by rememberUpdatedState(onClick)
+    val latestLongClick by rememberUpdatedState(onLongClick)
     Box(
         modifier = modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(2.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .then(
-                if (selection.active) Modifier.clickable(onClick = onClick)
-                else Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            )
+            // 缩略图、占位底色、收藏点都在这一个绘制块里画：缩略图到达只让本格重画，
+            // 不重组、不重新测量（旧写法到达时要重组插入一个 Image 节点）
+            .drawWithCache {
+                val bmp = thumb.bitmap?.asImageBitmap()
+                var src = IntOffset.Zero
+                var srcSize = IntSize.Zero
+                if (bmp != null) {
+                    // 居中裁剪（等价于 ContentScale.Crop）
+                    val scale = max(size.width / bmp.width, size.height / bmp.height)
+                    val w = (size.width / scale).roundToInt().coerceIn(1, bmp.width)
+                    val h = (size.height / scale).roundToInt().coerceIn(1, bmp.height)
+                    src = IntOffset((bmp.width - w) / 2, (bmp.height - h) / 2)
+                    srcSize = IntSize(w, h)
+                }
+                val dst = IntSize(size.width.roundToInt(), size.height.roundToInt())
+                val dotR = 3.dp.toPx()
+                val dotCenter = Offset(size.width - 4.dp.toPx() - dotR, 4.dp.toPx() + dotR)
+                onDrawBehind {
+                    if (bmp == null) drawRect(placeholder)
+                    else drawImage(bmp, src, srcSize, IntOffset.Zero, dst)
+                    if (favorite) drawCircle(dotColor, dotR, dotCenter)
+                }
+            }
+            // 轻量手势：一个 pointerInput 代替 combinedClickable（后者每格带焦点/悬停/按键/涟漪等一串节点）
+            .pointerInput(selection) {
+                // 选择模式下长按 = 点按（与旧 clickable 一致：长按松手也算一次点击，切换选中）
+                detectTapGestures(
+                    onLongPress = { if (selection.active) latestClick() else latestLongClick() },
+                    onTap = { latestClick() }
+                )
+            }
+            .semantics {
+                contentDescription = item.name
+                onClick { latestClick(); true }
+                onLongClick { if (selection.active) latestClick() else latestLongClick(); true }
+            }
     ) {
-        CellThumbnail(item = item, thumbSize = thumbSize)
-
         if (item.isVideo) {
             Row(
                 modifier = Modifier
@@ -808,17 +853,6 @@ fun MediaCell(
                     maxLines = 1
                 )
             }
-        }
-
-        if (item.isFavorite) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
-            )
         }
 
         if (selection.active) {
@@ -845,28 +879,29 @@ fun MediaCell(
 }
 
 /**
- * 格子缩略图。
+ * 格子缩略图（只管加载，绘制在 MediaCell 的 drawWithCache 里）。
  *
  * 不用 Coil 的 AsyncImage：它每个格子都要建 CoroutineScope + snapshotFlow + 拦截器链，
  * 格子滑出时还要逐个取消（实测 debug 包滚动时主线程约 15–20% 花在 AsyncImagePainter 的
  * onRemembered/onForgotten 上）。这里改成：
  * 1. 先用固定 key 同步查 Coil 内存缓存，命中就直接画，不起协程；
- * 2. 未命中才起一个 LaunchedEffect 走 ImageLoader.execute（仍用 ThumbnailFetcher + 内存缓存）。
+ * 2. 未命中才起一个 LaunchedEffect 走 ImageLoader.execute（仍用 ThumbnailFetcher + 内存缓存），
+ *    拦截器链跑在 Dispatchers.Default（见 GridThumbLoader）；
+ * 3. 结果写进 [CellThumb.bitmap]，组合阶段不读它，所以到达时不重组、不重测量。
  *
  * key 方案与后续持久缓存统一：th:v1:卷:id:修改时间:尺寸档位。
  */
 @Composable
-private fun CellThumbnail(item: MediaItem, thumbSize: Int) {
+private fun rememberCellThumb(item: MediaItem, thumbSize: Int): CellThumb {
     val context = LocalContext.current
-    val loader = context.imageLoader
+    val loader = remember(context) { GridThumbLoader.get(context) }
     val bucket = ThumbnailFetcher.bucket(thumbSize, thumbSize)
     val cacheKey = remember(item.key, item.dateModified, bucket) { thumbCacheKey(item, bucket) }
-    var bitmap by remember(cacheKey) {
-        mutableStateOf(
-            loader.memoryCache?.get(MemoryCache.Key(cacheKey))?.bitmap?.also { ThumbStats.memoryHit() }
-        )
+    val thumb = remember(cacheKey) {
+        CellThumb(loader.memoryCache?.get(MemoryCache.Key(cacheKey))?.bitmap?.also { ThumbStats.memoryHit() })
     }
-    if (bitmap == null) {
+    // 判断用的是 remember 时的初值（普通字段），不是状态：位图到达不会让这里重组
+    if (thumb.initial == null) {
         LaunchedEffect(cacheKey) {
             val started = SystemClock.elapsedRealtime()
             val request = ImageRequest.Builder(context)
@@ -882,17 +917,32 @@ private fun CellThumbnail(item: MediaItem, thumbSize: Int) {
             if (result is SuccessResult) {
                 ThumbStats.loaded(ThumbStats.consumeDiskHit(cacheKey), SystemClock.elapsedRealtime() - started)
             }
-            bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+            thumb.bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
         }
     }
-    val b = bitmap ?: return
-    val painter = remember(b) { BitmapPainter(b.asImageBitmap()) }
-    Image(
-        painter = painter,
-        contentDescription = item.name,
-        contentScale = ContentScale.Crop,
-        modifier = Modifier.fillMaxSize()
-    )
+    return thumb
+}
+
+/** 一格的缩略图：[bitmap] 是状态，只在绘制阶段读（drawWithCache），到达时只触发重画 */
+@Stable
+private class CellThumb(val initial: Bitmap?) {
+    var bitmap by mutableStateOf(initial)
+}
+
+/**
+ * 网格专用的 ImageLoader：与全局 Coil 共用内存/磁盘缓存和 ThumbnailFetcher，
+ * 只是把拦截器链（内存缓存查找、key 计算、EngineInterceptor）放到 Dispatchers.Default。
+ * 默认的 Main.immediate 会让每张缩略图的这段工作都在主线程上跑（profile：甩动时主线程样本的 7.8%）。
+ * 相簿/文件夹封面的 AsyncImage 仍用全局 loader（保留它同步命中内存缓存、首帧即出图的行为）。
+ */
+private object GridThumbLoader {
+    @Volatile private var loader: ImageLoader? = null
+    fun get(context: Context): ImageLoader = loader ?: synchronized(this) {
+        loader ?: context.imageLoader.newBuilder()
+            .interceptorDispatcher(Dispatchers.Default)
+            .build()
+            .also { loader = it }
+    }
 }
 
 /** 缩略图缓存 key：内存缓存现在用、持久缓存将来也用同一套 */

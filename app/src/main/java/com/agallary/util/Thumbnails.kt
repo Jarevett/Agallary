@@ -1,6 +1,12 @@
 package com.agallary.util
 
+import android.content.ContentProviderClient
+import android.content.ContentResolver
 import android.content.Context
+import android.graphics.Matrix
+import android.graphics.Point
+import android.os.Bundle
+import android.os.DeadObjectException
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -28,6 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Coil 的 MediaStore 缩略图通道。
@@ -212,8 +219,75 @@ class ThumbnailFetcher(
         uri.pathSegments.contains("video") || mime.startsWith("video/")
 
     private fun systemThumbnail(signal: CancellationSignal): Bitmap? = runCatching {
-        context.contentResolver.loadThumbnail(uri, Size(targetPx, targetPx), signal)
+        SystemThumbs.load(context, uri, targetPx, signal)
     }.getOrNull()
+
+    /**
+     * MediaProvider 缩略图，等价于 ContentResolver.loadThumbnail，但针对网格做了三处改动（profile 依据见
+     * tmp/20261121-verify/4-profile）：
+     * 1. 解码到"盖满档位"的尺寸（setTargetSize，短边 = 档位）：系统缓存的缩略图是 640×480，loadThumbnail 原样返回，
+     *    384 档只需要 512×384，像素少 1/3，RenderThread 上传和 native 分配触发的 GC 都跟着少；
+     * 2. 旋转过的图（EXIF 方向经 extras 传回）按平台做法旋转；
+     * 3. 复用一个 unstable ContentProviderClient：loadThumbnail 每次 acquire/release provider，
+     *    6 个缩略图线程在 ActivityThread 的 provider 锁上一次甩动累计排队约 500ms。MediaProvider 进程死掉时重新获取一次。
+     */
+    private object SystemThumbs {
+        /** ContentResolver.EXTRA_ORIENTATION（@hide）：MediaProvider 用它把 EXIF 方向随缩略图一起传回 */
+        private const val EXTRA_ORIENTATION = "android.content.extra.ORIENTATION"
+        @Volatile private var client: ContentProviderClient? = null
+
+        private fun client(context: Context): ContentProviderClient? = client ?: synchronized(this) {
+            client ?: context.applicationContext.contentResolver
+                .acquireUnstableContentProviderClient(MediaStore.AUTHORITY)
+                .also { client = it }
+        }
+
+        private fun drop(c: ContentProviderClient) = synchronized(this) {
+            if (client === c) client = null
+            runCatching { c.close() }
+        }
+
+        fun load(context: Context, uri: Uri, px: Int, signal: CancellationSignal): Bitmap? {
+            if (uri.authority != MediaStore.AUTHORITY) {
+                return context.contentResolver.loadThumbnail(uri, Size(px, px), signal)
+            }
+            val c = client(context) ?: return context.contentResolver.loadThumbnail(uri, Size(px, px), signal)
+            return try {
+                decode(c, uri, px, signal)
+            } catch (e: DeadObjectException) {
+                // MediaProvider 重启过：丢掉旧 client 重来一次
+                drop(c)
+                decode(client(context) ?: return null, uri, px, signal)
+            }
+        }
+
+        private fun decode(c: ContentProviderClient, uri: Uri, px: Int, signal: CancellationSignal): Bitmap {
+            val opts = Bundle().apply { putParcelable(ContentResolver.EXTRA_SIZE, Point(px, px)) }
+            var orientation = 0
+            val source = ImageDecoder.createSource {
+                val afd = c.openTypedAssetFile(uri, "image/*", opts, signal)
+                    ?: throw java.io.FileNotFoundException("no thumbnail: $uri")
+                orientation = afd.extras?.getInt(EXTRA_ORIENTATION, 0) ?: 0
+                afd
+            }
+            val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                signal.throwIfCanceled()
+                val w = info.size.width
+                val h = info.size.height
+                val s = px.toFloat() / minOf(w, h)
+                if (s < 1f) {
+                    decoder.setTargetSize((w * s).roundToInt().coerceAtLeast(1), (h * s).roundToInt().coerceAtLeast(1))
+                }
+                // 软件位图：试过 ALLOCATOR_HARDWARE（上传挪到解码线程），模拟器上每张硬件位图都走 goldfish 管道分配
+                // gralloc 缓冲，甩动掉帧从 10% 涨到 75%，连系统设置的帧率都被拖垮（tmp/20261121-verify/5-jank-fix s4），
+                // 没有真机数据之前不用
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+            if (orientation == 0) return bitmap
+            val m = Matrix().apply { setRotate(orientation.toFloat(), bitmap.width / 2f, bitmap.height / 2f) }
+            return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, false)
+        }
+    }
 
     /**
      * 平台 ImageDecoder 通道（API 28+），支持 AVIF / HEIF 等 BitmapFactory 认不出的格式。
