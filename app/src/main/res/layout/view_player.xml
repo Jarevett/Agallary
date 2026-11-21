@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  用 TextureView 而不是 SurfaceView：
+  手动旋转画面时要对 View 做 graphicsLayer 变换，SurfaceView 在部分机型上会黑屏/不跟随变换。
+  代价是多一次纹理拷贝，1080p 播放实测可接受。
+-->
+<androidx.media3.ui.PlayerView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/player_view"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black"
+    app:surface_type="texture_view"
+    app:use_controller="false"
+    app:resize_mode="fit"
+    app:shutter_background_color="@android:color/black" />

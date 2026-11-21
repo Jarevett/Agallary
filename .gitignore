@@ -1,0 +1,27 @@
+# Gradle / 构建产物
+.gradle/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+local.properties
+
+# IDE
+.idea/
+*.hprof
+
+# 临时目录（保留说明文件）
+tmp/*
+!tmp/README.md
+
+# 交付产物与签名（不入库）
+dist/
+keystore/
+*.jks
+*.keystore
+
+# 系统
+.DS_Store
+Thumbs.db

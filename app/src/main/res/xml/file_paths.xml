@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 全盘扫描到的媒体在外部存储的任意目录，分享/解码时统一走 FileProvider -->
+    <external-path name="external" path="." />
+    <!-- 实况照片抽出的临时 MP4、另存/分享的临时文件都在 cacheDir -->
+    <cache-path name="cache" path="." />
+    <files-path name="files" path="." />
+    <external-files-path name="ext_files" path="." />
+    <root-path name="root" path="/" />
+</paths>

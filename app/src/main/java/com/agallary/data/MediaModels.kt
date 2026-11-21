@@ -1,0 +1,109 @@
+package com.agallary.data
+
+import android.content.ContentUris
+import android.net.Uri
+import android.provider.MediaStore
+
+/** 媒体大类。MediaStore 的 media_type：1=图片，2=音频，3=视频（不是 4）。 */
+enum class MediaKind {
+    IMAGE, VIDEO, AUDIO;
+
+    companion object {
+        fun of(type: Int): MediaKind? = when (type) {
+            MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE -> IMAGE
+            MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO -> VIDEO
+            MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO -> AUDIO
+            else -> null
+        }
+    }
+}
+
+/**
+ * 相册里的一条媒体。
+ *
+ * 刻意不持有 Bitmap / 不持有 Cursor：列表可能有几万条，只在需要显示时才解码。
+ * [uri] 是带 volume 的完整地址（SD 卡也能正确定位）；[key] 用于去重与选中态。
+ */
+data class MediaItem(
+    val uri: Uri,
+    val id: Long,
+    val volume: String,
+    val name: String,
+    val mime: String,
+    val kind: MediaKind,
+    val dateTaken: Long,
+    val dateAdded: Long,
+    val durationMs: Long,
+    val sizeBytes: Long,
+    val width: Int,
+    val height: Int,
+    val bucketId: Long,
+    val bucketName: String,
+    val relativePath: String,
+    val isFavorite: Boolean,
+    /** MediaStore 的 _data 绝对路径；全盘扫描去重与本地文件比对用 */
+    val path: String = ""
+) {
+    val key: String get() = "$volume:$id"
+
+    /** 时间流与分组用的时间：拍摄时间缺失时退回添加时间 */
+    val timelineTime: Long get() = if (dateTaken > 0) dateTaken else dateAdded
+
+    val isVideo: Boolean get() = kind == MediaKind.VIDEO
+    val isAudio: Boolean get() = kind == MediaKind.AUDIO
+    val isImage: Boolean get() = kind == MediaKind.IMAGE
+
+    /** 文件所在目录（展示用） */
+    val folderPath: String get() = relativePath.trimEnd('/')
+}
+
+/** 文件夹聚合项 */
+data class FolderEntry(
+    val bucketId: Long,
+    val name: String,
+    val path: String,
+    val count: Int,
+    val cover: MediaItem?
+)
+
+/** 用户相簿 */
+data class Album(
+    val id: Long,
+    val name: String,
+    val coverUri: String?,
+    val count: Int,
+    val createdAt: Long
+)
+
+/** 搜索条件 */
+data class SearchFilter(
+    val query: String = "",
+    val fromDate: Long? = null,
+    val toDate: Long? = null,
+    val kind: MediaKind? = null
+) {
+    val isEmpty: Boolean get() = query.isBlank() && fromDate == null && toDate == null && kind == null
+}
+
+/** 把 MediaStore 里的 volume + id 还原成可直接打开的 Uri */
+fun mediaUri(volume: String, id: Long): Uri {
+    val collection = MediaStore.Files.getContentUri(volume.ifBlank { MediaStore.VOLUME_EXTERNAL })
+    return ContentUris.withAppendedId(collection, id)
+}
+
+/**
+ * 删除 / 回收站要用的「媒体集合」Uri。
+ *
+ * MediaStore.createDeleteRequest / createTrashRequest 只认 images/media、video/media、
+ * audio/media 这几种集合地址；传 files 的 Uri 会抛
+ * "All requested items must be Media items"（实测 API 34）。
+ */
+fun MediaItem.collectionUri(): Uri {
+    val v = volume.ifBlank { MediaStore.VOLUME_EXTERNAL_PRIMARY }
+    val collection = when (kind) {
+        MediaKind.IMAGE -> MediaStore.Images.Media.getContentUri(v)
+        MediaKind.VIDEO -> MediaStore.Video.Media.getContentUri(v)
+        MediaKind.AUDIO -> MediaStore.Audio.Media.getContentUri(v)
+    }
+    return ContentUris.withAppendedId(collection, id)
+}
