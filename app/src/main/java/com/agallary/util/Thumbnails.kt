@@ -20,7 +20,9 @@ import coil.fetch.FetchResult
 import coil.fetch.Fetcher
 import coil.request.Options
 import coil.size.pxOrElse
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -42,6 +44,8 @@ import kotlin.math.max
  *
  * 取消：格子滑出屏幕后 Coil 会取消协程。各级解码都是阻塞调用，
  * 所以每级之前检查一次取消，并把 CancellationSignal 传给 loadThumbnail，让系统侧也能中止。
+ * 取消回调必须在"开始取消"时就触发（onCancelling = true）：普通 invokeOnCompletion 要等协程
+ * 完全结束才回调，而协程卡在阻塞的 loadThumbnail 里结束不了——信号永远在活干完之后才发，等于没发。
  *
  * 持久缓存（重启后不再重新生成）：Coil 2 只有 HTTP 取图器会读写 DiskCache，自定义 Fetcher 返回
  * DrawableResult 时磁盘缓存永远是空的。这里自己做：
@@ -65,6 +69,7 @@ class ThumbnailFetcher(
 
     private val mime: String by lazy { runCatching { context.contentResolver.getType(uri) }.getOrNull() ?: "" }
 
+    @OptIn(InternalCoroutinesApi::class)
     override suspend fun fetch(): FetchResult? {
         val started = SystemClock.elapsedRealtime()
         val key = options.diskCacheKey
@@ -83,7 +88,12 @@ class ThumbnailFetcher(
             }
         }
         val signal = CancellationSignal()
-        val handle = coroutineContext.job.invokeOnCompletion { if (it != null) signal.cancel() }
+        // onCancelling = true：协程一进入 Cancelling 就在取消方线程同步回调，阻塞中的 loadThumbnail
+        // 能立刻收到信号（系统侧在解码回调里 throwIfCanceled），早点让出缩略图线程给屏幕上的格子。
+        // invokeImmediately = true：注册时已经在取消中则当场回调。
+        val handle = coroutineContext.job.invokeOnCompletion(onCancelling = true, invokeImmediately = true) {
+            if (it != null) signal.cancel()
+        }
         var tier = "system"
         val bitmap = try {
             systemThumbnail(signal) ?: run {
@@ -104,6 +114,8 @@ class ThumbnailFetcher(
             }
         } finally {
             handle.dispose()
+            // 解码期间协程被取消：统计信号是否已经发出（旧写法这里永远是 false：回调要等协程结束才跑）
+            if (AppLog.verbose && !coroutineContext.isActive) ThumbStats.cancelled(signal.isCanceled)
         }
         if (bitmap == null) {
             coroutineContext.ensureActive()
@@ -309,8 +321,15 @@ class ThumbnailFetcher(
 /**
  * 缩略图来源统计（冷启动对比用）：内存命中 / 磁盘缓存命中 / 现场生成（按档位统计端到端耗时）。
  * 每 20 次加载打一行 `[Thumb] stats ...`，不随每张图打日志。
+ *
+ * 只在 AppLog.verbose（debug 包且日志开）时采样：loaded() 在主线程（格子的 LaunchedEffect）上调用，
+ * 正式版一律不做。样本只留最近 [WINDOW] 个（环形缓冲），分位数在单独的低优先级线程上算，主线程只做几次原子操作。
  */
 object ThumbStats {
+    private const val WINDOW = 512
+    /** 磁盘命中 key 的上限：命中后请求被取消就不会被 consume，超过上限整体清掉，防止慢慢涨 */
+    private const val MAX_DISK_KEYS = 256
+
     private val memHits = AtomicInteger(0)
     private val diskHits = AtomicInteger(0)
     private val diskMs = AtomicLong(0)
@@ -319,49 +338,93 @@ object ThumbStats {
     private val genFetchMs = AtomicLong(0)
     private val tiers = java.util.concurrent.ConcurrentHashMap<String, AtomicInteger>()
     private val loads = AtomicInteger(0)
-    private val diskSamples = java.util.Collections.synchronizedList(ArrayList<Long>())
-    private val genSamples = java.util.Collections.synchronizedList(ArrayList<Long>())
+    private val diskSamples = Ring(WINDOW)
+    private val genSamples = Ring(WINDOW)
 
     private val diskKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val diskFetchMs = AtomicLong(0)
     private val writes = AtomicInteger(0)
+    private val cancelledInFlight = AtomicInteger(0)
+    private val cancelSignalled = AtomicInteger(0)
 
-    fun memoryHit() { memHits.incrementAndGet() }
+    /** 定长环形缓冲：只留最近 n 个样本 */
+    private class Ring(n: Int) {
+        private val buf = LongArray(n)
+        private var count = 0
+        private var next = 0
+
+        @Synchronized
+        fun add(v: Long) {
+            buf[next] = v
+            next = (next + 1) % buf.size
+            if (count < buf.size) count++
+        }
+
+        @Synchronized
+        fun snapshot(): LongArray = buf.copyOf(count)
+    }
+
+    /** 统计后台线程：分位数排序不放在主线程 */
+    private val statsExecutor = java.util.concurrent.ThreadPoolExecutor(
+        1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        java.util.concurrent.ArrayBlockingQueue(2),
+        { r -> Thread(r, "ThumbStats").apply { priority = Thread.MIN_PRIORITY; isDaemon = true } },
+        java.util.concurrent.ThreadPoolExecutor.DiscardPolicy()
+    )
+
+    fun memoryHit() { if (AppLog.verbose) memHits.incrementAndGet() }
 
     /** fetcher 内部：持久缓存命中（只含读文件+解码） */
-    fun diskHit(key: String, ms: Long) { diskKeys += key; diskFetchMs.addAndGet(ms) }
+    fun diskHit(key: String, ms: Long) {
+        if (!AppLog.verbose) return
+        if (diskKeys.size >= MAX_DISK_KEYS) diskKeys.clear()
+        diskKeys += key
+        diskFetchMs.addAndGet(ms)
+    }
 
     /** 网格侧取走"这个 key 是不是磁盘命中" */
-    fun consumeDiskHit(key: String): Boolean = diskKeys.remove(key)
+    fun consumeDiskHit(key: String): Boolean = AppLog.verbose && diskKeys.remove(key)
 
-    fun written() { writes.incrementAndGet() }
+    fun written() { if (AppLog.verbose) writes.incrementAndGet() }
+
+    /** fetcher 内部：解码期间协程被取消（格子已滑出屏幕）；signalled = CancellationSignal 当时已发出 */
+    fun cancelled(signalled: Boolean) {
+        cancelledInFlight.incrementAndGet()
+        if (signalled) cancelSignalled.incrementAndGet()
+    }
 
     /** fetcher 内部：现场生成一张（含写盘）的耗时 */
     fun generated(tier: String, ms: Long) {
+        if (!AppLog.verbose) return
         tiers.getOrPut(tier) { AtomicInteger(0) }.incrementAndGet()
         genFetchMs.addAndGet(ms)
     }
 
-    /** 网格侧：一次 execute() 的端到端耗时（含排队与解码），fromDisk = 结果来自持久缓存 */
+    /** 网格侧（主线程）：一次 execute() 的端到端耗时（含排队与解码），fromDisk = 结果来自持久缓存 */
     fun loaded(fromDisk: Boolean, ms: Long) {
-        if (fromDisk) { diskHits.incrementAndGet(); diskMs.addAndGet(ms); diskSamples += ms }
-        else { genCount.incrementAndGet(); genMs.addAndGet(ms); genSamples += ms }
-        if (loads.incrementAndGet() % 20 == 0) log("periodic")
+        if (!AppLog.verbose) return
+        if (fromDisk) { diskHits.incrementAndGet(); diskMs.addAndGet(ms); diskSamples.add(ms) }
+        else { genCount.incrementAndGet(); genMs.addAndGet(ms); genSamples.add(ms) }
+        if (loads.incrementAndGet() % 20 == 0) statsExecutor.execute { log("periodic") }
     }
 
-    private fun p(list: MutableList<Long>, q: Double): Long = synchronized(list) {
-        if (list.isEmpty()) 0 else list.sorted()[((list.size - 1) * q).toInt()]
-    }
+    private fun p(sorted: LongArray, q: Double): Long =
+        if (sorted.isEmpty()) 0 else sorted[((sorted.size - 1) * q).toInt()]
 
     fun log(reason: String) {
+        if (!AppLog.verbose) return
         val d = diskHits.get()
         val g = genCount.get()
+        val ds = diskSamples.snapshot().also { it.sort() }
+        val gs = genSamples.snapshot().also { it.sort() }
         AppLog.i(
             "[Thumb] stats($reason) mem=${memHits.get()} disk=$d avg=${if (d > 0) diskMs.get() / d else 0}ms " +
-                "p50=${p(diskSamples, 0.5)} p90=${p(diskSamples, 0.9)} | gen=$g avg=${if (g > 0) genMs.get() / g else 0}ms " +
-                "p50=${p(genSamples, 0.5)} p90=${p(genSamples, 0.9)} fetchAvg=${if (g > 0) genFetchMs.get() / g else 0}ms " +
+                "p50=${p(ds, 0.5)} p90=${p(ds, 0.9)} | gen=$g avg=${if (g > 0) genMs.get() / g else 0}ms " +
+                "p50=${p(gs, 0.5)} p90=${p(gs, 0.9)} fetchAvg=${if (g > 0) genFetchMs.get() / g else 0}ms " +
                 "diskFetchAvg=${if (d > 0) diskFetchMs.get() / d else 0}ms written=${writes.get()} " +
-                "tiers=${tiers.mapValues { it.value.get() }} diskEnabled=${ThumbnailFetcher.diskEnabled}"
+                "cancelledInFlight=${cancelledInFlight.get()}(signalled=${cancelSignalled.get()}) " +
+                "tiers=${tiers.mapValues { it.value.get() }} diskEnabled=${ThumbnailFetcher.diskEnabled} " +
+                "(p50/p90 取最近 $WINDOW 次)"
         )
     }
 }

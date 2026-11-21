@@ -72,7 +72,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private val localIndex = LocalIndexStore(app)
     /** 持久化时间流索引：冷启动直接从这里出版面和分页，MediaStore 只做后台增量同步 */
     private val index: TimelineIndexStore = container.timelineIndex
-    private val mediaSync = MediaSync(container.appContext, repo, index)
+    private val mediaSync = MediaSync(container.appContext, repo, index) { repo.hiddenUris }
     val imageRouter = container.imageRouter
 
     private val pageConfig = PagingConfig(
@@ -253,7 +253,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             syncSkippedNoPermission = false
-            val r = mediaSync.run(reason, repo.hiddenUris)
+            val r = mediaSync.run(reason)
             // 首次建索引失败（查询出错）时不能切到"索引版面"：那会是一个空版面，把兜底分页也顶掉
             val firstBuildDone = _timelineState.value !is TimelineState.Ready &&
                 withContext(Dispatchers.IO) { index.meta("schema") != null }
@@ -413,7 +413,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         // dateModified 用文件修改时间（秒）：缩略图缓存 key 带它，文件改了才会换 key
         val items = entries?.map { e -> FullScanner.toMediaItem(container.appContext, e).copy(dateModified = e.mtime / 1000) }
             ?: emptyList()
-        mediaSync.replaceLocal(items, repo.hiddenUris)
+        mediaSync.replaceLocal(items)
         reloadLayout("local-extras")
     }
 
@@ -615,10 +615,12 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 隐藏集合落到索引的 hidden 列（SQL 过滤，条数与位置才准），然后重算版面 */
+    /**
+     * 隐藏集合落到索引的 hidden 列（SQL 过滤，条数与位置才准），然后重算版面。
+     * 走 MediaSync 的锁：与正在跑的同步串行，锁内再取 repo.hiddenUris，不会被同步的旧快照覆盖。
+     */
     private suspend fun applyHiddenToIndex() {
-        val set = repo.hiddenUris
-        withContext(Dispatchers.IO) { index.write { applyHidden(set) } }
+        mediaSync.applyHidden()
         reloadLayout("hidden")
     }
 

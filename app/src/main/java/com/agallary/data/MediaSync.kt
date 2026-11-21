@@ -23,11 +23,17 @@ import java.time.ZoneId
  * 4. API 29 没有 generation：(行数, MAX(_id), MAX(date_modified)) 签名不一致就全量重建。
  *
  * 全程在 IO 线程、串行（Mutex）；结果里 changed=false 时界面什么都不做（不 invalidate、不回顶部）。
+ *
+ * 隐藏标记：所有改 hidden 列的写入（同步、隐藏/取消隐藏、本地补充项）都走这把 Mutex，
+ * 并且在每个写事务里现取 [hiddenUris]（不在同步开始时拍快照）。否则一次跑了几秒的 FULL
+ * 会用开始时的旧集合把用户刚隐藏的项写回 hidden=0。
  */
 class MediaSync(
     private val context: Context,
     private val repo: MediaStoreRepo,
-    private val index: TimelineIndexStore
+    private val index: TimelineIndexStore,
+    /** 当前隐藏集合（files Uri 字符串），每次写事务内现取 */
+    private val hiddenUris: () -> Set<String>
 ) {
 
     data class Result(
@@ -40,10 +46,10 @@ class MediaSync(
 
     private val mutex = Mutex()
 
-    suspend fun run(reason: String, hiddenUris: Set<String>): Result = mutex.withLock {
+    suspend fun run(reason: String): Result = mutex.withLock {
         withContext(Dispatchers.IO) {
             val started = SystemClock.elapsedRealtime()
-            val r = runCatching { syncLocked(hiddenUris) }
+            val r = runCatching { syncLocked() }
                 .onFailure { AppLog.e("[Index] 同步失败（$reason）：${it.message}") }
                 .getOrElse { Stats("ERROR") }
             val took = SystemClock.elapsedRealtime() - started
@@ -69,7 +75,7 @@ class MediaSync(
             .getOrDefault(listOf(MediaStore.VOLUME_EXTERNAL_PRIMARY))
             .ifEmpty { listOf(MediaStore.VOLUME_EXTERNAL_PRIMARY) }
 
-    private fun syncLocked(hiddenUris: Set<String>): Stats {
+    private fun syncLocked(): Stats {
         val s = Stats()
         val meta = index.metaAll()
         val tz = ZoneId.systemDefault().id
@@ -111,10 +117,10 @@ class MediaSync(
                 // gen 非空、storedGen 非空，否则上面已经走 FULL
                 if (gen!! > storedGen!!) {
                     if (s.mode == "NOOP") s.mode = "DELTA"
-                    delta(vol, storedGen, gen, hiddenUris, s)
+                    delta(vol, storedGen, gen, s)
                 }
                 s.genInfo += "[$vol gen $storedGen→$gen] "
-                reconcileIds(vol, hiddenUris, s)
+                reconcileIds(vol, s)
             } else {
                 val sig = repo.signature(vol) ?: continue
                 if (sig != meta["sig:$vol"]) {
@@ -125,14 +131,14 @@ class MediaSync(
                 s.genInfo += "[$vol sig=$sig] "
             }
         }
-        if (s.full) {
-            // 重建后隐藏集合整体回写一次（隐藏是本地标记，MediaStore 不知道）
-            index.write { applyHidden(hiddenUris) }
-        }
         return s
     }
 
-    /** 全量重建一个卷：单事务内先删后插，WAL 下读者在提交前一直看到旧数据（不会闪空） */
+    /**
+     * 全量重建一个卷：单事务内先删后插，WAL 下读者在提交前一直看到旧数据（不会闪空）。
+     * 隐藏标记在同一事务里落好（applyHidden）：不能先以 hidden=0 提交、事后再补——
+     * 中间被读到或进程被杀、后一个卷失败时，隐藏相簿里的照片会一直露在时间流里。
+     */
     private fun fullRebuild(
         vol: String,
         version: String?,
@@ -148,6 +154,8 @@ class MediaSync(
             clearVolume(vol)
             n = repo.streamTimeline(vol) { item -> upsert(stored(item), hidden = false) }
             if (n < 0) throw IllegalStateException("MediaStore 查询失败，保留旧索引")
+            // 隐藏是本地标记，MediaStore 不知道：按 卷+id 整体回写（几十条 UPDATE，事务内）
+            applyHidden(hiddenUris())
             setMeta("schema", TimelineIndexStore.SCHEMA.toString())
             setMeta("tz", tz)
             version?.let { setMeta("ver:$vol", it) }
@@ -161,13 +169,14 @@ class MediaSync(
         return true
     }
 
-    private fun delta(vol: String, since: Long, gen: Long, hiddenUris: Set<String>, s: Stats) {
+    private fun delta(vol: String, since: Long, gen: Long, s: Stats) {
         val t0 = SystemClock.elapsedRealtime()
         var rows = 0
         index.write {
+            val hidden = hiddenUris()
             rows = repo.streamChangedSince(vol, since) { item, visible ->
                 if (visible) {
-                    upsert(stored(item), hidden = item.uri.toString() in hiddenUris)
+                    upsert(stored(item), hidden = item.uri.toString() in hidden)
                     s.updated++
                 } else if (delete(item.volume, item.id)) {
                     s.removed++
@@ -180,7 +189,7 @@ class MediaSync(
     }
 
     /** 删除对账：MediaStore 可见 id 集合 vs 索引 id 集合，差集补删/补加 */
-    private fun reconcileIds(vol: String, hiddenUris: Set<String>, s: Stats) {
+    private fun reconcileIds(vol: String, s: Stats) {
         val t0 = SystemClock.elapsedRealtime()
         val live = repo.liveTimelineIds(vol) ?: return
         val local = index.idsOfVolume(vol)
@@ -203,9 +212,10 @@ class MediaSync(
             }
         }
         index.write {
+            val hidden = hiddenUris()
             extra.forEach { if (delete(vol, it)) s.removed++ }
             repo.itemsByIds(vol, missing) { item ->
-                upsert(stored(item), hidden = item.uri.toString() in hiddenUris)
+                upsert(stored(item), hidden = item.uri.toString() in hidden)
                 s.added++
             }
         }
@@ -220,14 +230,23 @@ class MediaSync(
         if (Build.VERSION.SDK_INT < 30 && item.isFavorite) item.copy(isFavorite = false) else item
 
     /** 全盘扫描补充项（volume=local）整体替换；关掉扫描时传空列表 */
-    suspend fun replaceLocal(items: List<MediaItem>, hiddenUris: Set<String>): Int = mutex.withLock {
+    suspend fun replaceLocal(items: List<MediaItem>): Int = mutex.withLock {
         withContext(Dispatchers.IO) {
             index.write {
+                val hidden = hiddenUris()
                 val removed = clearVolume(TimelineIndexStore.LOCAL_VOLUME)
-                items.forEach { if (!it.isAudio) upsert(it, hidden = it.uri.toString() in hiddenUris) }
+                items.forEach { if (!it.isAudio) upsert(it, hidden = it.uri.toString() in hidden) }
                 AppLog.i("[Index] 本地补充项替换：-$removed +${items.count { !it.isAudio }}")
                 removed + items.size
             }
         }
+    }
+
+    /**
+     * 隐藏/取消隐藏后把当前集合落到 hidden 列。和同步共用 Mutex：
+     * 正在跑的同步写完之后才执行，并且在锁内现取集合，不会被同步用旧集合覆盖。
+     */
+    suspend fun applyHidden(): Int = mutex.withLock {
+        withContext(Dispatchers.IO) { index.write { applyHidden(hiddenUris()) } }
     }
 }
