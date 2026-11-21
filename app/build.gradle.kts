@@ -141,6 +141,9 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     // 安装时按 Baseline Profile 预编译热点代码（Compose 已间接依赖 1.3.1，这里显式声明同版本）
     implementation("androidx.profileinstaller:profileinstaller:1.3.1")
+    // 毛玻璃：Haze 1.1.1 是最后一个精确依赖 compose-ui 1.7.5（= BOM 2024.10.01）的版本；
+    // 1.3–1.5 会把 ui 抬到 1.7.7/1.7.8 并拉高 core/activity，1.6+ 基于 Compose 1.8
+    implementation("dev.chrisbanes.haze:haze:1.1.1")
 
     // 分页：时间流 / 文件夹 / 相簿 / 搜索共用一套 keyset 分页
     implementation("androidx.paging:paging-runtime-ktx:3.3.2")

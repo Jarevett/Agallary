@@ -68,13 +68,29 @@ import com.agallary.ui.components.ConfirmDialog
 import com.agallary.ui.components.EmptyState
 import com.agallary.ui.components.MediaGrid
 import com.agallary.ui.components.TextInputDialog
+import com.agallary.ui.components.BarAction
+import com.agallary.ui.components.GlassActionBar
+import com.agallary.ui.components.GlassDropdownMenu
+import com.agallary.ui.components.SelectionBottomBar
+import com.agallary.ui.theme.GlassScaffold
+import com.agallary.ui.theme.LocalGlass
+import com.agallary.ui.theme.Motion
+import com.agallary.ui.theme.glassBarColors
+import com.agallary.ui.theme.glassCard
+import com.agallary.ui.theme.plus
+import com.agallary.ui.theme.pressScale
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.material3.ripple
+import androidx.compose.ui.draw.drawWithCache
 
 @Composable
 fun AlbumsScreen(
     vm: GalleryViewModel,
     onOpenFolder: (com.agallary.data.FolderEntry) -> Unit,
     onOpenAlbum: (Album) -> Unit,
-    onCreateAlbum: () -> Unit
+    onCreateAlbum: () -> Unit,
+    contentPadding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(12.dp)
 ) {
     val albums by vm.albums.collectAsStateWithLifecycle()
     val folders by vm.folders.collectAsStateWithLifecycle()
@@ -83,11 +99,14 @@ fun AlbumsScreen(
 
     androidx.compose.runtime.LaunchedEffect(Unit) { vm.ensureFoldersLoaded() }
 
+    val listState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    com.agallary.ui.theme.ReportGlassScrolling(listState)
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        state = listState,
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
@@ -119,18 +138,7 @@ fun AlbumsScreen(
             )
         }
         item {
-            Column(
-                Modifier
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .combinedClickableCompat { onCreateAlbum() },
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(Icons.Default.Add, null, tint = MaterialTheme.colorScheme.primary)
-                Text("新建相簿", style = MaterialTheme.typography.labelSmall)
-            }
+            NewAlbumTile(onCreateAlbum)
         }
     }
 
@@ -158,14 +166,15 @@ fun AlbumsScreen(
 @Composable
 private fun SectionHeader(title: String, trailing: String) {
     Row(
-        Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
+        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 0.dp, start = 2.dp),
+        verticalAlignment = Alignment.Bottom
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(title, style = MaterialTheme.typography.titleLarge)
         Text(
             "  $trailing",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 2.dp)
         )
     }
 }
@@ -173,54 +182,15 @@ private fun SectionHeader(title: String, trailing: String) {
 /** 文件夹相册卡片：封面 + 名称 + 数量，点击进入该文件夹 */
 @Composable
 private fun FolderAlbumCard(folder: com.agallary.data.FolderEntry, onClick: () -> Unit) {
-    val context = LocalContext.current
-    Column {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .clickableCompat(onClick)
-        ) {
-            val cover = folder.cover
-            if (cover != null) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context).data(cover.uri).size(600).crossfade(false).build(),
-                    contentDescription = folder.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Default.Folder,
-                        null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-            }
-            Box(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-                Text("${folder.count}", color = Color.White, fontSize = 10.sp)
-            }
-        }
-        Text(
-            folder.name,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 6.dp, start = 2.dp)
-        )
-    }
+    val source = remember { MutableInteractionSource() }
+    CoverCard(
+        name = folder.name,
+        count = folder.count,
+        cover = folder.cover?.uri,
+        placeholder = Icons.Default.Folder,
+        source = source,
+        clickModifier = Modifier.clickable(interactionSource = source, indication = ripple(), onClick = onClick)
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -231,29 +201,64 @@ private fun AlbumCard(
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
-    Column {
+    val source = remember { MutableInteractionSource() }
+    Box {
+        CoverCard(
+            name = album.name,
+            count = album.count,
+            cover = album.coverUri?.let { android.net.Uri.parse(it) },
+            placeholder = Icons.Outlined.PhotoAlbum,
+            source = source,
+            clickModifier = Modifier.combinedClickable(
+                interactionSource = source,
+                indication = ripple(),
+                onClick = onOpen,
+                onLongClick = { menu = true }
+            )
+        )
+        GlassDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; onRename() })
+            DropdownMenuItem(text = { Text("删除相簿") }, onClick = { menu = false; onDelete() })
+        }
+    }
+}
+
+/**
+ * 相簿/文件夹封面卡：16dp 圆角、按压回弹、右下角半透明数量胶囊、名称在卡片下方。
+ * 封面仍走全局 Coil（同步命中内存缓存、首帧出图），不做淡入。
+ */
+@Composable
+private fun CoverCard(
+    name: String,
+    count: Int,
+    cover: android.net.Uri?,
+    placeholder: androidx.compose.ui.graphics.vector.ImageVector,
+    source: MutableInteractionSource,
+    clickModifier: Modifier
+) {
+    val context = LocalContext.current
+    val reduce = LocalGlass.current.reduceMotion
+    Column(Modifier.pressScale(source, 0.96f, enabled = !reduce)) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
-                .combinedClickable(onClick = onOpen, onLongClick = { menu = true })
+                .then(clickModifier)
         ) {
-            if (album.coverUri != null) {
+            if (cover != null) {
                 AsyncImage(
-                    model = ImageRequest.Builder(context).data(android.net.Uri.parse(album.coverUri))
-                        .size(600).crossfade(false).build(),
-                    contentDescription = album.name,
+                    model = ImageRequest.Builder(context).data(cover).size(600).crossfade(false).build(),
+                    contentDescription = name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(
-                        Icons.Outlined.PhotoAlbum,
+                        placeholder,
                         null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(36.dp)
@@ -263,26 +268,66 @@ private fun AlbumCard(
             Box(
                 Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.50f))
+                    .border(0.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
-                Text("${album.count}", color = Color.White, fontSize = 10.sp)
-            }
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; onRename() })
-                DropdownMenuItem(text = { Text("删除相簿") }, onClick = { menu = false; onDelete() })
+                Text("$count", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
             }
         }
         Text(
-            album.name,
+            name,
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 6.dp, start = 2.dp)
+            modifier = Modifier.padding(top = 8.dp, start = 4.dp)
         )
+    }
+}
+
+/** 新建相簿：虚线描边的占位卡 */
+@Composable
+private fun NewAlbumTile(onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val primary = MaterialTheme.colorScheme.primary
+    val reduce = LocalGlass.current.reduceMotion
+    Column(Modifier.pressScale(source, 0.96f, enabled = !reduce)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(16.dp))
+                .glassCard(RoundedCornerShape(16.dp))
+                .drawWithCache {
+                    val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = 1.5.dp.toPx(),
+                        pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
+                            floatArrayOf(6.dp.toPx(), 5.dp.toPx())
+                        )
+                    )
+                    val r = 16.dp.toPx()
+                    onDrawWithContent {
+                        drawContent()
+                        val inset = stroke.width / 2
+                        drawRoundRect(
+                            color = primary.copy(alpha = 0.5f),
+                            topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                            size = androidx.compose.ui.geometry.Size(size.width - stroke.width, size.height - stroke.width),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(r),
+                            style = stroke
+                        )
+                    }
+                }
+                .clickable(interactionSource = source, indication = ripple(), onClick = onClick),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(Icons.Default.Add, null, tint = primary, modifier = Modifier.size(32.dp))
+            Text("新建相簿", style = MaterialTheme.typography.labelLarge, color = primary)
+        }
     }
 }
 
@@ -313,65 +358,71 @@ fun AlbumDetailScreen(
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+    GlassScaffold(
         topBar = {
-            if (selection.active) {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                    navigationIcon = { TextButton(onClick = { selection.clear() }) { Text("取消") } },
-                    title = { Text("已选择 ${selection.count} 项") }
-                )
-            } else {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
-                    title = { Text(album?.name ?: title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    actions = {
-                        Box {
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "更多") }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; renaming = true })
-                                DropdownMenuItem(text = { Text("删除相簿") }, onClick = { menu = false; deleting = true })
+            androidx.compose.animation.AnimatedContent(
+                targetState = selection.active,
+                transitionSpec = { Motion.titleSwap(up = targetState) using null },
+                label = "albumTopBar"
+            ) { selecting ->
+                if (selecting) {
+                    TopAppBar(
+                        colors = glassBarColors(MaterialTheme.colorScheme.surface),
+                        navigationIcon = { TextButton(onClick = { selection.clear() }) { Text("取消") } },
+                        title = { Text("已选择 ${selection.count} 项") }
+                    )
+                } else {
+                    TopAppBar(
+                        colors = glassBarColors(),
+                        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
+                        title = { Text(album?.name ?: title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        actions = {
+                            Box {
+                                IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "更多") }
+                                GlassDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; renaming = true })
+                                    DropdownMenuItem(text = { Text("删除相簿") }, onClick = { menu = false; deleting = true })
+                                }
                             }
                         }
-                    }
-                )
+                    )
+                }
             }
         },
         bottomBar = {
-            if (selection.active) {
-                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                        BarAction("移出", Icons.Outlined.Delete) { onRemoveFromAlbum(selection.items); selection.clear() }
-                        BarAction("分享", Icons.Default.Share) { onShare(selection.items) }
-                        BarAction("加入相簿", Icons.Outlined.PhotoAlbum) { onAddToAlbum(selection.items) }
+            SelectionBottomBar(selection.active) {
+                GlassActionBar(
+                    listOf(
+                        BarAction("移出", Icons.Outlined.Delete, destructive = true) {
+                            onRemoveFromAlbum(selection.items); selection.clear()
+                        },
+                        BarAction("分享", Icons.Default.Share) { onShare(selection.items) },
+                        BarAction("加入相簿", Icons.Outlined.PhotoAlbum) { onAddToAlbum(selection.items) },
                         BarAction("设为封面", Icons.Default.Star) {
                             selection.items.firstOrNull()?.let { onSetCover(it) }
                             selection.clear()
                         }
-                    }
-                }
+                    )
+                )
             }
         }
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
-            MediaGrid(
-                items = items,
-                gridState = gridState,
-                fastScrollThreshold = 50,
-                columns = 3,
-                selection = selection,
-                onOpen = { onOpen(list, it) },
-                showHeaders = false,
-                emptyContent = {
-                    EmptyState(
-                        title = "这个相簿还是空的",
-                        subtitle = "去时间流长按照片，选「加入相簿」即可。"
-                    )
-                }
-            )
-        }
+        MediaGrid(
+            items = items,
+            gridState = gridState,
+            contentPadding = padding.plus(horizontal = 2.dp, top = 2.dp, bottom = 8.dp),
+            fastScrollThreshold = 50,
+            columns = 3,
+            selection = selection,
+            onOpen = { onOpen(list, it) },
+            showHeaders = false,
+            emptyContent = {
+                EmptyState(
+                    title = "这个相簿还是空的",
+                    subtitle = "去时间流长按照片，选「加入相簿」即可。"
+                )
+            }
+        )
     }
 
     if (renaming) {
@@ -392,20 +443,6 @@ fun AlbumDetailScreen(
             onConfirm = { vm.deleteAlbum(albumId); onBack() },
             onDismiss = { deleting = false }
         )
-    }
-}
-
-@Composable
-private fun androidx.compose.foundation.layout.RowScope.BarAction(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit
-) {
-    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-        IconButton(onClick = onClick, modifier = Modifier.size(34.dp)) {
-            Icon(icon, label, modifier = Modifier.size(20.dp))
-        }
-        Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

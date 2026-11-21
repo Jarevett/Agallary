@@ -101,6 +101,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.agallary.ui.theme.Motion
+import com.agallary.ui.theme.glassSource
+import com.agallary.ui.theme.glassSurface
 
 /**
  * 图片查看页。
@@ -484,11 +487,14 @@ fun ViewerScreen(
     }
 
 
+    // 毛玻璃：图片层是模糊来源，顶栏/程序坞是它的兄弟节点（Haze 要求不能嵌套）
+    val viewerHaze = remember { dev.chrisbanes.haze.HazeState() }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(scheme.background)
     ) {
+        Box(Modifier.fillMaxSize().glassSource(viewerHaze)) {
         when {
             loading -> {
                 Column(
@@ -591,6 +597,8 @@ fun ViewerScreen(
             }
         }
 
+        }
+
         // 实况播放时的实时统计：与视频播放页完全一致的叠加样式（白字 + 黑阴影，无底色）
         if (motionPlaying && showLiveInfo) {
             Column(
@@ -605,13 +613,19 @@ fun ViewerScreen(
             }
         }
 
-        // 顶部工具条：不透明，跟随主题。
-        // 第一行只放文件名（独占一行），第二行左边状态徽标、右边交互按钮。
-        if (chromeVisible) {
+        // 顶部工具条：毛玻璃（实况视频播放时退回不模糊的着色，TextureView 每帧都变），纯色下与原来一样不透明。
+        // 第一行只放文件名（独占一行），第二行左边状态徽标、右边交互按钮。单击画面时滑入/滑出。
+        androidx.compose.animation.AnimatedVisibility(
+            visible = chromeVisible,
+            enter = Motion.chromeTopEnter(),
+            exit = Motion.chromeTopExit(),
+            modifier = Modifier.align(Alignment.TopCenter),
+            label = "viewerTop"
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(scheme.surface)
+                    .glassSurface(if (motionPlaying) null else viewerHaze, solidColor = scheme.surface)
                     .statusBarsPadding()
             ) {
                 Row(
@@ -701,10 +715,9 @@ fun ViewerScreen(
                         IconButton(onClick = { showMoreMenu = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "更多", tint = scheme.onSurface)
                         }
-                        DropdownMenu(
+                        com.agallary.ui.components.GlassDropdownMenu(
                             expanded = showMoreMenu,
-                            onDismissRequest = { showMoreMenu = false },
-                            containerColor = scheme.surface
+                            onDismissRequest = { showMoreMenu = false }
                         ) {
                             DropdownMenuItem(
                                 text = { Text("另存为") },
@@ -773,15 +786,22 @@ fun ViewerScreen(
 
         // 竖屏 Dock：悬浮圆角条（类似 macOS 程序坞），图标化
         // 横屏时不显示（操作都挪到右上角），非动态照片不出现播放键
-        if (!isLandscape && chromeVisible && !motionPlaying && (imageBitmap != null || animatedDrawable != null)) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = scheme.surfaceVariant.copy(alpha = 0.96f),
-                shadowElevation = 0.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 16.dp)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !isLandscape && chromeVisible && !motionPlaying && (imageBitmap != null || animatedDrawable != null),
+            enter = Motion.chromeBottomEnter(),
+            exit = Motion.chromeBottomExit(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp),
+            label = "viewerDock"
+        ) {
+            Box(
+                Modifier.glassSurface(
+                    viewerHaze,
+                    RoundedCornerShape(24.dp),
+                    solidColor = scheme.surfaceVariant.copy(alpha = 0.96f)
+                )
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
@@ -827,7 +847,7 @@ fun ViewerScreen(
     }
 
     if (showSaveSheet) {
-        ModalBottomSheet(onDismissRequest = { showSaveSheet = false }) {
+        com.agallary.ui.components.GlassBottomSheet(onDismissRequest = { showSaveSheet = false }) {
             Column(Modifier.padding(20.dp)) {
                 Text("另存为", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(6.dp))
@@ -864,7 +884,7 @@ fun ViewerScreen(
     }
 
     if (showDeleteDialog) {
-        AlertDialog(
+        com.agallary.ui.components.GlassAlertDialog(
             onDismissRequest = { showDeleteDialog = false },
             title = { Text("删除这张图片？") },
             text = { Text("文件会从设备上删除，不进回收站，无法恢复。") },
@@ -890,7 +910,7 @@ fun ViewerScreen(
     }
 
     if (showRenameDialog) {
-        AlertDialog(
+        com.agallary.ui.components.GlassAlertDialog(
             onDismissRequest = { showRenameDialog = false },
             title = { Text("重命名") },
             text = {

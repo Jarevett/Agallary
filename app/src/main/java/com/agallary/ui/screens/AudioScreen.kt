@@ -32,13 +32,20 @@ import com.agallary.data.MediaItem
 import com.agallary.ui.GalleryViewModel
 import com.agallary.ui.components.EmptyState
 import com.agallary.util.Fmt
+import com.agallary.ui.theme.LocalGlass
+import com.agallary.ui.theme.pressScale
+import androidx.compose.runtime.remember
 
 /**
  * 音频相册：单独一栏，按添加时间倒序。
  * 不显示波形/封面（系统缩略图对音频不可靠），用统一的音符图标 + 时长/大小，信息更实在。
  */
 @Composable
-fun AudioScreen(vm: GalleryViewModel, onOpen: (List<MediaItem>, Int) -> Unit) {
+fun AudioScreen(
+    vm: GalleryViewModel,
+    onOpen: (List<MediaItem>, Int) -> Unit,
+    contentPadding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(0.dp)
+) {
     val items = vm.audio.collectAsLazyPagingItems()
     val list = items.itemSnapshotList.items
 
@@ -49,13 +56,15 @@ fun AudioScreen(vm: GalleryViewModel, onOpen: (List<MediaItem>, Int) -> Unit) {
         return
     }
     if (items.itemCount == 0) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.Center) {
             EmptyState(title = "没有音频文件", subtitle = "支持 MP3 / AAC / FLAC / Opus / WAV / OGG 等常见格式。")
         }
         return
     }
 
-    LazyColumn(Modifier.fillMaxSize()) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    com.agallary.ui.theme.ReportGlassScrolling(listState)
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = contentPadding) {
         items(
             count = items.itemCount,
             key = { index -> items.peek(index)?.key ?: "audio-$index" }
@@ -64,8 +73,8 @@ fun AudioScreen(vm: GalleryViewModel, onOpen: (List<MediaItem>, Int) -> Unit) {
             if (item != null) {
                 AudioRow(item) { onOpen(list, index) }
                 HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                    modifier = Modifier.padding(start = 72.dp)
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f),
+                    modifier = Modifier.padding(start = 76.dp, end = 16.dp)
                 )
             }
         }
@@ -81,24 +90,26 @@ fun AudioScreen(vm: GalleryViewModel, onOpen: (List<MediaItem>, Int) -> Unit) {
 
 @Composable
 private fun AudioRow(item: MediaItem, onClick: () -> Unit) {
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .pressScale(source, 0.98f, enabled = !LocalGlass.current.reduceMotion)
+            .clickable(interactionSource = source, indication = androidx.compose.material3.ripple(), onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             Modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Outlined.MusicNote, null, tint = MaterialTheme.colorScheme.primary)
+            Icon(Icons.Outlined.MusicNote, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
         }
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f).padding(start = 16.dp)) {
+            Text(item.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 listOf(
                     Fmt.duration(item.durationMs),

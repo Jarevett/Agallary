@@ -49,21 +49,36 @@ import com.agallary.ui.GalleryViewModel
 import com.agallary.ui.SelectionController
 import com.agallary.ui.components.EmptyState
 import com.agallary.ui.components.MediaGrid
+import com.agallary.ui.components.BarAction
+import com.agallary.ui.components.GlassActionBar
+import com.agallary.ui.components.SelectionBottomBar
+import com.agallary.ui.theme.GlassScaffold
+import com.agallary.ui.theme.LocalGlass
+import com.agallary.ui.theme.Motion
+import com.agallary.ui.theme.glassBarColors
+import com.agallary.ui.theme.plus
+import com.agallary.ui.theme.pressScale
 
 @Composable
-fun FoldersScreen(folders: List<FolderEntry>, onOpen: (FolderEntry) -> Unit) {
+fun FoldersScreen(
+    folders: List<FolderEntry>,
+    onOpen: (FolderEntry) -> Unit,
+    contentPadding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(0.dp)
+) {
     if (folders.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.Center) {
             EmptyState(title = "没有找到文件夹", subtitle = "媒体库为空，或者权限未授予完整。")
         }
         return
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    com.agallary.ui.theme.ReportGlassScrolling(listState)
+    LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = contentPadding) {
         items(folders, key = { it.bucketId }) { folder ->
             FolderRow(folder) { onOpen(folder) }
             HorizontalDivider(
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-                modifier = Modifier.padding(start = 84.dp)
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f),
+                modifier = Modifier.padding(start = 88.dp, end = 16.dp)
             )
         }
     }
@@ -72,17 +87,19 @@ fun FoldersScreen(folders: List<FolderEntry>, onOpen: (FolderEntry) -> Unit) {
 @Composable
 private fun FolderRow(folder: FolderEntry, onClick: () -> Unit) {
     val context = LocalContext.current
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .pressScale(source, 0.98f, enabled = !LocalGlass.current.reduceMotion)
+            .clickable(interactionSource = source, indication = androidx.compose.material3.ripple(), onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             Modifier
                 .size(56.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center
         ) {
@@ -98,8 +115,8 @@ private fun FolderRow(folder: FolderEntry, onClick: () -> Unit) {
                 Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(folder.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f).padding(start = 16.dp)) {
+            Text(folder.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 folder.path.ifBlank { folder.name },
                 style = MaterialTheme.typography.labelSmall,
@@ -110,9 +127,13 @@ private fun FolderRow(folder: FolderEntry, onClick: () -> Unit) {
         }
         Text(
             "${folder.count}",
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 8.dp)
+            modifier = Modifier
+                .padding(start = 8.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f))
+                .padding(horizontal = 8.dp, vertical = 2.dp)
         )
     }
 }
@@ -136,59 +157,49 @@ fun FolderDetailScreen(
     val items = flow.collectAsLazyPagingItems()
     val list = items.itemSnapshotList.items
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+    GlassScaffold(
         topBar = {
-            if (selection.active) {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                    navigationIcon = { TextButton(onClick = { selection.clear() }) { Text("取消") } },
-                    title = { Text("已选择 ${selection.count} 项") }
-                )
-            } else {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
-                    title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                )
+            androidx.compose.animation.AnimatedContent(
+                targetState = selection.active,
+                transitionSpec = { Motion.titleSwap(up = targetState) using null },
+                label = "folderTopBar"
+            ) { selecting ->
+                if (selecting) {
+                    TopAppBar(
+                        colors = glassBarColors(MaterialTheme.colorScheme.surface),
+                        navigationIcon = { TextButton(onClick = { selection.clear() }) { Text("取消") } },
+                        title = { Text("已选择 ${selection.count} 项") }
+                    )
+                } else {
+                    TopAppBar(
+                        colors = glassBarColors(),
+                        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
+                        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    )
+                }
             }
         },
         bottomBar = {
-            if (selection.active) {
-                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                        SmallBarAction("分享", Icons.Default.Share) { onShare(selection.items) }
-                        SmallBarAction("加入相簿", Icons.Outlined.PhotoAlbum) { onAddToAlbum(selection.items) }
-                        SmallBarAction("删除", Icons.Outlined.Delete) { onDelete(selection.items) }
-                    }
-                }
+            SelectionBottomBar(selection.active) {
+                GlassActionBar(
+                    listOf(
+                        BarAction("分享", Icons.Default.Share) { onShare(selection.items) },
+                        BarAction("加入相簿", Icons.Outlined.PhotoAlbum) { onAddToAlbum(selection.items) },
+                        BarAction("删除", Icons.Outlined.Delete, destructive = true) { onDelete(selection.items) }
+                    )
+                )
             }
         }
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
-            MediaGrid(
-                items = items,
-                gridState = gridState,
-                fastScrollThreshold = 50,
-                columns = 3,
-                selection = selection,
-                onOpen = { onOpen(list, it) },
-                emptyContent = { EmptyState(title = "这个文件夹是空的") }
-            )
-        }
-    }
-}
-
-@Composable
-private fun androidx.compose.foundation.layout.RowScope.SmallBarAction(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit
-) {
-    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-        IconButton(onClick = onClick, modifier = Modifier.size(34.dp)) {
-            Icon(icon, label, modifier = Modifier.size(20.dp))
-        }
-        Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        MediaGrid(
+            items = items,
+            gridState = gridState,
+            contentPadding = padding.plus(horizontal = 2.dp, top = 2.dp, bottom = 8.dp),
+            fastScrollThreshold = 50,
+            columns = 3,
+            selection = selection,
+            onOpen = { onOpen(list, it) },
+            emptyContent = { EmptyState(title = "这个文件夹是空的") }
+        )
     }
 }

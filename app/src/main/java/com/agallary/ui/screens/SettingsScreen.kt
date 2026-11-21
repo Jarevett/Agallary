@@ -57,6 +57,27 @@ import com.agallary.ui.GalleryViewModel
 import com.agallary.ui.components.ConfirmDialog
 import com.agallary.util.Permissions
 import kotlinx.coroutines.launch
+import com.agallary.data.ThemeStyle
+import com.agallary.ui.theme.GlassEdge
+import com.agallary.ui.theme.GlassScaffold
+import com.agallary.ui.theme.LocalGlass
+import com.agallary.ui.theme.glassBarColors
+import com.agallary.ui.theme.glassCard
+import com.agallary.ui.theme.glassSource
+import com.agallary.ui.theme.glassSurface
+import com.agallary.ui.theme.plus
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import dev.chrisbanes.haze.HazeState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,227 +121,239 @@ fun SettingsScreen(vm: GalleryViewModel, onBack: () -> Unit, onOpenScanExtras: (
 
     LaunchedEffect(Unit) { hasPin = vm.hiddenPinHash() != null }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+    GlassScaffold(
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                colors = glassBarColors(),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
                 title = { Text("设置") }
             )
         }
     ) { padding ->
-        LazyColumn(Modifier.padding(padding).fillMaxSize()) {
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        com.agallary.ui.theme.ReportGlassScrolling(listState)
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = padding.plus(top = 4.dp, bottom = 24.dp)
+        ) {
             item { SectionTitle("外观") }
             item {
-                Column {
-                    ThemeRow("跟随系统", 0, prefs.themeMode) { vm.setThemeMode(0) }
-                    ThemeRow("浅色", 1, prefs.themeMode) { vm.setThemeMode(1) }
-                    ThemeRow("深色", 2, prefs.themeMode) { vm.setThemeMode(2) }
+                SettingsCard {
+                    GlassPreview(prefs.themeStyle)
+                    LabeledSegments(
+                        label = "风格",
+                        options = listOf("毛玻璃", "纯色"),
+                        selected = if (prefs.themeStyle == ThemeStyle.GLASS) 0 else 1
+                    ) { i -> vm.setThemeStyle(if (i == 0) ThemeStyle.GLASS else ThemeStyle.SOLID) }
+                    LabeledSegments(
+                        label = "主题",
+                        options = listOf("跟随系统", "浅色", "深色"),
+                        selected = prefs.themeMode.coerceIn(0, 2)
+                    ) { i -> vm.setThemeMode(i) }
+                    val spec = LocalGlass.current
+                    SwitchRow(
+                        "降低特效",
+                        prefs.reduceEffects,
+                        subtitle = when {
+                            prefs.themeStyle != ThemeStyle.GLASS -> "关闭装饰性动效"
+                            Build.VERSION.SDK_INT < 32 -> "关闭装饰性动效（本机系统版本不支持实时模糊，已自动使用半透明着色）"
+                            !prefs.reduceEffects && !spec.blurActive -> "省电模式下已自动关闭模糊"
+                            else -> "关闭实时模糊与装饰性动效，更省电"
+                        }
+                    ) { vm.setReduceEffects(it) }
                 }
             }
             item { SectionTitle("网格") }
             item {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("每行显示")
-                        Text(
-                            "当前 ${prefs.gridColumns} 列",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                SettingsCard {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("每行显示")
+                            Text(
+                                "当前 ${prefs.gridColumns} 列（也可以在时间流双指捏合）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = { vm.setGridColumns(prefs.gridColumns - 1) },
+                            enabled = prefs.gridColumns > 3
+                        ) { Text("−") }
+                        Text("${prefs.gridColumns}")
+                        TextButton(
+                            onClick = { vm.setGridColumns(prefs.gridColumns + 1) },
+                            enabled = prefs.gridColumns < 8
+                        ) { Text("+") }
                     }
-                    TextButton(
-                        onClick = { vm.setGridColumns(prefs.gridColumns - 1) },
-                        enabled = prefs.gridColumns > 3
-                    ) { Text("−") }
-                    Text("${prefs.gridColumns}")
-                    TextButton(
-                        onClick = { vm.setGridColumns(prefs.gridColumns + 1) },
-                        enabled = prefs.gridColumns < 8
-                    ) { Text("+") }
+                    CardDivider()
+                    SwitchRow("时间流显示视频", prefs.showVideos) { vm.setShowVideos(it) }
+                    CardDivider()
+                    SwitchRow("最新优先", prefs.newestFirst) { vm.setNewestFirst(it) }
                 }
-            }
-            item {
-                SwitchRow("时间流显示视频", prefs.showVideos) { vm.setShowVideos(it) }
-            }
-            item {
-                SwitchRow("最新优先", prefs.newestFirst) { vm.setNewestFirst(it) }
             }
 
             item { SectionTitle("查看器（AvifViewer）") }
             item {
-                ChoiceRow(
-                    label = "图片解码",
-                    options = listOf("自动", "硬件", "软件"),
-                    selected = viewerSettings.strategy.ordinal
-                ) { i ->
-                    scope.launch { viewerStore.setStrategy(DecodeStrategy.entries[i]) }
-                }
-            }
-            item {
-                ChoiceRow(
-                    label = "视频解码",
-                    options = listOf("自动", "硬件", "软件"),
-                    selected = viewerSettings.videoDecode.ordinal
-                ) { i ->
-                    scope.launch { viewerStore.setVideoDecodeMode(VideoDecodeMode.entries[i]) }
-                }
-            }
-            item {
-                ChoiceRow(
-                    label = "屏幕方向",
-                    options = listOf("跟随系统", "纵向", "横向"),
-                    selected = viewerSettings.screenOrientation.ordinal
-                ) { i ->
-                    scope.launch { viewerStore.setScreenOrientation(ScreenOrientation.entries[i]) }
-                }
-            }
-            item {
-                SwitchRow("HDR 显示", viewerSettings.hdrEnabled) { on ->
-                    scope.launch { viewerStore.setHdrEnabled(on) }
-                }
-            }
-            item {
-                SwitchRow("全分辨率解码（更吃内存）", viewerSettings.fullResolution) { on ->
-                    scope.launch { viewerStore.setFullResolution(on) }
-                }
-            }
-            item {
-                SwitchRow("实况照片循环播放", viewerSettings.motionPhotoLoop) { on ->
-                    scope.launch { viewerStore.setMotionPhotoLoop(on) }
-                }
-            }
-            item {
-                SwitchRow("记住视频播放位置", viewerSettings.resumePlayback) { on ->
-                    scope.launch { viewerStore.setResumePlayback(on) }
-                }
-            }
-            item {
-                SwitchRow("启用书签", viewerSettings.bookmarksEnabled) { on ->
-                    scope.launch { viewerStore.setBookmarksEnabled(on) }
-                }
-            }
-            item {
-                SwitchRow("记录打开历史", viewerSettings.historyEnabled) { on ->
-                    scope.launch { viewerStore.setHistoryEnabled(on) }
-                }
-            }
-            item {
-                SwitchRow("查看器调试日志", viewerSettings.debugLogging) { on ->
-                    scope.launch { viewerStore.setDebugLogging(on) }
+                SettingsCard {
+                    ChoiceRow(
+                        label = "图片解码",
+                        options = listOf("自动", "硬件", "软件"),
+                        selected = viewerSettings.strategy.ordinal
+                    ) { i ->
+                        scope.launch { viewerStore.setStrategy(DecodeStrategy.entries[i]) }
+                    }
+                    ChoiceRow(
+                        label = "视频解码",
+                        options = listOf("自动", "硬件", "软件"),
+                        selected = viewerSettings.videoDecode.ordinal
+                    ) { i ->
+                        scope.launch { viewerStore.setVideoDecodeMode(VideoDecodeMode.entries[i]) }
+                    }
+                    ChoiceRow(
+                        label = "屏幕方向",
+                        options = listOf("跟随系统", "纵向", "横向"),
+                        selected = viewerSettings.screenOrientation.ordinal
+                    ) { i ->
+                        scope.launch { viewerStore.setScreenOrientation(ScreenOrientation.entries[i]) }
+                    }
+                    CardDivider()
+                    SwitchRow("HDR 显示", viewerSettings.hdrEnabled) { on ->
+                        scope.launch { viewerStore.setHdrEnabled(on) }
+                    }
+                    SwitchRow("全分辨率解码（更吃内存）", viewerSettings.fullResolution) { on ->
+                        scope.launch { viewerStore.setFullResolution(on) }
+                    }
+                    SwitchRow("实况照片循环播放", viewerSettings.motionPhotoLoop) { on ->
+                        scope.launch { viewerStore.setMotionPhotoLoop(on) }
+                    }
+                    SwitchRow("记住视频播放位置", viewerSettings.resumePlayback) { on ->
+                        scope.launch { viewerStore.setResumePlayback(on) }
+                    }
+                    SwitchRow("启用书签", viewerSettings.bookmarksEnabled) { on ->
+                        scope.launch { viewerStore.setBookmarksEnabled(on) }
+                    }
+                    SwitchRow("记录打开历史", viewerSettings.historyEnabled) { on ->
+                        scope.launch { viewerStore.setHistoryEnabled(on) }
+                    }
+                    SwitchRow("查看器调试日志", viewerSettings.debugLogging) { on ->
+                        scope.launch { viewerStore.setDebugLogging(on) }
+                    }
                 }
             }
 
             item { SectionTitle("媒体索引") }
             item {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("全盘扫描")
-                        Text(
-                            when {
-                                scan.running -> "正在扫描… 已检查 ${scan.scanned} 个文件，发现 ${scan.found} 条"
-                                scan.error != null -> "扫描失败：${scan.error}"
-                                scan.done -> "已补充 ${scan.found} 条系统未收录的媒体"
-                                prefs.fullScanEnabled && !FullScanner.hasAllFilesAccess() -> "需要「所有文件访问」权限"
-                                else -> "补充 MediaStore 里没有的图片 / 视频 / 音频"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (scan.error != null) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = prefs.fullScanEnabled,
-                        onCheckedChange = { on ->
-                            if (on && !FullScanner.hasAllFilesAccess()) {
-                                vm.setFullScanEnabled(true)
-                                requestAllFilesAccess()
-                            } else {
-                                vm.setFullScanEnabled(on)
-                            }
-                        }
-                    )
-                }
-            }
-            if (prefs.fullScanEnabled) {
-                item {
+                SettingsCard {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(onClick = { vm.startFullScan() }, enabled = !scan.running) {
-                            Text("立即重新扫描")
+                        Column(Modifier.weight(1f)) {
+                            Text("全盘扫描")
+                            Text(
+                                when {
+                                    scan.running -> "正在扫描… 已检查 ${scan.scanned} 个文件，发现 ${scan.found} 条"
+                                    scan.error != null -> "扫描失败：${scan.error}"
+                                    scan.done -> "已补充 ${scan.found} 条系统未收录的媒体"
+                                    prefs.fullScanEnabled && !FullScanner.hasAllFilesAccess() -> "需要「所有文件访问」权限"
+                                    else -> "补充 MediaStore 里没有的图片 / 视频 / 音频"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (scan.error != null) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        if (!FullScanner.hasAllFilesAccess()) {
-                            TextButton(onClick = { requestAllFilesAccess() }) { Text("去授权") }
+                        Switch(
+                            checked = prefs.fullScanEnabled,
+                            onCheckedChange = { on ->
+                                if (on && !FullScanner.hasAllFilesAccess()) {
+                                    vm.setFullScanEnabled(true)
+                                    requestAllFilesAccess()
+                                } else {
+                                    vm.setFullScanEnabled(on)
+                                }
+                            }
+                        )
+                    }
+                    if (prefs.fullScanEnabled) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { vm.startFullScan() }, enabled = !scan.running) {
+                                Text("立即重新扫描")
+                            }
+                            if (!FullScanner.hasAllFilesAccess()) {
+                                TextButton(onClick = { requestAllFilesAccess() }) { Text("去授权") }
+                            }
+                            TextButton(onClick = onOpenScanExtras) { Text("查看扫描补充") }
                         }
-                        TextButton(onClick = onOpenScanExtras) { Text("查看扫描补充") }
                     }
                 }
             }
 
             item { SectionTitle("隐私") }
             item {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("隐藏相册 PIN")
-                        Text(
-                            if (hasPin) "已设置，进入隐藏相册需输入" else "未设置，首次进入时设置",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                SettingsCard {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("隐藏相册 PIN")
+                            Text(
+                                if (hasPin) "已设置，进入隐藏相册需输入" else "未设置，首次进入时设置",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (hasPin) TextButton(onClick = { clearPin = true }) { Text("清除") }
                     }
-                    if (hasPin) TextButton(onClick = { clearPin = true }) { Text("清除") }
                 }
             }
 
             item { SectionTitle("权限") }
             item {
-                Text(
-                    Permissions.summary(context),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                )
-            }
-            item {
-                Text(
-                    "本应用不申请 INTERNET 权限，照片不会被上传。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                )
+                SettingsCard {
+                    Text(
+                        Permissions.summary(context),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+                    )
+                    Text(
+                        "本应用不申请 INTERNET 权限，照片不会被上传。",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                    )
+                }
             }
 
             item { SectionTitle("关于") }
             item {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Text("A相册 ${BuildConfig.VERSION_NAME}")
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "minSdk 29 · target 35 · 仅 Android",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "日志：files/log/agallary.log",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                SettingsCard {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text("A相册 ${BuildConfig.VERSION_NAME}")
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "minSdk 29 · target 35 · 仅 Android",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "日志：files/log/agallary.log",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
-            item { HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)) }
         }
     }
 
@@ -340,31 +373,120 @@ fun SettingsScreen(vm: GalleryViewModel, onBack: () -> Unit, onOpenScanExtras: (
 private fun SectionTitle(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.labelSmall,
+        style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 6.dp)
+        modifier = Modifier.padding(start = 28.dp, top = 20.dp, bottom = 8.dp)
+    )
+}
+
+/** 一组设置：玻璃卡片（纯色下是 surface 卡片），左右 16dp 外边距 */
+@Composable
+private fun SettingsCard(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .glassCard(RoundedCornerShape(20.dp))
+            .padding(vertical = 4.dp),
+        content = content
     )
 }
 
 @Composable
-private fun ThemeRow(label: String, value: Int, current: Int, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
+private fun CardDivider() {
+    HorizontalDivider(
+        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f),
+        modifier = Modifier.padding(horizontal = 16.dp)
+    )
+}
+
+/** 分段选择：风格 / 主题 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LabeledSegments(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(8.dp))
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            options.forEachIndexed { i, text ->
+                SegmentedButton(
+                    selected = i == selected,
+                    onClick = { onSelect(i) },
+                    shape = SegmentedButtonDefaults.itemShape(index = i, count = options.size),
+                    label = { Text(text, style = MaterialTheme.typography.labelLarge) }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 外观实时预览：一块静态的彩色样张，上面压一条当前风格的栏位（毛玻璃时真的在模糊样张）。
+ * 样张是它自己的模糊来源，与页面的来源互不嵌套。
+ */
+@Composable
+private fun GlassPreview(style: ThemeStyle) {
+    val haze = remember { HazeState() }
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .height(96.dp)
+            .clip(RoundedCornerShape(16.dp))
     ) {
-        Text(label, Modifier.weight(1f))
-        RadioButton(selected = current == value, onClick = onClick)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .glassSource(haze)
+                .drawBehind {
+                    drawRect(Brush.linearGradient(listOf(Color(0xFF1B6F5C), Color(0xFF3A5BA8), Color(0xFFB0577A))))
+                    drawCircle(Color(0xFFFFD36E), radius = size.height * 0.42f, center = Offset(size.width * 0.22f, size.height * 0.62f))
+                    drawCircle(Color(0xFF7BD8B4), radius = size.height * 0.34f, center = Offset(size.width * 0.62f, size.height * 0.30f))
+                    drawCircle(Color.White.copy(alpha = 0.85f), radius = size.height * 0.20f, center = Offset(size.width * 0.86f, size.height * 0.72f))
+                }
+        )
+        Row(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(44.dp)
+                .glassSurface(haze, edge = GlassEdge.Top)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (style == ThemeStyle.GLASS) "毛玻璃预览" else "纯色预览",
+                style = MaterialTheme.typography.labelLarge,
+                color = scheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Text("Aa 文字清晰", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant)
+        }
     }
 }
 
 @Composable
-private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SwitchRow(label: String, checked: Boolean, subtitle: String? = null, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier
+            .fillMaxWidth()
+            .clickable { onChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, Modifier.weight(1f))
+        Column(Modifier.weight(1f)) {
+            Text(label)
+            if (subtitle != null) {
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }

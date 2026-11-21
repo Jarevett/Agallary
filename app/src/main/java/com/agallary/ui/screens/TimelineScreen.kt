@@ -3,8 +3,6 @@ package com.agallary.ui.screens
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +27,8 @@ import com.agallary.ui.components.EmptyState
 import com.agallary.ui.components.MediaGrid
 import com.agallary.ui.components.TimelineGrid
 import com.agallary.ui.TimelineState
+import com.agallary.ui.theme.Motion
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
@@ -47,7 +47,10 @@ fun TimelineScreen(
     onOpen: (List<MediaItem>, Int) -> Unit,
     /** 索引版面下的打开：带绝对位置与总数，查看器从索引按位置翻页 */
     onOpenIndexed: (position: Int, item: MediaItem, total: Int) -> Unit,
-    gridState: LazyGridState = rememberLazyGridState()
+    gridState: LazyGridState = rememberLazyGridState(),
+    /** 栏位压在内容上方：顶/底栏高度作为网格的 contentPadding */
+    contentPadding: androidx.compose.foundation.layout.PaddingValues =
+        androidx.compose.foundation.layout.PaddingValues(2.dp)
 ) {
     val state by vm.timelineState.collectAsStateWithLifecycle()
 
@@ -61,7 +64,7 @@ fun TimelineScreen(
     val gridScale = remember { Animatable(1f) }
     LaunchedEffect(columns) {
         gridScale.snapTo(0.985f)
-        gridScale.animateTo(1f, tween(200, easing = FastOutSlowInEasing))
+        gridScale.animateTo(1f, Motion.standard(Motion.MEDIUM))
     }
 
     Box(
@@ -142,6 +145,7 @@ fun TimelineScreen(
                     selection = selection,
                     onOpen = openCb,
                     gridState = gridState,
+                    contentPadding = contentPadding,
                     fastScrollThreshold = 40,
                     emptyContent = { EmptyContent(vm) }
                 )
@@ -159,6 +163,7 @@ fun TimelineScreen(
                     selection = selection,
                     onOpen = openCb,
                     gridState = gridState,
+                    contentPadding = contentPadding,
                     fastScrollThreshold = 40,
                     emptyContent = { EmptyContent(vm) }
                 )

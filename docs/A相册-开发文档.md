@@ -431,6 +431,8 @@ CREATE INDEX idx_local_mtime ON local_media(mtime DESC);
 | Key | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `theme_mode` | Int | 0（跟随系统） | 0/1/2 = 系统/浅色/深色 |
+| `theme_style` | String | 缺省 = `GLASS` | `GLASS`（毛玻璃，默认，老用户升级也是它）/ `SOLID`（纯色，即 1.3.0 的样子） |
+| `reduce_effects` | Bool | false | 降低特效：关实时模糊与装饰性动效 |
 | `grid_columns` | Int | 3 | 强制 `coerceIn(3, 8)` |
 | `show_videos` | Bool | true | 时间流是否混排视频 |
 | `newest_first` | Bool | true | 排序方向 |
@@ -678,20 +680,43 @@ snapshotFlow { PrefetchSignal(first, last, total, itemCount, appendState) }
 
 ## 5.2 主题
 
-- 深色：主色 `#7BD8B4`（青绿），背景 `#0F1113`，表面 `#16181B`；
-- 浅色：主色 `#00695C`，背景 `#F7FAF8`；
-- 全部颜色走 `MaterialTheme.colorScheme`，滚动条/年份胶囊也不写死白色（早期写死 `Color.White`，浅色主题下几乎看不见）。
+两种风格（`ui/theme/Theme.kt`、`Glass.kt`），设置页「外观」切换：
+
+- **纯色 SOLID**：配色与 1.3.0 完全相同——深色主色 `#7BD8B4`、背景 `#0F1113`、表面 `#16181B`；浅色主色 `#00695C`、背景 `#F7FAF8`。栏位不透明，底部是 M3 NavigationBar。
+- **毛玻璃 GLASS（默认）**：背景 `#0B0D10`/`#F3F6F5` 上叠两团柔和色光（青绿 + 蓝）；顶栏与悬浮导航胶囊用 Haze 实时模糊背后滚过的内容。
+  - 着色下限（保证文字 ≥ 4.5:1，按"纯白内容在深色玻璃下 / 纯黑内容在浅色玻璃下"最坏情况算）：模糊时深色 0.80、浅色 0.76；无模糊回退 0.94/0.95；弹窗 0.86/0.88（回退 0.97）。
+  - 玻璃边缘：深色 白 10% 发丝线，浅色 黑 7% 发丝线 + 上沿白色高光渐变。
+  - 模糊只用在"压在内容上方"的栏位/胶囊/面板上（`glassSurface`），**绝不用在格子上**；网格内部的小浮层（年份气泡）用不透明度 0.92 的静态玻璃色（`glassPill`）。
+  - 实时模糊开启条件：GLASS 且 API ≥ 32（与 Haze 默认一致，31 有 RenderNode 失效问题）且非省电模式、非低内存设备、未开「降低特效」；否则回退到不模糊的高不透明度着色。日志 `[Theme] style=… blur=…`。
+  - 弹窗/底部面板（独立窗口，窗口内模糊够不到）：打开期间把应用根节点 `Modifier.blur(18dp)`，弹窗本身是半透明玻璃色（`RegisterModal()` 计数）。
+  - 视频播放器控件、实况播放时的查看器顶栏：不模糊（TextureView 每帧变化），用回退着色。
+- 布局：所有页面改为 `GlassScaffold`——内容铺满全屏，Scaffold 的 padding 作为网格/列表的 `contentPadding`，内容从栏位下方经过；快速滚动条、年份气泡、空状态、追加转圈都按 contentPadding 让开栏位。
+- 全部颜色走 `MaterialTheme.colorScheme` / `LocalGlass`，不写死白色。
 
 ## 5.3 动画
 
-| 场景 | 实现 | 时长/曲线 |
+统一令牌在 `ui/theme/Motion.kt`：时长 SHORT 150 / MEDIUM 250 / LONG 350ms；曲线 Standard `(0.2,0,0,1)`、EmphasizedDecelerate（进入）、EmphasizedAccelerate（离开）；弹簧 press / pop / indicator。不再在各处写 tween 字面量。
+
+| 场景 | 实现 | 令牌 |
 | --- | --- | --- |
-| 进入查看器/详情 | `AnimatedVisibility`：fadeIn + scaleIn(0.94) | 220/240ms |
-| 退出查看器 | fadeOut + scaleOut(0.97) | 180/200ms |
-| 底部页签切换 | `AnimatedContent`：淡入 + 横向 1/10 位移 | 180–220ms |
-| 列数变化 | `Animatable` 0.985→1 | 200ms FastOutSlowIn |
-| 滚动条提示 | 700ms 后淡出（状态清空） | — |
-| 缩略图 | 无 crossfade（相册滑动时交叉淡入反而显卡） | — |
+| 打开查看器 | 覆盖层 `AnimatedContent`（targetState = 组合期的栈顶 route，contentKey = navToken）：fadeIn + scaleIn(0.92) | enter MEDIUM/LONG |
+| 关闭查看器 | fadeOut + scaleOut(0.96)，下面那页直接在底下（zIndex −1） | exit |
+| 进入/退出详情页 | 沿 X 轴共享轴：位移 1/6 宽 + 淡入；返回位移 1/8 + 淡出 | enter / exit |
+| 详情页上再开查看器 | 下面那页 `KeepUntilTransitionsFinished`，不露出首页 | — |
+| 底部页签切换 | Material fade-through：旧页 90ms 淡出，新页延迟 90ms 淡入 + 0.97→1 | 210ms Standard |
+| 顶栏 普通 ↔ 多选 | `AnimatedContent` 纵向错位淡入；「已选择 N 项」数字纵向滚动 | titleSwap |
+| 底栏 导航 ↔ 操作条 | 从底部滑入/滑出 | barSwap |
+| 悬浮导航指示器 | 一块胶囊在各项之间弹簧滑动；图标实心/描边 Crossfade | indicator spring |
+| 按压反馈 | `Modifier.pressScale`（Animatable 只在 graphicsLayer 里读，不重组）：导航项、操作项、相簿卡、文件夹/音频行 | press spring |
+| 查看器顶栏/程序坞 | 单击画面滑入/滑出（顶栏向上、程序坞向下 + 缩放） | chromeTop/Bottom |
+| 播放器控件 | 淡入淡出 | SHORT / exit |
+| 弹窗背景模糊 | 0 ↔ 18dp | MEDIUM |
+| 年份气泡 | 从滚动条一侧 scaleIn(0.8) + 淡入，收起保留最后文字 | pop / exit |
+| 多选勾选 | 只在多选模式组合：遮罩淡入、勾选圆点弹出（首次组合不播） | pop |
+| 列数变化 | `Animatable` 0.985→1 | MEDIUM |
+| 缩略图 | 无 crossfade、无逐格动画、无逐格裁剪（滚动热路径，见 6.5） | — |
+
+「降低特效」关闭按压缩放、气泡弹出等装饰动效；系统「动画时长缩放」由 Compose 自动遵守。
 
 ## 5.4 多选与操作栏
 
@@ -1229,9 +1254,29 @@ adb shell "content query --uri content://media/external/images/media --projectio
 决定：合并为 `docs/A相册-开发文档.md`（本文件），旧文件删除。
 代价：单文件较长，靠目录导航。
 
+## ADR-31 毛玻璃用 Haze 1.1.1 + 弹窗根节点模糊 + 视频不模糊
+
+背景：要默认毛玻璃风格，但工程锁在 Compose BOM 2024.10.01（compose-ui 1.7.5）。
+决定：`dev.chrisbanes.haze:haze:1.1.1`——它是最后一个精确依赖 compose-ui 1.7.5 的版本（1.3–1.5 依赖 1.7.7/1.7.8 并拉高 core/activity，1.6+ 基于 Compose 1.8）；`dependencyInsight` 确认 ui 仍是 1.7.5。模糊只用于栏位/胶囊；弹窗是独立窗口，改为模糊应用根节点；TextureView 视频不做实时模糊。
+代价：查看器/播放器的顶栏样式偏离 AvifViewer 原样（ADR-15 的"完全一致"在外观上不再成立，行为不变）；API 29–31 只有半透明着色。
+性能：一直实时模糊时，每条玻璃栏每帧都要把整块内容重放进离屏层再模糊，RenderThread「issue」阶段中位数 1.3→3.0ms，甩动 p90 比 3fbb87e 高 7–9ms（输入缩到 1/2、只模糊顶栏都不够）。最终方案：**内容滚动期间暂停模糊**（着色不变，`LocalGlassScrolling`），停下后恢复。6 对交替 A/B：verify 态 janky +0.19 点、p90 +2.0ms；fresh 态 janky +0.49 点、p90 +2.0ms（`tmp/20261121-verify/7-glass/VERIFY.md`）。
+
 ---
 
 # 12. 变更日志
+
+## 未发布（2026-11-21，毛玻璃 / 动效）
+
+**新增**
+
+- 界面风格：毛玻璃（默认）/ 纯色（=1.3.0 外观）；设置「外观」：风格、主题分段选择、降低特效、实时预览；DataStore `theme_style`、`reduce_effects`；
+- 毛玻璃：Haze 1.1.1 实时模糊顶栏与悬浮导航/操作胶囊（滚动中暂停模糊），弹窗/底部面板时模糊应用背景，玻璃卡片、发丝线与高光；
+- 统一动效令牌 `Motion.kt`：页签 fade-through、详情页共享轴、查看器缩放淡入、顶栏/底栏切换、导航指示器弹簧、按压回弹、年份气泡弹出、多选勾选弹出、查看器与播放器控件显隐；
+- 所有页面内容铺到栏位下方（contentPadding）；相簿卡片/文件夹行/设置卡片/空状态重新排版；多选时返回键退出多选。
+
+**删除**
+
+- `SelectionBar.kt`（五处操作条合并为 `GlassActionBar`，触控目标 ≥ 48dp）。
 
 ## 1.3.0（2026-11-21）
 

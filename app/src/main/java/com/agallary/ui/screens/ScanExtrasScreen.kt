@@ -24,6 +24,9 @@ import com.agallary.ui.GalleryViewModel
 import com.agallary.ui.SelectionController
 import com.agallary.ui.components.EmptyState
 import com.agallary.ui.components.MediaGrid
+import com.agallary.ui.theme.GlassScaffold
+import com.agallary.ui.theme.glassBarColors
+import com.agallary.ui.theme.plus
 
 /**
  * 扫描补充：全盘扫描发现、但 MediaStore 里没有的文件。
@@ -45,20 +48,20 @@ fun ScanExtrasScreen(
     val items = flow.collectAsLazyPagingItems()
     val list = items.itemSnapshotList.items
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+    GlassScaffold(
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                colors = glassBarColors(),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
                 title = { Text("扫描补充") }
             )
         }
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
             MediaGrid(
                 items = items,
                 gridState = gridState,
+                contentPadding = padding.plus(horizontal = 2.dp, top = 2.dp, bottom = 8.dp),
                 columns = 3,
                 selection = selection,
                 onOpen = { onOpen(list, it) },

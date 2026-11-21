@@ -113,6 +113,7 @@ import com.agallary.util.ShareUtil
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.agallary.ui.theme.glassSurface
 import kotlin.math.abs
 
 /**
@@ -676,12 +677,20 @@ fun PlayerScreen(
 
         if (locked) return@Box
 
-        if (controlsVisible && !inPip) {
+        // 控件显隐：淡入淡出（统一的 Motion 令牌）；毛玻璃下是不模糊的半透明着色（视频每帧都变，不做实时模糊）
+        androidx.compose.animation.AnimatedVisibility(
+            visible = controlsVisible && !inPip,
+            enter = androidx.compose.animation.fadeIn(com.agallary.ui.theme.Motion.standard(com.agallary.ui.theme.Motion.SHORT)),
+            exit = androidx.compose.animation.fadeOut(com.agallary.ui.theme.Motion.exit()),
+            modifier = Modifier.fillMaxSize(),
+            label = "playerChrome"
+        ) {
+        Box(Modifier.fillMaxSize()) {
             // 顶部：第一行只放文件名；第二行左边是格式/编码/解码方式，右边是交互按钮
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(scheme.surface)
+                    .glassSurface(null, solidColor = scheme.surface)
                     .statusBarsPadding()
             ) {
                 Row(
@@ -880,7 +889,7 @@ fun PlayerScreen(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .background(scheme.surface)
+                    .glassSurface(null, solidColor = scheme.surface, edge = com.agallary.ui.theme.GlassEdge.Top)
                     .navigationBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
@@ -961,6 +970,7 @@ fun PlayerScreen(
                 }
             }
         }
+        }
 
         if (showInfo) {
             MediaInfoSheet(
@@ -1001,7 +1011,7 @@ fun PlayerScreen(
 
         // 睡眠定时：用户自己填分钟数，不预设
         if (showSleepDialog) {
-            AlertDialog(
+            com.agallary.ui.components.GlassAlertDialog(
                 onDismissRequest = { showSleepDialog = false },
                 title = { Text("睡眠定时") },
                 text = {
@@ -1092,7 +1102,7 @@ private fun AudioTrackSheet(
     val tracks = remember(tracksVersion) { AudioMix.flatten(player.currentTracks) }
     var picked by remember(selected) { mutableStateOf(selected) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    com.agallary.ui.components.GlassBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             Modifier
                 .fillMaxWidth()

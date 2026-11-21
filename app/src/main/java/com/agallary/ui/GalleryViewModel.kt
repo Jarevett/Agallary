@@ -117,6 +117,11 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     val prefs: StateFlow<AppPrefs> = settingsStore.flow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppPrefs())
 
+    /** DataStore 的第一次真实值到了没有：之前按默认值画会让纯色用户冷启动先闪一下毛玻璃 */
+    val prefsLoaded: StateFlow<Boolean> = settingsStore.flow
+        .map { true }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     private val _scan = MutableStateFlow(ScanState())
     val scan: StateFlow<ScanState> = _scan.asStateFlow()
 
@@ -636,7 +641,18 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- 设置 ----------------
 
-    fun setThemeMode(mode: Int) = viewModelScope.launch { settingsStore.setThemeMode(mode) }
+    fun setThemeMode(mode: Int) = viewModelScope.launch {
+        settingsStore.setThemeMode(mode)
+        AppLog.i("[Settings] theme_mode -> $mode")
+    }
+    fun setThemeStyle(style: com.agallary.data.ThemeStyle) = viewModelScope.launch {
+        settingsStore.setThemeStyle(style)
+        AppLog.i("[Settings] theme_style -> $style")
+    }
+    fun setReduceEffects(on: Boolean) = viewModelScope.launch {
+        settingsStore.setReduceEffects(on)
+        AppLog.i("[Settings] reduce_effects -> $on")
+    }
     fun setGridColumns(n: Int) {
         val v = n.coerceIn(3, 8)
         AppLog.i("[Grid] 列数 -> $v")

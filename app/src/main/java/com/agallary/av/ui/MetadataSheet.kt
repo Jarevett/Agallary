@@ -48,7 +48,7 @@ fun MetadataSheet(
 ) {
     val context = LocalContext.current
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    com.agallary.ui.components.GlassBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxHeight(0.88f)

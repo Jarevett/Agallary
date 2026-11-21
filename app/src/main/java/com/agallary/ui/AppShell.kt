@@ -42,11 +42,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -89,6 +84,19 @@ import com.agallary.ui.screens.SearchScreen
 import com.agallary.ui.screens.SettingsScreen
 import com.agallary.ui.screens.TimelineScreen
 import com.agallary.ui.screens.TrashScreen
+import com.agallary.ui.components.BarAction
+import com.agallary.ui.components.GlassActionBar
+import com.agallary.ui.components.GlassDropdownMenu
+import com.agallary.ui.components.GlassNavBar
+import com.agallary.ui.components.NavSpec
+import com.agallary.ui.theme.GlassScaffold
+import com.agallary.ui.theme.LocalGlass
+import com.agallary.ui.theme.Motion
+import com.agallary.ui.theme.glassBarColors
+import com.agallary.ui.theme.glassPill
+import com.agallary.ui.theme.plus
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.shape.RoundedCornerShape
 import com.agallary.util.AppLog
 import com.agallary.util.Permissions
 import kotlinx.coroutines.launch
@@ -280,30 +288,43 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
             timelineGridState = timelineGridState
         )
 
-        // 覆盖层显示哪个路由：在组合期直接由 route 推出，不能再用 LaunchedEffect 复制一份。
-        // LaunchedEffect 要晚一帧才执行 —— 第一帧画的还是"上一个"覆盖层，
-        // 而查看器在那一帧就用旧的 items/index 组合并 remember 住了，表现就是
-        // "点第二张显示第一张、点第三张显示第二张"。
-        // lastOverlay 只用于退出动画期间（route 已回到 Home）继续画刚关掉的那一页。
-        val lastOverlay = remember { arrayOfNulls<Route>(1) }
-        val shownRoute: Route? = if (route !is Route.Home) route else lastOverlay[0]
-        androidx.compose.runtime.SideEffect { if (route !is Route.Home) lastOverlay[0] = route }
-        androidx.compose.animation.AnimatedVisibility(
-            visible = route !is Route.Home,
-            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)) +
-                androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(240), initialScale = 0.94f),
-            exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(180)) +
-                androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(200), targetScale = 0.97f),
+        // 覆盖层：AnimatedContent 的 targetState 就是组合期由栈顶推出的 route，不经过任何 LaunchedEffect 副本。
+        // （LaunchedEffect 要晚一帧才执行 —— 第一帧画的还是"上一个"覆盖层，查看器在那一帧就用旧的
+        //  items/index 组合并 remember 住了，表现就是"点第二张显示第一张"。）
+        // 退出中的那一页由 AnimatedContent 自己保留它自己的 route 继续画，新的一页同一帧用新 route 组合。
+        // contentKey 用查看器的入栈令牌：同一位置连续打开两张图，必定是全新的查看器实例。
+        androidx.compose.animation.AnimatedContent(
+            targetState = route,
+            contentKey = { r -> if (r is Route.Viewer) r.navToken else r },
+            transitionSpec = {
+                // 起始页还在栈里 = 压栈（打开），否则是出栈（返回）
+                val push = stack.any { it === initialState }
+                if (push) {
+                    val enter = if (targetState is Route.Viewer) Motion.viewerEnter() else Motion.detailEnter()
+                    // 从详情页再打开查看器：下面那页保持不动，直到新页完全盖上
+                    val exit = if (initialState is Route.Home) androidx.compose.animation.ExitTransition.None
+                    else androidx.compose.animation.ExitTransition.KeepUntilTransitionsFinished
+                    (enter togetherWith exit) using null
+                } else {
+                    val exit = if (initialState is Route.Viewer) Motion.viewerExit() else Motion.detailExit()
+                    // 返回时要露出来的那页直接在下面，离开的那页画在上面
+                    (androidx.compose.animation.EnterTransition.None togetherWith exit).apply {
+                        targetContentZIndex = -1f
+                    } using null
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
             label = "route"
-        ) {
-            val r = shownRoute
-            if (r != null && r !is Route.Home) {
+        ) { r ->
+            if (r is Route.Home) {
+                // 首页本身在下面常驻；这里只占位（没有 pointerInput，不挡触摸）
+                Box(Modifier.fillMaxSize())
+                return@AnimatedContent
+            }
             if (AppLog.verbose) {
                 val drawn = routeTag(r)
                 androidx.compose.runtime.SideEffect { AppLog.d("[Nav] route=${routeTag(route)} drawn=$drawn") }
             }
-            // Viewer 按入栈令牌分组：每次打开都是新的查看器实例（含退出动画还没结束就再次点开的情况）
-            androidx.compose.runtime.key(if (r is Route.Viewer) r.navToken else r) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -397,8 +418,6 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
                     is Route.Home -> Unit
                 }
             }
-            }
-            }
         }
     }
 
@@ -461,185 +480,190 @@ private fun HomeScaffold(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs by vm.prefs.collectAsStateWithLifecycle()
-    val albums by vm.albums.collectAsStateWithLifecycle()
     val folders by vm.folders.collectAsStateWithLifecycle()
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     var showNewAlbum by remember { mutableStateOf(false) }
 
-    val titles = listOf("照片", "相簿", "文件夹", "音频")
-
     androidx.compose.runtime.LaunchedEffect(tab) {
         if (tab == 1 || tab == 2) vm.ensureFoldersLoaded()
     }
+    // 多选时按返回 = 退出多选（之前会直接离开应用）
+    BackHandler(enabled = selection.active) { selection.clear() }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+    val navItems = remember {
+        listOf(
+            NavSpec("照片", Icons.Outlined.Photo, Icons.Filled.Photo),
+            NavSpec("相簿", Icons.Outlined.Collections, Icons.Filled.PhotoAlbum),
+            NavSpec("文件夹", Icons.Outlined.Folder, Icons.Filled.Folder),
+            NavSpec("音频", Icons.Outlined.MusicNote, Icons.Filled.MusicNote)
+        )
+    }
+
+    GlassScaffold(
         topBar = {
-            if (selection.active) {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                    navigationIcon = {
-                        TextButton(onClick = { selection.clear() }) { Text("取消") }
-                    },
-                    title = { Text("已选择 ${selection.count} 项") },
-                    actions = {
-                        TextButton(onClick = {
-                            // 只有「照片」页有可多选的网格；全选取索引里的全部可见项（不是已加载的那几页）
-                            if (tab == 0) scope.launch {
-                                val all = vm.timelineAll()
-                                if (all.isNotEmpty()) selection.selectAll(all)
-                                AppLog.i("[Select] 全选 ${all.size} 项")
-                            }
-                        }) { Text("全选") }
-                    }
-                )
-            } else {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    title = { Text(titles.getOrElse(tab) { "照片" }, style = MaterialTheme.typography.headlineSmall) },
-                    actions = {
-                        IconButton(onClick = onOpenSearch) {
-                            Icon(Icons.Default.Search, contentDescription = "搜索")
+            androidx.compose.animation.AnimatedContent(
+                targetState = selection.active,
+                transitionSpec = { Motion.titleSwap(up = targetState) using null },
+                label = "homeTopBar"
+            ) { selecting ->
+                if (selecting) {
+                    TopAppBar(
+                        colors = glassBarColors(MaterialTheme.colorScheme.surface),
+                        navigationIcon = {
+                            TextButton(onClick = { selection.clear() }) { Text("取消") }
+                        },
+                        title = {
+                            androidx.compose.animation.AnimatedContent(
+                                targetState = selection.count,
+                                transitionSpec = {
+                                    Motion.titleSwap(up = targetState > initialState) using null
+                                },
+                                label = "selCount"
+                            ) { n -> Text("已选择 $n 项") }
+                        },
+                        actions = {
+                            TextButton(onClick = {
+                                // 只有「照片」页有可多选的网格；全选取索引里的全部可见项（不是已加载的那几页）
+                                if (tab == 0) scope.launch {
+                                    val all = vm.timelineAll()
+                                    if (all.isNotEmpty()) selection.selectAll(all)
+                                    AppLog.i("[Select] 全选 ${all.size} 项")
+                                }
+                            }) { Text("全选") }
                         }
-                        Box {
-                            IconButton(onClick = { menuOpen = true }) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "更多")
+                    )
+                } else {
+                    TopAppBar(
+                        colors = glassBarColors(),
+                        title = { HomeTitle(vm, tab, folders.size) },
+                        actions = {
+                            IconButton(onClick = onOpenSearch) {
+                                Icon(Icons.Default.Search, contentDescription = "搜索")
                             }
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("最近删除") },
-                                    onClick = { menuOpen = false; onOpenTrash() }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("隐藏相册") },
-                                    onClick = { menuOpen = false; onOpenHidden() }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("设置") },
-                                    onClick = { menuOpen = false; onOpenSettings() }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("刷新媒体库") },
-                                    onClick = { menuOpen = false; vm.refresh(); Toast.makeText(context, "正在刷新", Toast.LENGTH_SHORT).show() }
-                                )
+                            Box {
+                                IconButton(onClick = { menuOpen = true }) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "更多")
+                                }
+                                GlassDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("最近删除") },
+                                        onClick = { menuOpen = false; onOpenTrash() }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("隐藏相册") },
+                                        onClick = { menuOpen = false; onOpenHidden() }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("设置") },
+                                        onClick = { menuOpen = false; onOpenSettings() }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("刷新媒体库") },
+                                        onClick = { menuOpen = false; vm.refresh(); Toast.makeText(context, "正在刷新", Toast.LENGTH_SHORT).show() }
+                                    )
+                                }
                             }
                         }
-                    }
-                )
+                    )
+                }
             }
         },
         bottomBar = {
-            if (selection.active) {
-                SelectionActionBar(
-                    onShare = { onShare(selection.items) },
-                    onAlbum = { onAddToAlbum(selection.items) },
-                    onFavorite = {
-                        vm.toggleFavorite(selection.items, true)
-                        Toast.makeText(context, "已收藏 ${selection.count} 项", Toast.LENGTH_SHORT).show()
-                        selection.clear()
-                    },
-                    onHide = {
-                        vm.hideItems(selection.items)
-                        Toast.makeText(context, "已隐藏 ${selection.count} 项", Toast.LENGTH_SHORT).show()
-                        selection.clear()
-                    },
-                    onDelete = { onDelete(selection.items) }
-                )
-            } else {
-                val navColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    NavigationBarItem(
-                        selected = tab == 0,
-                        onClick = { tab = 0 },
-                        icon = { Icon(if (tab == 0) Icons.Filled.Photo else Icons.Outlined.Photo, null) },
-                        label = { Text("照片") },
-                        colors = navColors
+            androidx.compose.animation.AnimatedContent(
+                targetState = selection.active,
+                transitionSpec = { Motion.barSwap() using null },
+                label = "homeBottomBar"
+            ) { selecting ->
+                if (selecting) {
+                    GlassActionBar(
+                        listOf(
+                            BarAction("分享", Icons.Default.Share) { onShare(selection.items) },
+                            BarAction("加入相簿", Icons.Default.PhotoAlbum) { onAddToAlbum(selection.items) },
+                            BarAction("收藏", Icons.Default.Star) {
+                                vm.toggleFavorite(selection.items, true)
+                                Toast.makeText(context, "已收藏 ${selection.count} 项", Toast.LENGTH_SHORT).show()
+                                selection.clear()
+                            },
+                            BarAction("隐藏", Icons.Default.VisibilityOff) {
+                                vm.hideItems(selection.items)
+                                Toast.makeText(context, "已隐藏 ${selection.count} 项", Toast.LENGTH_SHORT).show()
+                                selection.clear()
+                            },
+                            BarAction("删除", Icons.Outlined.Delete, destructive = true) { onDelete(selection.items) }
+                        )
                     )
-                    NavigationBarItem(
-                        selected = tab == 1,
-                        onClick = { tab = 1 },
-                        icon = { Icon(if (tab == 1) Icons.Filled.PhotoAlbum else Icons.Outlined.Collections, null) },
-                        label = { Text("相簿") },
-                        colors = navColors
-                    )
-                    NavigationBarItem(
-                        selected = tab == 2,
-                        onClick = { tab = 2 },
-                        icon = { Icon(if (tab == 2) Icons.Filled.Folder else Icons.Outlined.Folder, null) },
-                        label = { Text("文件夹") },
-                        colors = navColors
-                    )
-                    NavigationBarItem(
-                        selected = tab == 3,
-                        onClick = { tab = 3 },
-                        icon = { Icon(if (tab == 3) Icons.Filled.MusicNote else Icons.Outlined.MusicNote, null) },
-                        label = { Text("音频") },
-                        colors = navColors
+                } else {
+                    GlassNavBar(
+                        items = navItems,
+                        selected = tab,
+                        onSelect = { tab = it },
+                        onReselect = { t ->
+                            // 再点一次「照片」回到顶部
+                            if (t == 0) scope.launch { timelineGridState.animateScrollToItem(0) }
+                        }
                     )
                 }
             }
         }
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            if (Permissions.partial(context)) {
-                Surface(color = MaterialTheme.colorScheme.primaryContainer) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "当前只授权了部分照片",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onRequestMore) { Text("管理") }
-                    }
-                }
-            }
+        val partial = Permissions.partial(context)
+        val banner = if (partial) 52.dp else 0.dp
+        Box(Modifier.fillMaxSize()) {
             androidx.compose.animation.AnimatedContent(
                 targetState = tab,
-                transitionSpec = {
-                    val forward = targetState > initialState
-                    androidx.compose.animation.ContentTransform(
-                        targetContentEnter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)) +
-                            androidx.compose.animation.slideInHorizontally(
-                                androidx.compose.animation.core.tween(220)
-                            ) { w -> if (forward) w / 10 else -w / 10 },
-                        initialContentExit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
-                            androidx.compose.animation.slideOutHorizontally(
-                                androidx.compose.animation.core.tween(180)
-                            ) { w -> if (forward) -w / 12 else w / 12 }
-                    )
-                },
+                transitionSpec = { Motion.fadeThrough() using null },
                 label = "tab"
             ) { t ->
-            when (t) {
-                0 -> TimelineScreen(
-                    vm = vm,
-                    selection = selection,
-                    columns = prefs.gridColumns,
-                    onOpen = onOpenViewer,
-                    onOpenIndexed = { pos, item, _ -> onOpenViewerIndexed(pos, item) },
-                    gridState = timelineGridState
-                )
-                1 -> AlbumsScreen(
-                    vm = vm,
-                    onOpenFolder = onOpenFolder,
-                    onOpenAlbum = onOpenAlbum,
-                    onCreateAlbum = { showNewAlbum = true }
-                )
-                2 -> FoldersScreen(folders = folders, onOpen = onOpenFolder)
-                else -> AudioScreen(vm = vm, onOpen = onOpenViewer)
+                when (t) {
+                    0 -> TimelineScreen(
+                        vm = vm,
+                        selection = selection,
+                        columns = prefs.gridColumns,
+                        onOpen = onOpenViewer,
+                        onOpenIndexed = { pos, item, _ -> onOpenViewerIndexed(pos, item) },
+                        gridState = timelineGridState,
+                        contentPadding = padding.plus(horizontal = 2.dp, top = 2.dp + banner, bottom = 8.dp)
+                    )
+                    1 -> AlbumsScreen(
+                        vm = vm,
+                        onOpenFolder = onOpenFolder,
+                        onOpenAlbum = onOpenAlbum,
+                        onCreateAlbum = { showNewAlbum = true },
+                        contentPadding = padding.plus(horizontal = 16.dp, top = 8.dp + banner, bottom = 16.dp)
+                    )
+                    2 -> FoldersScreen(
+                        folders = folders,
+                        onOpen = onOpenFolder,
+                        contentPadding = padding.plus(top = 4.dp + banner, bottom = 12.dp)
+                    )
+                    else -> AudioScreen(
+                        vm = vm,
+                        onOpen = onOpenViewer,
+                        contentPadding = padding.plus(top = 4.dp + banner, bottom = 12.dp)
+                    )
+                }
             }
+            if (partial) {
+                // 只授权了部分照片：悬浮在顶栏下方的提示胶囊，不再把网格往下挤
+                Row(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = padding.calculateTopPadding() + 6.dp, start = 16.dp, end = 16.dp)
+                        .fillMaxWidth()
+                        .glassPill(RoundedCornerShape(20.dp))
+                        .padding(start = 14.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "当前只授权了部分照片",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onRequestMore) { Text("管理") }
+                }
             }
         }
     }
@@ -654,42 +678,34 @@ private fun HomeScaffold(
     }
 }
 
+/** 首页标题：页签名 + 一行计数（照片页是索引总数）。只有这里读时间流状态，不带动整个首页重组 */
 @Composable
-private fun SelectionActionBar(
-    onShare: () -> Unit,
-    onAlbum: () -> Unit,
-    onFavorite: () -> Unit,
-    onHide: () -> Unit,
-    onDelete: () -> Unit
-) {
-    Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            SelectionAction("分享", Icons.Default.Share, onShare)
-            SelectionAction("加入相簿", Icons.Default.PhotoAlbum, onAlbum)
-            SelectionAction("收藏", Icons.Default.Star, onFavorite)
-            SelectionAction("隐藏", Icons.Default.VisibilityOff, onHide)
-            SelectionAction("删除", Icons.Outlined.Delete, onDelete)
+private fun HomeTitle(vm: GalleryViewModel, tab: Int, folderCount: Int) {
+    val titles = listOf("照片", "相簿", "文件夹", "音频")
+    val tl by vm.timelineState.collectAsStateWithLifecycle()
+    val albums by vm.albums.collectAsStateWithLifecycle()
+    val total = (tl as? TimelineState.Ready)?.layout?.total
+    androidx.compose.animation.AnimatedContent(
+        targetState = tab,
+        transitionSpec = { Motion.titleSwap(up = targetState > initialState) using null },
+        label = "homeTitle"
+    ) { t ->
+        val sub = when (t) {
+            0 -> total?.let { "%,d 项".format(it) }
+            1 -> "${albums.size} 个相簿 · $folderCount 个文件夹"
+            2 -> "$folderCount 个文件夹"
+            else -> null
         }
-    }
-}
-
-@Composable
-private fun androidx.compose.foundation.layout.RowScope.SelectionAction(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .weight(1f)
-            .background(Color.Transparent)
-            .padding(vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        IconButton(onClick = onClick, modifier = Modifier.size(34.dp)) {
-            Icon(icon, contentDescription = label, modifier = Modifier.size(21.dp))
+        Column {
+            Text(titles.getOrElse(t) { "照片" }, style = MaterialTheme.typography.headlineSmall)
+            if (sub != null) {
+                Text(
+                    sub,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
-        Text(label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -6,6 +6,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agallary.ui.GalleryRoot
@@ -27,8 +29,18 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             val prefs by vm.prefs.collectAsStateWithLifecycle()
-            AgallaryTheme(themeMode = prefs.themeMode) {
-                GalleryRoot(vm)
+            val loaded by vm.prefsLoaded.collectAsStateWithLifecycle()
+            AgallaryTheme(
+                themeMode = prefs.themeMode,
+                themeStyle = prefs.themeStyle,
+                reduceEffects = prefs.reduceEffects
+            ) {
+                // 偏好读到之前只画背景（DataStore 首读 ~10ms，时间流本来也要等它）
+                if (loaded) GalleryRoot(vm)
+                else androidx.compose.foundation.layout.Box(
+                    androidx.compose.ui.Modifier.fillMaxSize()
+                        .background(androidx.compose.material3.MaterialTheme.colorScheme.background)
+                )
             }
         }
     }

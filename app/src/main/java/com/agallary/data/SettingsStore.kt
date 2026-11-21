@@ -12,10 +12,17 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "agallary_settings")
 
+/** 界面风格：毛玻璃（默认）/ 纯色（改版前的样子） */
+enum class ThemeStyle { GLASS, SOLID }
+
 /** 界面偏好。V1 只保留真正影响浏览体验的几项，不堆设置项。 */
 data class AppPrefs(
     /** 0=跟随系统，1=浅色，2=深色 */
     val themeMode: Int = 0,
+    /** 缺省（含老用户升级）即毛玻璃 */
+    val themeStyle: ThemeStyle = ThemeStyle.GLASS,
+    /** 降低特效：关闭实时模糊与装饰性动效 */
+    val reduceEffects: Boolean = false,
     val gridColumns: Int = 3,
     /** 时间流是否显示视频 */
     val showVideos: Boolean = true,
@@ -29,6 +36,8 @@ class SettingsStore(private val context: Context) {
 
     private object Keys {
         val theme = intPreferencesKey("theme_mode")
+        val themeStyle = stringPreferencesKey("theme_style")
+        val reduceEffects = booleanPreferencesKey("reduce_effects")
         val columns = intPreferencesKey("grid_columns")
         val showVideos = booleanPreferencesKey("show_videos")
         val newest = booleanPreferencesKey("newest_first")
@@ -39,6 +48,8 @@ class SettingsStore(private val context: Context) {
     val flow: Flow<AppPrefs> = context.dataStore.data.map { p ->
         AppPrefs(
             themeMode = p[Keys.theme] ?: 0,
+            themeStyle = runCatching { ThemeStyle.valueOf(p[Keys.themeStyle] ?: "GLASS") }.getOrDefault(ThemeStyle.GLASS),
+            reduceEffects = p[Keys.reduceEffects] ?: false,
             gridColumns = (p[Keys.columns] ?: 3).coerceIn(3, 8),
             showVideos = p[Keys.showVideos] ?: true,
             newestFirst = p[Keys.newest] ?: true,
@@ -47,6 +58,8 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setThemeMode(mode: Int) = context.dataStore.edit { it[Keys.theme] = mode }
+    suspend fun setThemeStyle(style: ThemeStyle) = context.dataStore.edit { it[Keys.themeStyle] = style.name }
+    suspend fun setReduceEffects(on: Boolean) = context.dataStore.edit { it[Keys.reduceEffects] = on }
     suspend fun setGridColumns(n: Int) = context.dataStore.edit { it[Keys.columns] = n.coerceIn(3, 8) }
     suspend fun setShowVideos(on: Boolean) = context.dataStore.edit { it[Keys.showVideos] = on }
     suspend fun setNewestFirst(on: Boolean) = context.dataStore.edit { it[Keys.newest] = on }

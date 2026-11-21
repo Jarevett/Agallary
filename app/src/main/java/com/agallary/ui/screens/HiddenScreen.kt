@@ -52,6 +52,12 @@ import com.agallary.ui.GalleryViewModel
 import com.agallary.ui.SelectionController
 import com.agallary.ui.components.EmptyState
 import com.agallary.ui.components.MediaCell
+import com.agallary.ui.components.BarAction
+import com.agallary.ui.components.GlassActionBar
+import com.agallary.ui.components.SelectionBottomBar
+import com.agallary.ui.theme.GlassScaffold
+import com.agallary.ui.theme.glassBarColors
+import com.agallary.ui.theme.plus
 import com.agallary.ui.hashPin
 import kotlinx.coroutines.launch
 
@@ -99,11 +105,10 @@ fun HiddenScreen(
 
     LaunchedEffect(unlocked) { if (unlocked) reload() }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+    GlassScaffold(
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                colors = glassBarColors(),
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
                 title = { Text("隐藏相册") },
                 actions = {
@@ -114,28 +119,25 @@ fun HiddenScreen(
             )
         },
         bottomBar = {
-            if (unlocked && selection.active) {
-                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                            IconButton(
-                                onClick = {
-                                    vm.unhideItems(selection.items)
-                                    selection.clear()
-                                    reload()
-                                },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(Icons.Default.VisibilityOff, "取消隐藏", modifier = Modifier.size(20.dp))
-                            }
-                            Text("取消隐藏", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SelectionBottomBar(unlocked && selection.active) {
+                GlassActionBar(
+                    listOf(
+                        BarAction("取消隐藏", Icons.Default.VisibilityOff) {
+                            vm.unhideItems(selection.items)
+                            selection.clear()
+                            reload()
                         }
-                    }
-                }
+                    )
+                )
             }
         }
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
+        // 网格铺到栏位下面（contentPadding），其余状态让开栏位
+        val gridPadding = padding.plus(horizontal = 2.dp, top = 2.dp, bottom = 8.dp)
+        val hiddenGrid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+        com.agallary.ui.theme.ReportGlassScrolling(hiddenGrid)
+        val inner = if (unlocked && !loading && items.isNotEmpty()) Modifier else Modifier.padding(padding)
+        Box(inner.fillMaxSize()) {
             when {
                 !ready -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(26.dp), strokeWidth = 2.dp)
                 !unlocked -> Column(
@@ -185,9 +187,10 @@ fun HiddenScreen(
                 )
                 else -> LazyVerticalGrid(
                     columns = GridCells.Fixed(3),
+                    state = hiddenGrid,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(2.dp),
+                    contentPadding = gridPadding,
                     modifier = Modifier.fillMaxSize()
                 ) {
                     itemsIndexed(items, key = { _, it -> it.key }) { index, item ->
@@ -236,7 +239,7 @@ fun HiddenScreen(
 private fun PinDialog(firstTime: Boolean, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
     var pin by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
-    AlertDialog(
+    com.agallary.ui.components.GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (firstTime) "设置隐藏相册 PIN" else "修改 PIN") },
         text = {

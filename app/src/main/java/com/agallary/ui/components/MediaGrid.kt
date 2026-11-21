@@ -94,6 +94,12 @@ import com.agallary.ui.SelectionController
 import com.agallary.data.thumbUri
 import com.agallary.util.AppLog
 import com.agallary.util.Fmt
+import com.agallary.ui.theme.LocalGlass
+import com.agallary.ui.theme.Motion
+import com.agallary.ui.theme.glassPill
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.border
 import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -314,8 +320,10 @@ fun MediaGrid(
 
     Box(modifier.fillMaxSize()) {
         if (items.itemCount == 0 && items.loadState.refresh is LoadState.NotLoading && entries.isEmpty()) {
-            emptyContent()
+            // 内容铺在半透明栏位下面：空状态要让开栏位
+            Box(Modifier.fillMaxSize().padding(contentPadding)) { emptyContent() }
         } else {
+            com.agallary.ui.theme.ReportGlassScrolling(gridState)
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
                 state = gridState,
@@ -374,15 +382,13 @@ fun MediaGrid(
             CircularProgressIndicator(
                 Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 16.dp)
+                    .padding(bottom = contentPadding.calculateBottomPadding() + 16.dp)
                     .size(22.dp),
                 strokeWidth = 2.dp
             )
         }
 
-        if (chipLabel.isNotBlank()) {
-            ScrubChip(chipLabel, chipY, Modifier.align(Alignment.TopEnd))
-        }
+        ScrubChip(chipLabel, chipY, contentPadding.calculateTopPadding() + 12.dp, Modifier.align(Alignment.TopEnd))
 
         if (entries.size > fastScrollThreshold) {
             // 年份分界：每个年份第一条记录在列表中的位置。上万条目的遍历放到后台线程算。
@@ -416,11 +422,15 @@ fun MediaGrid(
                     chipY = y
                     chipTick++
                 },
+                // 滚动条留在两栏之间（内容本身会从玻璃栏位下面经过）
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
+                    .padding(
+                        top = contentPadding.calculateTopPadding() + 12.dp,
+                        bottom = contentPadding.calculateBottomPadding() + 12.dp
+                    )
                     .width(40.dp)
-                    .padding(vertical = 12.dp)
             )
         }
     }
@@ -480,8 +490,9 @@ fun TimelineGrid(
 
     Box(modifier.fillMaxSize()) {
         if (layout.isEmpty) {
-            emptyContent()
+            Box(Modifier.fillMaxSize().padding(contentPadding)) { emptyContent() }
         } else {
+            com.agallary.ui.theme.ReportGlassScrolling(gridState)
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
                 state = gridState,
@@ -533,9 +544,7 @@ fun TimelineGrid(
             }
         }
 
-        if (chipLabel.isNotBlank()) {
-            ScrubChip(chipLabel, chipY, Modifier.align(Alignment.TopEnd))
-        }
+        ScrubChip(chipLabel, chipY, contentPadding.calculateTopPadding() + 12.dp, Modifier.align(Alignment.TopEnd))
 
         if (layout.rowCount > fastScrollThreshold) {
             val yearMarks = remember(layout) { layout.yearMarks() }
@@ -549,11 +558,15 @@ fun TimelineGrid(
                     chipY = y
                     chipTick++
                 },
+                // 滚动条留在两栏之间（内容本身会从玻璃栏位下面经过）
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
+                    .padding(
+                        top = contentPadding.calculateTopPadding() + 12.dp,
+                        bottom = contentPadding.calculateBottomPadding() + 12.dp
+                    )
                     .width(40.dp)
-                    .padding(vertical = 12.dp)
             )
         }
     }
@@ -569,28 +582,48 @@ private fun PlaceholderCell() {
     )
 }
 
-/** 快速滚动条旁的年份/月份气泡 */
+/**
+ * 快速滚动条旁的年份/月份气泡：从右侧（滚动条方向）弹出、淡出收起，收起期间保留最后的文字。
+ * 它在网格（模糊来源）内部，不能实时模糊，用高不透明度的玻璃色。
+ */
 @Composable
-private fun ScrubChip(label: String, y: Float, modifier: Modifier) {
+private fun ScrubChip(label: String, y: Float, top: androidx.compose.ui.unit.Dp, modifier: Modifier) {
     val density = LocalDensity.current
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-        shadowElevation = 8.dp,
+    val last = remember { arrayOf("") }
+    if (label.isNotBlank()) last[0] = label
+    val reduce = LocalGlass.current.reduceMotion
+    androidx.compose.animation.AnimatedVisibility(
+        visible = label.isNotBlank(),
+        enter = androidx.compose.animation.fadeIn(Motion.standard(Motion.SHORT)) +
+            (if (reduce) androidx.compose.animation.EnterTransition.None
+            else androidx.compose.animation.scaleIn(
+                Motion.pop(), initialScale = 0.8f,
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0.5f)
+            )),
+        exit = androidx.compose.animation.fadeOut(Motion.exit(Motion.MEDIUM)) +
+            androidx.compose.animation.scaleOut(
+                Motion.exit(Motion.MEDIUM), targetScale = 0.9f,
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0.5f)
+            ),
         modifier = modifier.offset {
             IntOffset(
-                x = -with(density) { 64.dp.roundToPx() },
-                y = y.roundToInt().coerceAtLeast(0)
+                x = -with(density) { 60.dp.roundToPx() },
+                y = y.roundToInt().coerceAtLeast(0) + with(density) { top.roundToPx() } -
+                    with(density) { 18.dp.roundToPx() }
             )
-        }
+        },
+        label = "scrubChip"
     ) {
         Text(
-            label,
+            last[0],
             color = MaterialTheme.colorScheme.onSurface,
             style = MaterialTheme.typography.labelLarge,
             maxLines = 1,
             softWrap = false,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+            modifier = Modifier
+                .shadow(6.dp, RoundedCornerShape(50))
+                .glassPill(RoundedCornerShape(50))
+                .padding(horizontal = 14.dp, vertical = 8.dp)
         )
     }
 }
@@ -609,7 +642,7 @@ private fun DayHeader(label: String, count: Int) {
     val text = remember(label, count, typography, countColor) {
         buildAnnotatedString {
             withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(label) }
-            withStyle(typography.labelSmall.toSpanStyle().copy(color = countColor)) { append("  $count") }
+            withStyle(typography.labelMedium.toSpanStyle().copy(color = countColor, fontWeight = FontWeight.Normal)) { append("  $count") }
         }
     }
     Text(
@@ -618,7 +651,7 @@ private fun DayHeader(label: String, count: Int) {
         maxLines = 1,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 8.dp, top = 14.dp, bottom = 6.dp)
+            .padding(start = 10.dp, top = 16.dp, bottom = 8.dp)
     )
 }
 
@@ -856,24 +889,52 @@ fun MediaCell(
         }
 
         if (selection.active) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.28f) else Color.Transparent)
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.35f)),
-                contentAlignment = Alignment.Center
-            ) {
-                if (selected) {
-                    Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
+            SelectionMarks(selected)
+        }
+    }
+}
+
+/**
+ * 多选标记：选中时蓝绿遮罩淡入、勾选圆点弹出。只在多选模式下组合（不在普通滚动的热路径上）；
+ * animateFloatAsState 首次组合直接取目标值，滚动中新出现的格子不会播动画。
+ */
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.SelectionMarks(selected: Boolean) {
+    val scheme = MaterialTheme.colorScheme
+    val reduce = LocalGlass.current.reduceMotion
+    val p by androidx.compose.animation.core.animateFloatAsState(
+        if (selected) 1f else 0f,
+        if (reduce) Motion.standard(Motion.SHORT) else Motion.pop(),
+        label = "selected"
+    )
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer { alpha = p.coerceIn(0f, 1f) }
+            .background(scheme.primary.copy(alpha = 0.28f))
+    )
+    Box(
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .padding(6.dp)
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.30f))
+            .border(1.5.dp, Color.White.copy(alpha = 0.9f), CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = p
+                    scaleY = p
+                    alpha = p.coerceIn(0f, 1f)
                 }
-            }
+                .background(scheme.primary, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Check, null, tint = scheme.onPrimary, modifier = Modifier.size(15.dp))
         }
     }
 }

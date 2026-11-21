@@ -41,6 +41,13 @@ import com.agallary.ui.GalleryViewModel
 import com.agallary.ui.SelectionController
 import com.agallary.ui.components.EmptyState
 import com.agallary.ui.components.MediaGrid
+import com.agallary.ui.components.BarAction
+import com.agallary.ui.components.GlassActionBar
+import com.agallary.ui.components.SelectionBottomBar
+import com.agallary.ui.theme.GlassScaffold
+import com.agallary.ui.theme.Motion
+import com.agallary.ui.theme.glassBarColors
+import com.agallary.ui.theme.plus
 import com.agallary.util.AppLog
 
 /**
@@ -84,56 +91,53 @@ fun TrashScreen(
         }.onFailure { AppLog.e("[Trash] 恢复失败：${it.message}") }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+    GlassScaffold(
         topBar = {
-            if (selection.active) {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                    navigationIcon = { TextButton(onClick = { selection.clear() }) { Text("取消") } },
-                    title = { Text("已选择 ${selection.count} 项") },
-                    actions = { TextButton(onClick = { restore(selection.items) }) { Text("恢复") } }
-                )
-            } else {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
-                    title = { Text("最近删除") }
-                )
+            androidx.compose.animation.AnimatedContent(
+                targetState = selection.active,
+                transitionSpec = { Motion.titleSwap(up = targetState) using null },
+                label = "trashTopBar"
+            ) { selecting ->
+                if (selecting) {
+                    TopAppBar(
+                        colors = glassBarColors(MaterialTheme.colorScheme.surface),
+                        navigationIcon = { TextButton(onClick = { selection.clear() }) { Text("取消") } },
+                        title = { Text("已选择 ${selection.count} 项") },
+                        actions = { TextButton(onClick = { restore(selection.items) }) { Text("恢复") } }
+                    )
+                } else {
+                    TopAppBar(
+                        colors = glassBarColors(),
+                        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
+                        title = { Text("最近删除") }
+                    )
+                }
             }
         },
         bottomBar = {
-            if (selection.active) {
-                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp) {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                            IconButton(onClick = { restore(selection.items) }, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Outlined.Restore, "恢复", modifier = Modifier.size(20.dp))
-                            }
-                            Text("恢复", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
+            SelectionBottomBar(selection.active) {
+                GlassActionBar(listOf(BarAction("恢复", Icons.Outlined.Restore) { restore(selection.items) }))
             }
         }
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
-            if (Build.VERSION.SDK_INT < 30) {
+        if (Build.VERSION.SDK_INT < 30) {
+            Box(Modifier.padding(padding).fillMaxSize()) {
                 EmptyState(
                     title = "Android 10 不支持系统回收站",
                     subtitle = "「最近删除」依赖系统的 is_trashed 标记（Android 11 起提供）。在 Android 10 上删除的文件无法通过本应用恢复。"
                 )
-            } else {
-                MediaGrid(
-                    items = items,
-                    gridState = gridState,
-                    columns = 3,
-                    selection = selection,
-                    onOpen = { onOpen(list, it) },
-                    showHeaders = false,
-                    emptyContent = { EmptyState(title = "回收站是空的", subtitle = "删除的照片会在这里保留 30 天。") }
-                )
             }
+        } else {
+            MediaGrid(
+                items = items,
+                gridState = gridState,
+                contentPadding = padding.plus(horizontal = 2.dp, top = 2.dp, bottom = 8.dp),
+                columns = 3,
+                selection = selection,
+                onOpen = { onOpen(list, it) },
+                showHeaders = false,
+                emptyContent = { EmptyState(title = "回收站是空的", subtitle = "删除的照片会在这里保留 30 天。") }
+            )
         }
     }
 }
