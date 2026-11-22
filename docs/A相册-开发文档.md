@@ -4,6 +4,7 @@
 > 目标读者：接手开发的人、要做二次开发的自己、要排查问题或做性能测量的人。
 > 阅读建议：先看第 0、1 章了解产品，第 2–4 章理解结构；改网格/缩略图/主题前读第 5、7、8 章和 12「编码规范」；遇到环境问题直接翻第 11 章。
 > 在新机器上把项目跑起来的步骤在仓库根目录的 `README.md`，这里不重复。
+> 1.3.0 → 1.4.0 这一轮的过程（时间线、每轮决策与放弃的方案、环境部署、签名口令轮换、模拟器删除与重建、打包归档、证据索引）在 [`开发记录.md`](开发记录.md)。
 
 **证据引用约定**：所有数字都来自验证记录，写作〔目录名〕的指 `tmp/20261121-verify/<目录名>/VERIFY.md`（例如〔7-glass〕），〔diag〕指 `tmp/20261121-diag/diagnosis.json`，其它文件写相对 `tmp/20261121-verify/` 的路径。`tmp/` 不入库，只在原开发机上；新机器上要复现，按第 8、10 章的命令重新测。没有证据文件的数字本文不写；做不到的地方明确标「未实测」。
 
@@ -27,6 +28,7 @@
 - [15. 已知限制与待办](#15-已知限制与待办)
 - [16. 变更日志](#16-变更日志)
 - [17. 路线图](#17-路线图)
+- [附：开发记录（1.3.0 → 1.4.0 的过程）](开发记录.md)
 
 ---
 
@@ -43,6 +45,8 @@
 | 联网 | 没有网络权限：INTERNET、ACCESS_NETWORK_STATE、WAKE_LOCK 在清单里 `tools:node="remove"` |
 | 本地数据 | 三个 SQLite 库（`timeline_index.db` 时间流索引、`agallary.db` 相簿/隐藏/收藏、`local_index.db` 全盘扫描）+ 五个 DataStore |
 | 产物体积 | release 35,662,190 B（下载体积 16,454,802 B）、benchmark 30,311,525 B〔10-optimise〕；debug 130,040,418 B（`11-final/build/build-info.txt`） |
+
+**过程记录**：这一版是怎么一轮轮做出来的（诊断、五轮修复与改造、各轮的 A/B 数字与被否决的方案），以及发布后的签名口令轮换、模拟器删除与重建、7z 打包，见 [开发记录](开发记录.md)。
 
 **一句话架构**：Compose UI（`AppShell` 两层导航 + 各页面）→ 唯一状态源 `GalleryViewModel` → 数据（`TimelineIndexStore` 时间流索引 ← `MediaSync` ← `MediaStoreRepo`；`AlbumStore`；`SettingsStore`）→ 缩略图（Coil + `ThumbnailFetcher`）/ 解码（`ImageRouter` 及各解码器）→ 查看器（移植自 AvifViewer 的 `com.agallary.av`）。
 
@@ -977,8 +981,8 @@ gradle --stop
 | --- | --- | --- |
 | JDK | 17 | Temurin 17.0.21.1，`D:\Apps\jdk-17` |
 | Gradle | 8.9，**没有 wrapper** | `D:\Apps\gradle-8.9`，`GRADLE_USER_HOME=D:\Apps\.gradle` |
-| Android SDK | platform 35、36；build-tools；**NDK 27.1.12297006**；emulator；platform-tools | `D:\Apps\Android\Sdk`（另有 build-tools 34/35/36、cmake 3.22.1、cmdline-tools） |
-| 系统镜像 | `system-images;android-34;default;x86_64` | AVD `agallary` |
+| Android SDK | platform 35、36；build-tools；**NDK 27.1.12297006**；emulator；platform-tools | `D:\Apps\Android\Sdk`（另有 build-tools 34/35/36、cmake 3.22.1、cmdline-tools）；emulator 已于 2026-11-22 卸载 |
+| 系统镜像 | `system-images;android-34;default;x86_64` | AVD `agallary`：2026-11-22 已删除（连同镜像），重建见[开发记录 §6](开发记录.md#6-模拟器删除记录与重建步骤) |
 | Shell | Git Bash（`tools/env.sh`）；PowerShell 只用来后台起模拟器 | Windows 11 |
 
 仓库镜像源：`settings.gradle.kts` 先走阿里云镜像（gradle-plugin / google / public），再 google / mavenCentral / gradlePluginPortal。
@@ -1017,7 +1021,7 @@ gradle --stop
 
 `keystore/agallary-release.jks`（不入库）。口令按顺序读：Gradle 属性（`-P` 或 `~/.gradle/gradle.properties`）→ 环境变量 → `local.properties`；键名 `AGALLARY_STORE_PW`、`AGALLARY_KEY_PW`（缺省同 STORE_PW）、`AGALLARY_KEY_ALIAS`（缺省 `agallary`）。签名文件或口令缺失时（干净检出、CI）正式包不签名，其它构建完全不依赖它们。
 
-待办（〔10-optimise〕privacy-paths-ux-07，属主决定）：口令曾以明文写在 `app/build.gradle.kts` 里（基线提交 2dac2ba，**仓库历史里仍可见**，c1ea9bc 才移出），本机诊断文件里也有，建议轮换：`keytool -storepasswd` / `-keypasswd`，更新 `local.properties`，`apksigner verify --print-certs` 确认证书不变，再清理 `tmp/20261121-diag/diagnosis.json` 里的口令。
+**口令已轮换（2026-11-22，〔10-optimise〕privacy-paths-ux-07，属主决定）**：旧口令曾以明文写在 `app/build.gradle.kts` 里（基线提交 2dac2ba 加入，c1ea9bc 移出）。keystore 是 PKCS12（key 口令与 store 口令相同），在副本上用 `keytool -storepasswd` 改口令，核对新口令能开、旧口令被拒、证书不变后替换；新口令只在 `local.properties`；正式包用新口令重签，`apksigner verify --print-certs` 证书 SHA-256 仍是 `264910c8…53eb7e3`。诊断文件与编排记录里的旧口令已等长打码；git 历史按属主决定不改写（旧口令仍在 2dac2ba / c1ea9bc 里，但已打不开 keystore）。过程见[开发记录 §5](开发记录.md#5-签名口令轮换记录)。**`keystore/` 与 `local.properties` 是唯一副本，要单独备份，不放进共享归档。**
 
 ## 9.5 R8 与 keep 规则（ADR-36）
 
@@ -1055,7 +1059,7 @@ gradle --stop
 
 ## 9.8 产物与真机
 
-- 产物在 `app/build/outputs/apk/<类型>/`；发布时手动复制到 `dist/`（不入库）：`A相册-<versionName>.apk`（正式，arm64，已签名）、`A相册-<versionName>-debug.apk`。`dist/` 里现在还是 1.3.0 的两个 APK。
+- 产物在 `app/build/outputs/apk/<类型>/`；发布时手动复制到 `dist/`（不入库）：`A相册-<versionName>.apk`（正式，arm64，已签名）、`A相册-<versionName>-debug.apk`。`dist/` 里现在是 1.4.0 的正式包（已签名，35,662,190 B）与 debug 包，以及 1.3.0 的两个 APK（开发记录 §4.6）。
 - 真机 USB：`adb install -r -t <apk>`；无线调试：`adb connect <ip>:<port>`（端口在「开发者选项 → 无线调试」里看，锁屏/重开都会变）；一键脚本 `bash tools/realdevice.sh <ip:port>`（连接 → 安装最新 `dist/*-debug.apk` → 授权 → 冷启动 → 抓日志/截图 → 媒体规模）。
 - 小米/红米：要打开「USB 安装」和「USB 调试（安全设置）」，否则 `adb install` 返回空错误；HyperOS 的 user 版本可能关掉 logcat，读应用内日志：`adb exec-out run-as com.agallary.debug cat files/log/agallary.log`。
 - 改版本：`app/build.gradle.kts` 的 `versionCode` / `versionName`，同时更新本文件头部与第 16 章。
@@ -1129,6 +1133,8 @@ gradle --stop
 | `11-final` | f91f603：独立 QA 回归（冷启动、查看器、甩动、主题、冒烟、无崩溃） |
 | `interleaved`、`scripts`、`apk-size`、`audit-correctness`、`build-logs` | 早期的交替测量、公共脚本、体积探针、审计截图、构建日志 |
 
+每个目录的时间、对应提交和「先看哪些文件」见[开发记录 §9](开发记录.md#9-证据索引)。
+
 ---
 
 # 11. 排障手册
@@ -1157,6 +1163,9 @@ gradle --stop
 | 自动化脚本点了没反应 | 查看器退出动画期间（约 200 ms）的点击被吞 | BACK 之后等 ≥ 300 ms 再点 |
 | 冷启动日志缺 `first content frame` | f91f603 之前的打点竞态 | 用 f91f603 之后的构建 |
 | Perfetto 下帧率暴跌 | 完整 atrace 配置在模拟器上记录每个 GL 调用 | 用轻量配置（8.7） |
+| sdkmanager 把包装进了 `D:\AppsAndroidSdk` | Git Bash 里 `--sdk_root=D:\\Apps\\Android\\Sdk` 的反斜杠被吃掉 | 在 PowerShell 里跑 sdkmanager，或正斜杠 + `MSYS2_ARG_CONV_EXCL='*'`（开发记录 §1.3） |
+| PowerShell 里 keytool 报参数错 | PowerShell 改坏了 `-J-Duser.language=en` | keytool 在 Git Bash 里跑 |
+| `Expand-Archive` 解压失败 | 深层目录下路径太长 | 直接解压到短路径 |
 
 ## 11.3 应用问题对照表
 
@@ -1523,7 +1532,7 @@ $ADB shell setprop log.tag.AgallaryNoThumbDisk D                # 关掉缩略�
 
 ## 15.2 待办（来自 10-optimise 的未完成项与本次整理）
 
-1. **轮换签名口令并清理诊断文件**（9.4），属主决定。
+1. ~~轮换签名口令并清理诊断文件~~：2026-11-22 已完成（9.4）。剩下的是把 `keystore/` 与 `local.properties` 单独备份。
 2. **查看器全分辨率按需解码**：现在只做了解码线程上的 `prepareToDraw`；按显示尺寸采样解码 + 放大时升级到全分辨率需要把源尺寸传进 `ZoomableImage`，并在升级时保持缩放与偏移，640×480 的合成库验证不了〔10-optimise〕performance-viewer-fullres-decode。
 3. **查看器用网格缩略图做占位、预取前后张**（同上，依赖第 2 项）。
 4. **FFmpeg 裁剪**：在 AvifViewer 工程里重建 libavformat；要 arm64 设备验证 .ogv/.wmv/.mpg。
@@ -1584,6 +1593,7 @@ $ADB shell setprop log.tag.AgallaryNoThumbDisk D                # 关掉缩略�
 - FileProvider 只开放 `motion/`、`clip/`、外部存储、`/storage`；数据迁移排除全部数据；移除 Media3 带进来的网络/唤醒锁权限；VIEW 去掉 BROWSABLE。
 - ABI 按 buildType；NDK 27.1.12297006；原生库不压缩；jxl-coder 排除 View 体系依赖。
 - Coil 内存缓存 20% → 25%。
+- 发布后（2026-11-22）：签名口令轮换（证书不变，9.4）；验收用的模拟器与系统镜像已删除；新增 `docs/开发记录.md`（过程记录与证据索引）。
 - 文档：README 与本文件按 1.4.0 代码重写；删除过时内容（旧 ADR-13「缩略图按列数请求尺寸」、1.3.0 的真机基线表、`dist/shots` 证据索引、旧 JDK/构建说明、已删除文件的代码索引）。
 
 ## 1.3.0（2026-11-21）
@@ -1611,7 +1621,7 @@ $ADB shell setprop log.tag.AgallaryNoThumbDisk D                # 关掉缩略�
 ## 下一版候选（按优先级）
 
 1. **arm64 真机回归与基线**：原生解码路径、冷启动、甩动；硬件位图重新评估（§15.2 第 8 项）。
-2. **安全收尾**：轮换签名口令（§15.2 第 1 项）。
+2. ~~安全收尾：轮换签名口令~~：2026-11-22 已完成（§9.4）；签名材料单独备份。
 3. **查看器**：全分辨率按需解码、网格缩略图占位、前后张预取（§15.2 第 2、3 项）。
 4. **设置项清理**：接上或删掉 `show_videos` / `newest_first`；合并两份设置 store。
 5. **单元测试**：索引与分页的纯 JVM 测试（§15.2 第 10 项）。

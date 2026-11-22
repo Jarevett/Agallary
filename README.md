@@ -4,7 +4,7 @@
 
 卖点两条：**能打开别人打不开的图**（AVIF / HEIC / JPEG XL / TIFF / RAW / SVG / 动图 / 实况照片），**大库不卡**（1.2 万张的库冷启动直接从本地索引出版面，快速滚动条一拖到 2021 年）。
 
-完整的需求、架构、数据层、性能方法、ADR、排障与变更日志在 **[`docs/A相册-开发文档.md`](docs/A相册-开发文档.md)**（唯一权威文档）。本页只讲"在一台新机器上跑起来"。
+完整的需求、架构、数据层、性能方法、ADR、排障与变更日志在 **[`docs/A相册-开发文档.md`](docs/A相册-开发文档.md)**（唯一权威文档）。本页只讲"在一台新机器上跑起来"。1.3.0 → 1.4.0 这一轮是怎么做出来的（时间线、每轮决策与放弃的方案、环境部署、签名口令轮换、模拟器删除与重建、打包归档）记在 **[`docs/开发记录.md`](docs/开发记录.md)**。
 
 ## 截图
 
@@ -41,7 +41,7 @@
 | --- | --- |
 | JDK | 17（Temurin 17.0.21.1），`D:\Apps\jdk-17` |
 | Gradle | 8.9，`D:\Apps\gradle-8.9`。**仓库里没有 gradlew**，用 PATH 上的 `gradle` |
-| Android SDK | `D:\Apps\Android\Sdk`：platforms android-35 / android-36，build-tools 34 / 35 / 36，**NDK 27.1.12297006**，cmake 3.22.1，emulator，platform-tools，system-images `android-34;default;x86_64` |
+| Android SDK | `D:\Apps\Android\Sdk`：platforms android-35 / android-36，build-tools 34 / 35 / 36，**NDK 27.1.12297006**，cmake 3.22.1，platform-tools；emulator 与 system-images `android-34;default;x86_64` 只用于验收，2026-11-22 已从原开发机卸载（重建见 [开发记录 §6](docs/开发记录.md#6-模拟器删除记录与重建步骤)） |
 | Gradle 缓存 | `GRADLE_USER_HOME=D:\Apps\.gradle` |
 | AGP / Kotlin | 8.7.3 / 2.3.0（avif-coder 的元数据要求 Kotlin ≥ 2.3.0） |
 | Compose / Haze | BOM 2024.10.01（compose-ui 1.7.5）/ Haze 1.1.1（锁死，原因见文档 ADR-27） |
@@ -75,6 +75,8 @@ AGALLARY_KEY_ALIAS=<别名，缺省 agallary>
 ```
 
 签名口令的读取顺序：Gradle 属性（`-P` 或 `~/.gradle/gradle.properties`）→ 环境变量 → `local.properties`。
+
+`keystore/` 与 `local.properties` 是签名材料的唯一副本：不入库，也不放进项目的 7z 归档，要单独备份。口令已于 2026-11-22 轮换（证书不变），过程见 [开发记录 §5](docs/开发记录.md#5-签名口令轮换记录)。
 
 ### 4. 构建
 
@@ -118,6 +120,8 @@ for p in READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_MEDIA_AUDIO ACCESS_MEDIA_LOCATI
 真机（无线调试）一键安装/授权/抓日志：`bash tools/realdevice.sh <ip:port>`（取 `dist/` 里最新的 `*-debug.apk`）。
 
 ## 模拟器
+
+> 2026-11-22 起原开发机上已删除 AVD `agallary`、emulator 包和系统镜像（约 8.3 GB）。下面是原来的配置，也就是重建方法；完整的重建步骤（含测试库）见 [开发记录 §6](docs/开发记录.md#6-模拟器删除记录与重建步骤)。
 
 ### AVD `agallary`
 
@@ -175,6 +179,7 @@ $ADB shell content query --uri content://media/external/images/media --projectio
 app/                 源码（com.agallary.*，查看器在 com.agallary.av.*）
 app/src/main/baseline-prof.txt   App Baseline Profile（tools/baseline-profile.sh 生成）
 docs/                开发文档（唯一权威）与 README 截图
+docs/开发记录.md     1.3.0 → 1.4.0 的过程记录、环境部署、口令轮换、模拟器重建、打包、证据索引
 tools/env.example.sh 环境模板（复制成 tools/env.sh，后者不入库）
 tools/baseline-profile.sh        重新采集 Baseline Profile
 tools/gen_library.py             合成测试照片库
