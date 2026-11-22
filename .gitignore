@@ -25,3 +25,8 @@ keystore/
 # 系统
 .DS_Store
 Thumbs.db
+
+# 本机专用（不入库）：Kotlin 守护进程崩溃日志、别的助手的记忆目录、本机路径的环境脚本
+.kotlin/
+.workbuddy/
+tools/env.sh
