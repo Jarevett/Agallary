@@ -373,22 +373,6 @@ class ThumbnailFetcher(
             val need = max(w, h).coerceAtLeast(1)
             return BUCKETS.firstOrNull { it >= need } ?: BUCKETS.last()
         }
-
-        /**
-         * 一次性探针：同一个 id 分别用 files Uri 和 images Uri 取系统缩略图的耗时。
-         * 只在 debug 包启动后跑一次，用来确认"换集合 Uri"到底省了多少。
-         */
-        fun probeOnce(context: Context, filesUri: Uri, imagesUri: Uri) {
-            if (!AppLog.verbose) return
-            fun time(u: Uri): String {
-                val t0 = SystemClock.elapsedRealtime()
-                val ok = runCatching { context.contentResolver.loadThumbnail(u, Size(384, 384), null) }.isSuccess
-                return "${SystemClock.elapsedRealtime() - t0}ms${if (ok) "" else "(fail)"}"
-            }
-            // 粗测，只跑一次：先 images 后 files（先跑的一方可能吃到冷缓存，结论看量级即可）
-            val i1 = time(imagesUri); val f1 = time(filesUri)
-            AppLog.d("[Thumb] probe files=$f1 images=$i1 (files=$filesUri images=$imagesUri)")
-        }
     }
 }
 

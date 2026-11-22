@@ -16,8 +16,9 @@ import java.io.IOException
  * 用 FFmpeg（libavformat）解封装的 MediaSource —— 专门伺候 Media3 自带 Extractor 不认的容器：
  * **Ogg(.ogv/.oga/.ogg)、ASF(.wmv/.wma)、MPEG-PS(.mpg/.vob)**，顺带覆盖所有自包含格式。
  *
- * 这是 NextLib 原版 `FfmpegMediaSourceFactory` 的精简重写：去掉了字幕/ASS 附件那套
- * （那部分会把 libass 整条依赖链拖进来，本项目不用），只保留"主视频轨 + 音频轨"。
+ * 这是 NextLib 原版 `FfmpegMediaSourceFactory` 的精简重写：解封装路径去掉了字幕/ASS 附件那套包装，
+ * 只保留"主视频轨 + 音频轨"。注意 libass.so 仍然随包发布：libmedia3ext.so 链接了它（NEEDED），
+ * 而且 NextRenderersFactory 会创建 FfmpegTextRenderer。要去掉它得改渲染器并重编 aar。
  */
 @UnstableApi
 class FfmpegMediaSourceFactory(private val dataSources: DataSource.Factory) {

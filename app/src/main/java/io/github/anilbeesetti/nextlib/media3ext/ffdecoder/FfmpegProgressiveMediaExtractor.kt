@@ -57,7 +57,7 @@ internal class FfmpegProgressiveMediaExtractor(private val source: ReopeningData
     override fun init(dataReader: DataReader, uri: Uri, responseHeaders: Map<String, List<String>>, position: Long, length: Long, output: ExtractorOutput) {
         reader = dataReader
         // 这个项目只用 FFmpeg 解容器里的音视频轨，字幕仍走 Media3 默认通道，
-        // 所以这里不做 SubtitleTranscoding 包装（那会引入整条 libass 依赖链）。
+        // 所以这里不做 SubtitleTranscoding 包装。（libass.so 本身仍在包里：libmedia3ext.so 链接了它。）
         this.output = output
         if (handle == 0L) {
             if (!FfmpegLibrary.isAvailable()) throw IOException("FFmpeg extraction library unavailable")
