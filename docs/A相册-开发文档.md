@@ -1152,7 +1152,7 @@ gradle --stop
 | --- | --- | --- |
 | `adb shell ls /sdcard` 报 `C:/Program Files/Git/sdcard` 不存在 | Git Bash 把以 `/` 开头的参数当 POSIX 路径改写 | `export MSYS_NO_PATHCONV=1`（`tools/env.sh` 已设）；单条命令也可以写 `//sdcard` |
 | 设了 `MSYS_NO_PATHCONV=1` 后 `adb install /d/xxx.apk` 找不到文件 | `adb.exe` 是 Windows 程序，不认 `/d/...` | 用相对路径，或 `"$(cygpath -w /d/xxx.apk)"`（`tools/baseline-profile.sh` 就是这样） |
-| Gradle 报 SDK location not found | `ANDROID_HOME=/d/Apps/Android/Sdk` 是 MSYS 路径，Java 不认 | `local.properties` 写 `sdk.dir=D\:/Apps/Android/Sdk`（冒号转义） |
+| Gradle 报 SDK location not found | `ANDROID_HOME=/d/Apps/Android/Sdk` 是 MSYS 路径，Java 不认（env.sh 已改为 `D:/...` 写法，并且 `GRADLE_USER_HOME=/d/...` 曾被 Java 解析成 `D:\d\Apps\.gradle`，多出 2.5 GB 重复缓存） | `local.properties` 写 `sdk.dir=D\:/Apps/Android/Sdk`（冒号转义） |
 | release 构建日志 `Unable to strip …` | NDK 27.1.12297006 没装 | `sdkmanager "ndk;27.1.12297006"` |
 | 构建后启动即闪退、改了的代码不生效 | Kotlin 守护进程崩过，增量产物损坏 | `gradle clean` 再构建 |
 | 构建很慢 / 系统卡死 | 两个大 JVM + 模拟器抢内存 | 一次一个构建；`gradle --stop`；不要同时跑两个 Gradle |
