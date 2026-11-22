@@ -1,5 +1,6 @@
 package com.agallary.ui.screens
 
+import kotlinx.coroutines.flow.flatMapLatest
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -95,6 +96,9 @@ fun SearchScreen(
     var fromDate by rememberSaveable { mutableStateOf<Long?>(null) }
     var toDate by rememberSaveable { mutableStateOf<Long?>(null) }
     var kind by rememberSaveable { mutableStateOf<MediaKind?>(null) }
+    // 实际生效的筛选：放进 StateFlow，分页流对它 flatMapLatest —— 换关键词时旧的 Pager 被取消，
+    // 不再每个关键词都留一条缓存流
+    val activeFilter = remember { kotlinx.coroutines.flow.MutableStateFlow(SearchFilter()) }
     var active by remember { mutableStateOf(SearchFilter()) }
     var pickingStart by remember { mutableStateOf(false) }
     var pickingEnd by remember { mutableStateOf(false) }
@@ -102,9 +106,11 @@ fun SearchScreen(
     LaunchedEffect(query, fromDate, toDate, kind) {
         delay(320)
         active = SearchFilter(query = query, fromDate = fromDate, toDate = toDate, kind = kind)
+        activeFilter.value = active
     }
 
-    val flow = remember(active) { vm.searchFlow(active) }
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val flow = com.agallary.ui.rememberPagingFlow(Unit) { activeFilter.flatMapLatest { vm.searchFlow(it) } }
     val items = flow.collectAsLazyPagingItems()
     val list = items.itemSnapshotList.items
 

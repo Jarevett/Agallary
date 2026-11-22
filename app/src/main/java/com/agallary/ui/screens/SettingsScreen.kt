@@ -215,7 +215,7 @@ fun SettingsScreen(vm: GalleryViewModel, onBack: () -> Unit, onOpenScanExtras: (
                 }
             }
 
-            item { SectionTitle("查看器（AvifViewer）") }
+            item { SectionTitle("查看器") }
             item {
                 SettingsCard {
                     ChoiceRow(
@@ -361,13 +361,7 @@ fun SettingsScreen(vm: GalleryViewModel, onBack: () -> Unit, onOpenScanExtras: (
                         Text("A相册 ${BuildConfig.VERSION_NAME}", style = rowLabelStyle())
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "minSdk 29 · target 35 · 仅 Android",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "日志：files/log/agallary.log",
+                            "支持 Android 10 及以上",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -378,12 +372,17 @@ fun SettingsScreen(vm: GalleryViewModel, onBack: () -> Unit, onOpenScanExtras: (
     }
 
     if (clearPin) {
-        ConfirmDialog(
-            title = "清除隐藏相册 PIN？",
-            text = "清除后，隐藏相册入口不再验证。已隐藏的条目仍会从列表里屏蔽。",
+        // 必须先验证当前 PIN：以前一个确认框就能清掉，清完进隐藏相册"首次设置"直接解锁 = PIN 形同虚设
+        PinVerifyDialog(
+            vm = vm,
+            title = "清除隐藏相册 PIN",
+            message = "输入当前 PIN 才能清除。清除后进入隐藏相册需要重新设置 PIN；已隐藏的条目仍从列表里屏蔽。",
             confirmLabel = "清除",
-            destructive = true,
-            onConfirm = { scope.launch { vm.setHiddenPin(null) }; hasPin = false },
+            onVerified = {
+                scope.launch { vm.setHiddenPin(null) }
+                hasPin = false
+                clearPin = false
+            },
             onDismiss = { clearPin = false }
         )
     }

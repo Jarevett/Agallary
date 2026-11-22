@@ -13,6 +13,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.agallary.ui.GalleryRoot
 import com.agallary.ui.GalleryViewModel
 import com.agallary.ui.theme.AgallaryTheme
+import kotlinx.coroutines.flow.first
 
 class MainActivity : ComponentActivity() {
 
@@ -21,7 +22,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        vm.openIncoming(intent)
+        // 重建（多窗口改尺寸、进程被杀后恢复）时 intent 还是当初那个：再处理一次会把用户早已关掉的外部文件又打开
+        if (savedInstanceState == null) vm.finishOnIncomingBack = vm.openIncoming(intent)
+        // 前后台状态交给 ViewModel：后台时媒体库变化只记一笔，回前台再同步一次
+        lifecycle.addObserver(androidx.lifecycle.LifecycleEventObserver { _, e ->
+            when (e) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> vm.setForeground(true)
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> vm.setForeground(false)
+                else -> Unit
+            }
+        })
         // 帧日志本身有开销（FrameMetrics 回调 + 字符串），默认不开，测量时按需打开：
         //   adb shell setprop log.tag.AgallaryFrames D   （关闭：setprop log.tag.AgallaryFrames INFO）
         if (BuildConfig.DEBUG && android.util.Log.isLoggable("AgallaryFrames", android.util.Log.DEBUG)) {
@@ -29,7 +39,15 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             val prefs by vm.prefs.collectAsStateWithLifecycle()
-            val loaded by vm.prefsLoaded.collectAsStateWithLifecycle()
+            val prefsReady by vm.prefsLoaded.collectAsStateWithLifecycle()
+            // 再等本地索引的版面（最多 150ms）：首个重量级组合就直接是网格，不再先按 Loading 画一遍空白首页
+            val layoutReady by androidx.compose.runtime.produceState(false) {
+                kotlinx.coroutines.withTimeoutOrNull(150) {
+                    vm.timelineState.first { it !is com.agallary.ui.TimelineState.Loading }
+                }
+                value = true
+            }
+            val loaded = prefsReady && layoutReady
             AgallaryTheme(
                 themeMode = prefs.themeMode,
                 themeStyle = prefs.themeStyle,

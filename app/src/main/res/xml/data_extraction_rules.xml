@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+：allowBackup="false" 只关云备份，设备间迁移（D2D）仍会拷贝应用数据。
+  这里两条通道都排除全部内容：隐藏相册 PIN 哈希、相簿库、时间流索引都存的是 MediaStore _id，
+  换到新设备上 _id 全部重新分配，迁过去只会让相簿指向别的照片、隐藏掉无关的照片。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </device-transfer>
+</data-extraction-rules>

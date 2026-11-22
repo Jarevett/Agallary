@@ -5,8 +5,6 @@ import android.content.Context
 import com.agallary.data.AlbumStore
 import com.agallary.data.MediaStoreRepo
 import com.agallary.data.SettingsStore
-import com.agallary.decode.AvifDecoder
-import com.agallary.decode.ImageRouter
 import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
@@ -14,6 +12,14 @@ import coil.memory.MemoryCache
 import com.agallary.util.AppLog
 import com.agallary.util.ThumbnailFetcher
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
  * 应用入口：只做三件事——保存全局 context、初始化日志、装配依赖容器。
@@ -29,11 +35,27 @@ class AgallaryApp : Application() {
     override fun onCreate() {
         super.onCreate()
         context = this
+        // 日志默认值随构建类型（release 关；debug/benchmark/profiling 开，性能脚本读 benchmark 包的 logcat）。
+        // 以前这里无条件 enabled = true：正式版每次冷启动都写日志文件，直到第一次打开查看器才按设置关掉
+        AppLog.enabled = BuildConfig.LOG_DEFAULT
         AppLog.attachFile(File(filesDir, "log/agallary.log"))
-        AppLog.enabled = true
         AppLog.i("[App] 启动，版本 ${BuildConfig.VERSION_NAME}，SDK ${android.os.Build.VERSION.SDK_INT}")
         container = AppContainer(this)
+        applyLoggingSetting()
         installImageLoader()
+    }
+
+    /**
+     * 「调试日志」设置从进程启动起就生效（以前只有查看器的 ViewModel 会应用它）。
+     * 直接收 DataStore 原始流，不经过带默认值的 stateIn，免得先按默认值打开一下。
+     */
+    private fun applyLoggingSetting() {
+        container.appScope.launch {
+            com.agallary.av.data.SettingsStore(this@AgallaryApp).settings
+                .map { BuildConfig.DEBUG || it.debugLogging }
+                .distinctUntilChanged()
+                .collect { AppLog.enabled = it }
+        }
     }
 
     /**
@@ -71,10 +93,13 @@ class AgallaryApp : Application() {
             // 放在首屏缩略图请求里做的话，实测 debug 包首屏前几张要多等 200ms+
             runCatching { loader.diskCache?.openSnapshot("th:warmup")?.close() }
             runCatching { cacheDir.resolve("thumb_cache").takeIf { it.exists() }?.deleteRecursively() }
-            val dir = cacheDir.resolve("thumbs_v1")
-            val bytes = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            val files = dir.walkTopDown().count { it.isFile }
-            AppLog.i("[Thumb] 持久缓存现有 ${files} 个文件 ${bytes / 1024 / 1024}MB")
+            // 统计只为写一行日志：日志关着就不遍历（缓存满时上万个文件，每次冷启动都 stat 一遍）
+            if (AppLog.enabled) {
+                var files = 0
+                var bytes = 0L
+                cacheDir.resolve("thumbs_v1").walkTopDown().forEach { if (it.isFile) { files++; bytes += it.length() } }
+                AppLog.i("[Thumb] 持久缓存现有 ${files} 个文件 ${bytes / 1024 / 1024}MB")
+            }
         }.apply { priority = Thread.MIN_PRIORITY }.start()
     }
 
@@ -86,11 +111,28 @@ class AgallaryApp : Application() {
 
 /** 手写依赖容器：全局单例都从这里拿，避免各处 new。 */
 class AppContainer(context: Context) {
+    /** 进程级协程作用域（设置监听、启动预读） */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val albums = AlbumStore(context.applicationContext)
     val repo = MediaStoreRepo(context.applicationContext, albums)
     /** 时间流持久索引（timeline_index.db），进程内单例 */
     val timelineIndex = com.agallary.data.TimelineIndexStore(context.applicationContext)
     val settings = SettingsStore(context.applicationContext)
-    val imageRouter = ImageRouter(AvifDecoder())
     val appContext = context.applicationContext
+
+    /** 冷启动预读的版面：结果 + 读库耗时 */
+    class EarlyLayout(val layout: com.agallary.data.TimelineLayout?, val dbMs: Long)
+
+    /**
+     * 冷启动：Application.onCreate 里就在 IO 线程开始读本地索引的版面（15–60ms），
+     * 和 Activity 创建、DataStore 首读并行。以前要等 ViewModel 创建后才开始读，
+     * 结果又排在首个重组后面，首页先按 Loading（空白）画一遍。
+     */
+    val earlyLayout: Deferred<EarlyLayout> = appScope.async(Dispatchers.IO) {
+        val d0 = android.os.SystemClock.elapsedRealtime()
+        val layout = runCatching {
+            if (timelineIndex.meta("schema") != null) com.agallary.data.TimelineLayout.from(timelineIndex) else null
+        }.onFailure { AppLog.e("[Index] 读取本地索引失败：${it.message}") }.getOrNull()
+        EarlyLayout(layout, android.os.SystemClock.elapsedRealtime() - d0)
+    }
 }

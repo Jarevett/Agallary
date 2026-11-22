@@ -2,44 +2,36 @@ package com.agallary.util
 
 import android.util.Log
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * 统一日志出口。
+ * 统一日志出口：logcat + 文件（filesDir/log/agallary.log，超过 512KB 滚存一份 .1）。
  *
- * 1.2.0 改动（按用户要求"把日志加回来，方便排查"）：
- * · 不再区分正式版/调试版，**正式版也会记录**，由设置里的开关控制（默认开）；
- * · 除 logcat 外，还在内存里保留最近 800 行环形缓冲，
- *   这样用户可以「设置 → 导出诊断日志」直接把现场发过来，不必连电脑跑 adb。
+ * 默认值随构建类型：release 关（BuildConfig.LOG_DEFAULT=false），debug/benchmark/profiling 开
+ * （性能脚本从 benchmark 包的 logcat 取 `[Index] first content frame` 等打点）。
+ * 运行时由设置里的「调试日志」控制，AgallaryApp 从进程启动起就按设置同步 [enabled]。
  *
- * 1.2.1 新增**文件日志**：部分机型（如 HyperOS 的 user 版本）把 logcat 整体关掉了
- * （`persist.sys.offlinelog.logcat=false`，`adb logcat` 输出 0 行），
- * 只靠内存缓冲没法在崩溃/重启后回看。所以同时把每条日志追加到
- * `Android/data/<包名>/files/log/avif-tool.log`，这个目录 adb 可直接 pull，
- * 用户也能在文件管理器里找到并发出来。超过 512KB 自动滚存一份 .1 旧文件。
+ * 文件日志的由来（1.2.1）：部分机型（如 HyperOS 的 user 版本）把 logcat 整体关掉了，
+ * 只能靠文件在崩溃/重启后回看（adb run-as 可取）。
  */
 object AppLog {
 
     private const val TAG = "Agallary"
-    private const val MAX_LINES = 800
     private const val MAX_FILE_BYTES = 512L * 1024L
 
-    /**
-     * 由设置控制。默认值随构建类型走：
-     * debug/probe 包默认开（方便排查），release 默认关（正式版不写日志，用户可在设置里手动打开）。
-     */
     @Volatile
-    var enabled: Boolean = com.agallary.BuildConfig.DEBUG
+    var enabled: Boolean = com.agallary.BuildConfig.LOG_DEFAULT
 
-    /** 文件日志的落点；为空表示只写内存与 logcat */
+    /** 文件日志的落点；为空表示只写 logcat */
     @Volatile
     private var sink: File? = null
 
-    private val buffer = ArrayDeque<String>(MAX_LINES)
-    private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
-    private val fileFormat = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+    // DateTimeFormatter 线程安全（SimpleDateFormat 不是，而日志会从多个线程同时调用）
+    private val fileFormat = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss.SSS", Locale.US)
+
+    private fun now(): String = LocalDateTime.now().format(fileFormat)
 
     /**
      * 指定文件日志落点（由 Application 启动时调用）。
@@ -56,27 +48,9 @@ object AppLog {
                         runCatching { old.delete() }
                         runCatching { file.renameTo(old) }
                     }
-                    file.appendText("===== 进程启动 ${fileFormat.format(Date())} =====\n")
+                    file.appendText("===== 进程启动 ${now()} =====\n")
                 }
             }
-        }
-    }
-
-    /** 当前文件日志路径（给诊断报告用） */
-    fun filePath(): String? = sink?.absolutePath
-
-    /** 把内存里的日志立刻刷到文件（导出诊断前调用，保证完整） */
-    fun flushToFile() {
-        val target = sink ?: return
-        // 先把排队中的行写完，再追加内存快照；在写线程上同步等待，保证顺序
-        runCatching {
-            writer.submit {
-                flushPending()
-                runCatching {
-                    target.parentFile?.mkdirs()
-                    target.appendText(recentLines().joinToString("\n", postfix = "\n"))
-                }
-            }.get(2, java.util.concurrent.TimeUnit.SECONDS)
         }
     }
 
@@ -90,17 +64,11 @@ object AppLog {
 
     private fun write(level: String, message: String, throwable: Throwable?) {
         if (!enabled) return
-        val thread = Thread.currentThread().name
-        val line = "${timeFormat.format(Date())} $level [$thread] $message"
-        synchronized(buffer) {
-            if (buffer.size >= MAX_LINES) buffer.removeFirst()
-            buffer.addLast(line)
-        }
-        // 追加到文件：交给单线程写入器，调用线程（常常是主线程）不再做文件 IO。
-        // 之前每行 appendText 都是 open/write/close 一次，滚动时的日志直接拖慢主线程。
+        // 追加到文件：交给单线程写入器，调用线程（常常是主线程）不做文件 IO
         if (sink != null) {
+            val thread = Thread.currentThread().name
             val fileLine = buildString {
-                append(fileFormat.format(Date())).append(' ').append(level)
+                append(now()).append(' ').append(level)
                 append(" [").append(trimThread(thread)).append("] ").append(message).append('\n')
                 if (throwable != null) {
                     append("  ↳ ").append(throwable::class.java.simpleName).append(": ")
@@ -119,25 +87,29 @@ object AppLog {
 
     // ---------------- 异步文件写入 ----------------
 
-    /** 单线程写入器：一个 BufferedWriter，每 1 秒或攒满 [FLUSH_LINES] 行刷一次 */
+    /**
+     * 单线程写入器：队列从空变非空时排一次 1 秒后的刷写（攒满 [FLUSH_LINES] 行立即刷）。
+     * 以前是 scheduleWithFixedDelay 每秒醒一次，日志关着也在整个进程生命周期里每秒唤醒。
+     */
     private val writer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "AppLog-writer").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
     }
     private const val FLUSH_LINES = 64
     private val pending = java.util.concurrent.ConcurrentLinkedQueue<String>()
     private val pendingCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val flushScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
     private var out: java.io.BufferedWriter? = null
     private var outFile: File? = null
-
-    init {
-        writer.scheduleWithFixedDelay({ flushPending() }, 1, 1, java.util.concurrent.TimeUnit.SECONDS)
-    }
 
     private fun enqueue(line: String) {
         pending.add(line)
         if (pendingCount.incrementAndGet() >= FLUSH_LINES) {
             pendingCount.set(0)
             runCatching { writer.execute { flushPending() } }
+        } else if (flushScheduled.compareAndSet(false, true)) {
+            runCatching {
+                writer.schedule({ flushScheduled.set(false); flushPending() }, 1, java.util.concurrent.TimeUnit.SECONDS)
+            }.onFailure { flushScheduled.set(false) }
         }
     }
 
@@ -173,13 +145,6 @@ object AppLog {
     /** 线程名太长（如 DefaultDispatcher-worker-3）截短，日志更好读 */
     private fun trimThread(name: String): String =
         if (name.length <= 12) name else name.take(12)
-
-    /** 导出用：最近的全部日志行 */
-    fun recentLines(): List<String> = synchronized(buffer) { buffer.toList() }
-
-    fun clearBuffer() {
-        synchronized(buffer) { buffer.clear() }
-    }
 
     /** 记一段耗时：trace("软解码") { ... } */
     inline fun <T> trace(label: String, block: () -> T): T {

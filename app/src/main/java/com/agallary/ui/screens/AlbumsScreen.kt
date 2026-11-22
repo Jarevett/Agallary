@@ -351,7 +351,7 @@ fun AlbumDetailScreen(
 ) {
     val albums by vm.albums.collectAsStateWithLifecycle()
     val album = albums.firstOrNull { it.id == albumId }
-    val flow = remember(albumId) { vm.albumFlow(albumId) }
+    val flow = com.agallary.ui.rememberPagingFlow(albumId) { vm.albumFlow(albumId) }
     val items = flow.collectAsLazyPagingItems()
     val list = items.itemSnapshotList.items
 

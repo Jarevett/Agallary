@@ -2,9 +2,11 @@
 <paths>
     <!-- 全盘扫描到的媒体在外部存储的任意目录，分享/解码时统一走 FileProvider -->
     <external-path name="external" path="." />
-    <!-- 实况照片抽出的临时 MP4、另存/分享的临时文件都在 cacheDir -->
-    <cache-path name="cache" path="." />
-    <files-path name="files" path="." />
+    <!-- 只开放两个临时目录：实况照片抽出的 MP4（motion/）和「复制图片」的 PNG（clip/）。
+         不再开放整个 cacheDir / filesDir：那里有缩略图缓存（含隐藏相册）、数据库和日志 -->
+    <cache-path name="motion" path="motion/" />
+    <cache-path name="clip" path="clip/" />
     <external-files-path name="ext_files" path="." />
-    <root-path name="root" path="/" />
+    <!-- 可移动存储（/storage/XXXX-XXXX）上的扫描补充项；只开放 /storage，不再是整个根目录（/data 不在内） -->
+    <root-path name="storage" path="storage/" />
 </paths>

@@ -68,6 +68,8 @@ fun TrashScreen(
 ) {
     val context = LocalContext.current
     val selection = remember { SelectionController() }
+    // 多选时按返回 = 退出多选（导航层的返回会直接离开本页）
+    androidx.activity.compose.BackHandler(enabled = selection.active) { selection.clear() }
     val items = vm.trash.collectAsLazyPagingItems()
     val list = items.itemSnapshotList.items
 

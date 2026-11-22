@@ -81,6 +81,8 @@ private fun SurfaceHint() {
                     it.endsWith("READ_MEDIA_VIDEO") -> "视频"
                     it.endsWith("READ_MEDIA_AUDIO") -> "音频"
                     it.endsWith("VISUAL_USER_SELECTED") -> "部分照片"
+                    it.endsWith("ACCESS_MEDIA_LOCATION") -> "照片位置信息"
+                    it.endsWith("WRITE_EXTERNAL_STORAGE") -> "删除文件"
                     else -> "存储"
                 }
             },

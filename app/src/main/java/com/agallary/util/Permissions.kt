@@ -17,7 +17,26 @@ import androidx.core.content.ContextCompat
  */
 object Permissions {
 
-    fun requested(): Array<String> = when {
+    /**
+     * 一次申请里带上的全部权限：媒体读取 + ACCESS_MEDIA_LOCATION（读原图 GPS，同属照片权限组，
+     * 通常不会多弹一个框）+ Android 10 上的 WRITE_EXTERNAL_STORAGE（旧存储模型下删除才生效）。
+     * 后两个不参与 [granted] 的判定：没有它们相册照样能用。
+     */
+    fun requested(): Array<String> {
+        val extra = buildList {
+            add(Manifest.permission.ACCESS_MEDIA_LOCATION)
+            if (Build.VERSION.SDK_INT == 29) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+        return media() + extra
+    }
+
+    /** 尚未拿到、可以静默补申请的附加权限（老用户升级后首次进入时补一次） */
+    fun missingExtras(context: Context): Array<String> = buildList {
+        add(Manifest.permission.ACCESS_MEDIA_LOCATION)
+        if (Build.VERSION.SDK_INT == 29) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+    }.filterNot { isGranted(context, it) }.toTypedArray()
+
+    private fun media(): Array<String> = when {
         Build.VERSION.SDK_INT >= 34 -> arrayOf(
             Manifest.permission.READ_MEDIA_IMAGES,
             Manifest.permission.READ_MEDIA_VIDEO,
@@ -32,7 +51,7 @@ object Permissions {
         else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
-    fun granted(context: Context): Boolean = requested().any { isGranted(context, it) }
+    fun granted(context: Context): Boolean = media().any { isGranted(context, it) }
 
     /** 是否处于「只选了几张」的部分授权状态（Android 14+） */
     fun partial(context: Context): Boolean {

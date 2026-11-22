@@ -73,7 +73,6 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     /** 持久化时间流索引：冷启动直接从这里出版面和分页，MediaStore 只做后台增量同步 */
     private val index: TimelineIndexStore = container.timelineIndex
     private val mediaSync = MediaSync(container.appContext, repo, index) { repo.hiddenUris }
-    val imageRouter = container.imageRouter
 
     private val pageConfig = PagingConfig(
         pageSize = 200,
@@ -178,25 +177,41 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private val _incoming = MutableStateFlow<android.net.Uri?>(null)
     val incoming: StateFlow<android.net.Uri?> = _incoming.asStateFlow()
 
-    fun openIncoming(intent: android.content.Intent?) {
-        if (intent == null) return
+    /** @return 是否接受了这个外部 Uri（MainActivity 据此决定返回时是否直接 finish 回到调用方） */
+    fun openIncoming(intent: android.content.Intent?): Boolean {
+        if (intent == null) return false
         val uri = when (intent.action) {
             android.content.Intent.ACTION_VIEW -> intent.data
             android.content.Intent.ACTION_SEND ->
                 @Suppress("DEPRECATION") intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM)
             else -> null
-        } ?: return
+        } ?: return false
+        // 别的应用把"指向本应用私有数据"的 Uri 塞进来（content://<本应用>.files/... 或 file:///data/...），
+        // 用户一点分享/用其他应用打开，本应用就会带着读权限把它转出去（confused deputy）。直接拒收。
+        if (com.agallary.util.ShareUtil.isPrivateUri(container.appContext, uri)) {
+            AppLog.w("[Intent] 拒绝外部 Uri（指向应用私有数据）：$uri")
+            return false
+        }
         _incoming.value = uri
         AppLog.i("[Intent] 外部打开：${intent.action} → $uri")
+        return true
     }
 
     fun clearIncoming() { _incoming.value = null }
+
+    /** 由别的应用「打开方式/分享」冷启动进来：查看器返回时直接 finish，回到调用方 */
+    @Volatile
+    var finishOnIncomingBack = false
+
+    /** 本进程是否已经补申请过附加权限（ACCESS_MEDIA_LOCATION 等），每个进程最多一次 */
+    var extrasRequested = false
 
     /** 把任意 Uri 变成 MediaItem；不在 MediaStore 里的（其它应用分享的）用 MIME 兜底 */
     suspend fun itemForUri(uri: android.net.Uri): MediaItem {
         runCatching { repo.itemOf(uri) }.getOrNull()?.let { return it }
         val ctx = container.appContext
-        val mime = ctx.contentResolver.getType(uri) ?: ""
+        // getType 是一次跨进程调用，对方 provider 进程可能是冷的：不能在主线程上等
+        val mime = withContext(Dispatchers.IO) { runCatching { ctx.contentResolver.getType(uri) }.getOrNull() } ?: ""
         val kind = when {
             mime.startsWith("video/") -> MediaKind.VIDEO
             mime.startsWith("audio/") -> MediaKind.AUDIO
@@ -229,9 +244,31 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     private var refreshJob: Job? = null
 
+    /**
+     * 应用是否在前台（MainActivity 的 ON_START/ON_STOP 维护）。在后台时媒体库变化只记一笔，
+     * 不跑同步：用户开着相机连拍、相册挂在最近任务里时，不再每张都跑一次增量+对账+版面+分页重建。
+     */
+    @Volatile
+    private var foreground = true
+    @Volatile
+    private var pendingBackgroundChange = false
+
+    fun setForeground(on: Boolean) {
+        foreground = on
+        if (on && pendingBackgroundChange) {
+            pendingBackgroundChange = false
+            requestSync("resume")
+        }
+    }
+
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean, uri: Uri?) {
             if (AppLog.verbose) AppLog.d("[Observer] MediaStore 变更：${uri ?: "unknown"}")
+            if (!foreground) {
+                pendingBackgroundChange = true
+                refreshJob?.cancel()
+                return
+            }
             // 系统在批量操作时会连续回调几十次，这里合并成一次（1.5 秒内的变更只算一次）；
             // 是否真的有变化交给 MediaSync（generation / id 对账）判断，没变化界面什么都不动
             refreshJob?.cancel()
@@ -250,15 +287,31 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
      * 后台同步索引；有变化才更新版面并 invalidate 当前分页源（停在原位）。
      * 其它分页（文件夹/相簿/回收站/音频）仍按 tick 重建。
      */
+    /** 首屏内容已上屏（TimelineScreen 打点处完成）；冷启动同步等它，最多等 2 秒 */
+    private val firstContentFrame = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+    fun onFirstContentFrame() {
+        firstContentFrame.complete(Unit)
+    }
+
     fun requestSync(reason: String) {
         viewModelScope.launch {
+            // 冷启动且已有索引时，首屏已经从索引画出来了：同步（MediaStore 查询 + 对账）晚一点跑，
+            // 不和首帧抢 4 个 vCPU。首次安装（NoIndex）要靠同步建索引，不等。
+            if (reason == "startup" && _timelineState.value is TimelineState.Ready) {
+                kotlinx.coroutines.withTimeoutOrNull(2000) { firstContentFrame.await() }
+            }
             if (!Permissions.granted(container.appContext)) {
                 syncSkippedNoPermission = true
                 AppLog.i("[Index] 跳过同步（$reason）：没有媒体权限")
                 return@launch
             }
             syncSkippedNoPermission = false
-            val r = mediaSync.run(reason)
+            // 代号没变时跳过 id 对账（启动/媒体库回调/回前台）：删除也会推进 generation，代号不变就是没变。
+            // 只授权了部分照片时例外：用户在系统里改选择不会推进 generation，必须对账
+            val trustGen = (reason == "startup" || reason == "observer" || reason == "resume") &&
+                !Permissions.partial(container.appContext)
+            val r = mediaSync.run(reason, skipReconcileIfUnchanged = trustGen)
             // 首次建索引失败（查询出错）时不能切到"索引版面"：那会是一个空版面，把兜底分页也顶掉
             val firstBuildDone = _timelineState.value !is TimelineState.Ready &&
                 withContext(Dispatchers.IO) { index.meta("schema") != null }
@@ -282,6 +335,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         val layout = withContext(Dispatchers.IO) { TimelineLayout.from(index) }
         _timelineState.value = TimelineState.Ready(layout)
         currentSource?.invalidate()
+        synchronized(folderSources) { folderSources.toList() }.forEach { it.invalidate() }
         AppLog.i(
             "[Index] layout reason=$reason total=${layout.total} days=${layout.days.size} " +
                 "took=${SystemClock.elapsedRealtime() - t0}ms"
@@ -298,13 +352,11 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val t0 = SystemClock.elapsedRealtime()
             var dbMs = 0L
-            val layout = withContext(Dispatchers.IO) {
-                val d0 = SystemClock.elapsedRealtime()
-                runCatching { if (index.meta("schema") != null) TimelineLayout.from(index) else null }
-                    .onFailure { AppLog.e("[Index] 读取本地索引失败：${it.message}") }
-                    .getOrNull()
-                    .also { dbMs = SystemClock.elapsedRealtime() - d0 }
-            }
+            // 读库在 Application.onCreate 就已经在 IO 线程开始了（AppContainer.earlyLayout），
+            // 这里只等结果：首个重组前版面多半已经到了，首页不再先按 Loading 画一遍空白
+            val early = container.earlyLayout.await()
+            val layout = early.layout
+            dbMs = early.dbMs
             val sinceStart = SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()
             if (layout != null) {
                 _timelineState.value = TimelineState.Ready(layout)
@@ -425,24 +477,52 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun syncLocalExtrasIfNeeded() {
         val want = if (scanEnabled.value) localIndex.count() else 0
         val have = withContext(Dispatchers.IO) { index.countVolume(TimelineIndexStore.LOCAL_VOLUME) }
-        if (want != have) syncLocalExtras(if (want > 0) localIndex.all() else null)
+        // 补充项的 id / FileProvider 地址的生成规则变过（v2：路径的 SHA-1 取 63 位、/storage 根）：
+        // 条数没变也要按新规则重写一遍，否则索引里还是旧 id/旧 Uri
+        val keyVer = withContext(Dispatchers.IO) { index.meta(LOCAL_KEY_META) }
+        if (want != have || (want > 0 && keyVer != LOCAL_KEY_VERSION)) {
+            syncLocalExtras(if (want > 0) localIndex.all() else null)
+            withContext(Dispatchers.IO) { index.write { setMeta(LOCAL_KEY_META, LOCAL_KEY_VERSION) } }
+        }
     }
 
     // ---------------- 分页入口 ----------------
 
+    // 下面这几个工厂返回**不带缓存**的流：由页面用自己的 rememberCoroutineScope 做 cachedIn
+    // （见 ui/PagingFlows.kt）。以前在这里 cachedIn(viewModelScope)：每进一次文件夹/相簿/每个搜索词
+    // 都在全局 ViewModel 里留下一条永远活着的共享流和它最后一页数据，tick 每变一次还要各自重建 Pager。
+
+    /**
+     * 文件夹详情：索引就绪时直接从本地索引分页（bucket_id + t 有复合索引，几毫秒一页），
+     * 不再让 MediaProvider 对 CASE 表达式排序做全表扫描（实测 75–244ms 一页）；
+     * 索引没建好（首次安装）才退回 MediaStore keyset 分页。
+     */
     fun folderFlow(bucketId: Long): Flow<PagingData<MediaItem>> = ready.filter { it }.flatMapLatest {
-        tick.flatMapLatest { Pager(pageConfig) { repo.folderPager(bucketId) }.flow }
-    }.cachedIn(viewModelScope)
+        tick.flatMapLatest {
+            if (_timelineState.value is TimelineState.Ready) {
+                Pager(pageConfig) {
+                    com.agallary.data.IndexedFolderPagingSource(index, bucketId) { repo.localFavorites }
+                        .also { folderSources.add(it) }
+                }.flow
+            } else {
+                Pager(pageConfig) { repo.folderPager(bucketId) }.flow
+            }
+        }
+    }
+
+    /** 当前活着的文件夹分页源：索引变化（reloadLayout）时让它们失效，原位重载 */
+    private val folderSources = java.util.Collections.newSetFromMap(
+        java.util.WeakHashMap<com.agallary.data.IndexedFolderPagingSource, Boolean>()
+    )
 
     fun albumFlow(albumId: Long): Flow<PagingData<MediaItem>> = ready.filter { it }.flatMapLatest {
         tick.flatMapLatest { Pager(pageConfig) { repo.albumPager(albumId) }.flow }
-    }.cachedIn(viewModelScope)
-
-    fun searchFlow(filter: SearchFilter): Flow<PagingData<MediaItem>> {
-        return ready.filter { it }.flatMapLatest {
-            Pager(pageConfig) { repo.searchPager(filter) }.flow
-        }.cachedIn(viewModelScope)
     }
+
+    fun searchFlow(filter: SearchFilter): Flow<PagingData<MediaItem>> =
+        ready.filter { it }.flatMapLatest {
+            Pager(pageConfig) { repo.searchPager(filter) }.flow
+        }
 
     // ---------------- 全盘扫描 ----------------
 
@@ -473,21 +553,25 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         if (scanJob?.isActive == true) return
         scanJob = viewModelScope.launch {
             _scan.value = ScanState(running = true)
-            runCatching {
+            val entries = try {
                 FullScanner.scan(container.appContext) { scanned, found ->
                     _scan.value = ScanState(running = true, scanned = scanned, found = found)
                 }
-            }.onSuccess { entries ->
-                localIndex.replaceAll(entries)
-                mergedAt = 0L
-                _scan.value = ScanState(done = true, found = entries.size, scanned = entries.size)
-                tick.value += 1
-                syncLocalExtras(entries)
-                AppLog.i("[Scan] 索引完成，补充 ${entries.size} 条")
-            }.onFailure {
-                _scan.value = ScanState(error = it.message ?: "扫描失败")
-                AppLog.e("[Scan] 失败：${it.message}")
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                // 用户关掉了开关：不是错误，状态已经在 setFullScanEnabled(false) 里复位
+                AppLog.i("[Scan] 已取消")
+                throw c
+            } catch (t: Throwable) {
+                _scan.value = ScanState(error = t.message ?: "扫描失败")
+                AppLog.e("[Scan] 失败：${t.message}")
+                return@launch
             }
+            localIndex.replaceAll(entries)
+            mergedAt = 0L
+            _scan.value = ScanState(done = true, found = entries.size, scanned = entries.size)
+            tick.value += 1
+            syncLocalExtras(entries)
+            AppLog.i("[Scan] 索引完成，补充 ${entries.size} 条")
         }
     }
 
@@ -533,7 +617,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     fun scanExtrasFlow(): Flow<PagingData<MediaItem>> = flow {
         val list = scanExtras()
         emitAll(Pager(pageConfig) { InMemoryPagingSource(list) }.flow)
-    }.cachedIn(viewModelScope)
+    }
 
     // ---------------- 相簿操作 ----------------
 
@@ -588,16 +672,45 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------------- 收藏 / 隐藏 ----------------
 
-    fun toggleFavorite(items: List<MediaItem>, favorite: Boolean) {
+    /**
+     * 收藏。API 30+ 只有本应用自己拍的（或有「所有文件访问」时）才能直接写 is_favorite；
+     * 别的应用的照片 MediaProvider 会**静默忽略**这次写入（update 返回 0），
+     * 以前不看返回值、照样把 fav=1 写进索引，界面就显示了一个 MediaStore 里并不存在的收藏，
+     * 直到下次全量重建才消失。现在只把真正写成功的写进索引；写不了的交给 [onNeedsRequest]，
+     * 由界面用 MediaStore.createFavoriteRequest 弹系统确认框，确认后再调 [applyFavoriteResult]。
+     */
+    fun toggleFavorite(
+        items: List<MediaItem>,
+        favorite: Boolean,
+        onNeedsRequest: (List<MediaItem>) -> Unit = {},
+        onDone: (Int) -> Unit = {}
+    ) {
         viewModelScope.launch {
-            items.forEach { repo.setFavorite(it, favorite) }
+            val written = ArrayList<MediaItem>(items.size)
+            val needRequest = ArrayList<MediaItem>()
+            items.forEach { item ->
+                val ok = runCatching { repo.setFavorite(item, favorite) }
+                    .onFailure { AppLog.w("[Media] 收藏写入失败：${item.name} ${it.message}") }
+                    .getOrDefault(false)
+                if (ok) written += item else if (item.volume != TimelineIndexStore.LOCAL_VOLUME) needRequest += item
+            }
+            applyFavoriteResult(written, favorite)
+            AppLog.i("[Media] 收藏 ${items.size} 项 -> $favorite：直接写入 ${written.size}，需系统确认 ${needRequest.size}")
+            if (needRequest.isNotEmpty() && android.os.Build.VERSION.SDK_INT >= 30) onNeedsRequest(needRequest)
+            else onDone(written.size)
+        }
+    }
+
+    /** 收藏已真正落到 MediaStore（直接写成功，或系统确认框返回 OK）：同步到索引并刷新 */
+    fun applyFavoriteResult(items: List<MediaItem>, favorite: Boolean) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
             // 索引里先改掉，时间流立刻显示；随后 MediaStore 的变更回调会走增量同步再核一遍
             if (android.os.Build.VERSION.SDK_INT >= 30) {
                 withContext(Dispatchers.IO) { index.write { items.forEach { setFavorite(it.volume, it.id, favorite) } } }
             }
             invalidateTimeline()
             tick.value += 1
-            AppLog.i("[Media] 收藏 ${items.size} 项 -> $favorite")
         }
     }
 
@@ -607,6 +720,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             repo.hiddenUris = albumsStore.hiddenUris()
             applyHiddenToIndex()
             tick.value += 1
+            reloadAlbums()  // 相簿数量/封面要排除隐藏项
             AppLog.i("[Hidden] 已隐藏 ${items.size} 项，当前共 ${repo.hiddenUris.size} 项")
         }
     }
@@ -617,6 +731,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             repo.hiddenUris = albumsStore.hiddenUris()
             applyHiddenToIndex()
             tick.value += 1
+            reloadAlbums()
         }
     }
 
@@ -632,9 +747,18 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun hiddenItems(): List<MediaItem> {
         val uris = albumsStore.hiddenUris()
         if (uris.isEmpty()) return emptyList()
-        val items = runCatching { repo.itemsByRefs(repo.refsFromUris(uris)) }
+        val mediaUris = uris.filter { Uri.parse(it).authority == MediaStore.AUTHORITY }
+        val store = runCatching { repo.itemsByRefs(repo.refsFromUris(mediaUris)) }
             .onFailure { AppLog.e("[Hidden] 读取失败：${it.message}") }
             .getOrDefault(emptyList())
+        // 全盘扫描补充项（FileProvider Uri，没有数字 id）：从本地扫描索引里按 Uri 找回来，否则隐藏后永远取消不了
+        val local = if (mediaUris.size < uris.size) {
+            withContext(Dispatchers.IO) {
+                localIndex.all().map { FullScanner.toMediaItem(container.appContext, it) }
+                    .filter { it.uri.toString() in uris }
+            }
+        } else emptyList()
+        val items = store + local
         AppLog.i("[Hidden] 读取隐藏项 ${items.size}/${uris.size}")
         return items
     }
@@ -662,6 +786,35 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     fun setNewestFirst(on: Boolean) = viewModelScope.launch { settingsStore.setNewestFirst(on) }
 
     suspend fun hiddenPinHash(): String? = settingsStore.hiddenPinHash()
+
+    /** PIN 校验结果 */
+    sealed interface PinCheck {
+        data object Ok : PinCheck
+        data class Wrong(val failures: Int) : PinCheck
+        /** 连续错太多次：到 [untilMs] 之前不再校验 */
+        data class Locked(val untilMs: Long) : PinCheck
+    }
+
+    /**
+     * 校验隐藏相册 PIN（解锁、清除、修改共用）。4–6 位数字只有约 111 万种，
+     * 不限次数几分钟就能试完：连续错 5 次锁 30 秒，之后每再错一次锁定时间翻倍（上限 1 小时）。
+     * 计数存在 DataStore 里，杀进程也不清零。
+     */
+    suspend fun checkHiddenPin(pin: String): PinCheck {
+        val now = System.currentTimeMillis()
+        val (fails, lockUntil) = settingsStore.pinGuard()
+        if (lockUntil > now) return PinCheck.Locked(lockUntil)
+        val stored = settingsStore.hiddenPinHash()
+        if (stored != null && hashPin(pin) == stored) {
+            if (fails != 0 || lockUntil != 0L) settingsStore.setPinGuard(0, 0L)
+            return PinCheck.Ok
+        }
+        val n = fails + 1
+        val until = if (n >= 5) now + (30_000L shl (n - 5).coerceAtMost(7)).coerceAtMost(3_600_000L) else 0L
+        settingsStore.setPinGuard(n, until)
+        AppLog.i("[Hidden] PIN 错误 $n 次" + if (until > 0) "，锁定到 +${(until - now) / 1000}s" else "")
+        return if (until > 0) PinCheck.Locked(until) else PinCheck.Wrong(n)
+    }
     suspend fun setHiddenPin(pin: String?) {
         settingsStore.setHiddenPinHash(pin?.let { hashPin(it) })
         AppLog.i("[Hidden] PIN ${if (pin == null) "已清除" else "已设置"}")
@@ -679,6 +832,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+private const val LOCAL_KEY_META = "local_key_ver"
+private const val LOCAL_KEY_VERSION = "2"
 
 /** 时间流版面状态 */
 sealed interface TimelineState {

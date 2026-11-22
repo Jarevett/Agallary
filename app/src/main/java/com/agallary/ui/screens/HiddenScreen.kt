@@ -62,7 +62,7 @@ import com.agallary.ui.hashPin
 import kotlinx.coroutines.launch
 
 /**
- * 隐藏相册（加密入口）。
+ * 隐藏相册（PIN 锁定入口）。
  *
  * 设计取舍：不做文件级加密/搬家。
  * 把用户的照片移动到应用私有目录，一旦应用被卸载或数据被清，文件就永久丢失；
@@ -75,19 +75,23 @@ import kotlinx.coroutines.launch
 @Composable
 fun HiddenScreen(
     vm: GalleryViewModel,
+    /** 解锁状态由导航层持有：打开查看器再返回不用重输；退到后台超过 30 秒由导航层重新上锁 */
+    unlocked: Boolean,
+    onUnlockedChange: (Boolean) -> Unit,
     onBack: () -> Unit,
     onOpen: (List<MediaItem>, Int) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var pinHash by remember { mutableStateOf<String?>(null) }
     var ready by remember { mutableStateOf(false) }
-    var unlocked by remember { mutableStateOf(false) }
     var settingPin by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     val selection = remember { SelectionController() }
+    // 多选时按返回 = 退出多选（导航层的返回会直接离开本页）
+    androidx.activity.compose.BackHandler(enabled = selection.active) { selection.clear() }
 
     LaunchedEffect(Unit) {
         pinHash = vm.hiddenPinHash()
@@ -147,12 +151,13 @@ fun HiddenScreen(
                 ) {
                     Icon(Icons.Default.Lock, null, modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(14.dp))
-                    Text("隐藏相册已加密", style = MaterialTheme.typography.titleMedium)
+                    Text("隐藏相册已锁定", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "输入 PIN 解锁",
+                        "输入 PIN 解锁。文件本身没有加密，在其他应用和文件管理器里仍然可见。",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                     Spacer(Modifier.height(16.dp))
                     OutlinedTextField(
@@ -170,11 +175,14 @@ fun HiddenScreen(
                     Spacer(Modifier.height(12.dp))
                     Button(
                         onClick = {
-                            if (hashPin(input) == pinHash) {
-                                unlocked = true
-                                input = ""
-                            } else {
-                                error = "PIN 不正确"
+                            val attempt = input
+                            scope.launch {
+                                when (val r = vm.checkHiddenPin(attempt)) {
+                                    GalleryViewModel.PinCheck.Ok -> { onUnlockedChange(true); input = "" }
+                                    is GalleryViewModel.PinCheck.Wrong -> error = "PIN 不正确" +
+                                        if (r.failures >= 3) "（再错 ${5 - r.failures} 次将暂时锁定）" else ""
+                                    is GalleryViewModel.PinCheck.Locked -> error = lockedText(r.untilMs)
+                                }
                             }
                         },
                         enabled = input.length >= 4
@@ -219,7 +227,7 @@ fun HiddenScreen(
                     scope.launch {
                         vm.setHiddenPin(pin)
                         pinHash = hash
-                        unlocked = true
+                        onUnlockedChange(true)
                     }
                     settingPin = false
                 } else {
@@ -245,7 +253,7 @@ private fun PinDialog(firstTime: Boolean, onConfirm: (String) -> Unit, onDismiss
         text = {
             Column {
                 Text(
-                    "4–6 位数字。忘记后无法进入隐藏相册，只能清除 PIN（设置页）。",
+                    "4–6 位数字。忘记后无法进入隐藏相册，只能在系统设置里清除本应用的数据（相簿与隐藏记录会一起清掉）。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -274,6 +282,66 @@ private fun PinDialog(firstTime: Boolean, onConfirm: (String) -> Unit, onDismiss
                 enabled = pin.length >= 4 && pin == confirm,
                 onClick = { onConfirm(pin) }
             ) { Text("确定") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+/** 锁定提示：还要等多久 */
+internal fun lockedText(untilMs: Long): String {
+    val sec = ((untilMs - System.currentTimeMillis()) / 1000).coerceAtLeast(1)
+    return if (sec >= 60) "错误次数过多，请 ${(sec + 59) / 60} 分钟后再试" else "错误次数过多，请 $sec 秒后再试"
+}
+
+/**
+ * 验证当前 PIN 的对话框（设置页清除 PIN 前用）。与解锁共用同一套错误次数与锁定（[GalleryViewModel.checkHiddenPin]）。
+ */
+@Composable
+fun PinVerifyDialog(
+    vm: GalleryViewModel,
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onVerified: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var pin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    com.agallary.ui.components.GlassAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                Text(message, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { pin = it.filter { c -> c.isDigit() }.take(6); error = null },
+                    label = { Text("当前 PIN") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword)
+                )
+                if (error != null) {
+                    Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = pin.length >= 4,
+                onClick = {
+                    val attempt = pin
+                    scope.launch {
+                        when (val r = vm.checkHiddenPin(attempt)) {
+                            GalleryViewModel.PinCheck.Ok -> onVerified()
+                            is GalleryViewModel.PinCheck.Wrong -> error = "PIN 不正确"
+                            is GalleryViewModel.PinCheck.Locked -> error = lockedText(r.untilMs)
+                        }
+                    }
+                }
+            ) { Text(confirmLabel) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )

@@ -124,6 +124,8 @@ fun TimelineScreen(
                         com.agallary.util.AppLog.i(
                             "[Index] first content frame +${since}ms since process start (total=${st.layout.total})"
                         )
+                        // 首屏已上屏：放行冷启动的后台同步（不再和首帧抢 CPU）
+                        vm.onFirstContentFrame()
                     }
                 }
                 val openCb = remember {

@@ -158,7 +158,7 @@ fun FolderDetailScreen(
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState =
         androidx.compose.foundation.lazy.grid.rememberLazyGridState()
 ) {
-    val flow = remember(bucketId) { vm.folderFlow(bucketId) }
+    val flow = com.agallary.ui.rememberPagingFlow(bucketId) { vm.folderFlow(bucketId) }
     val items = flow.collectAsLazyPagingItems()
     val list = items.itemSnapshotList.items
 

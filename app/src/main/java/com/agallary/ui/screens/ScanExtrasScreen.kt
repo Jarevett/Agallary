@@ -44,7 +44,8 @@ fun ScanExtrasScreen(
     onOpen: (List<MediaItem>, Int) -> Unit
 ) {
     val selection = remember { SelectionController() }
-    val flow = remember { vm.scanExtrasFlow() }
+    androidx.activity.compose.BackHandler(enabled = selection.active) { selection.clear() }
+    val flow = com.agallary.ui.rememberPagingFlow(Unit) { vm.scanExtrasFlow() }
     val items = flow.collectAsLazyPagingItems()
     val list = items.itemSnapshotList.items
 
