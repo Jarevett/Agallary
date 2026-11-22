@@ -61,8 +61,10 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
+            // -optimize 版本：proguard-android.txt 里有 -dontoptimize，R8 只收缩/混淆，不内联、不合并类。
+            // 之前所有性能数字都是在未优化的字节码上测的
             proguardFiles(
-                getDefaultProguardFile("proguard-android.txt"),
+                getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
             ndk { abiFilters += "arm64-v8a" }
