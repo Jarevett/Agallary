@@ -22,6 +22,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.agallary.av.media.MediaCapability
 import com.agallary.av.media.MediaInfo
@@ -49,7 +52,9 @@ import kotlin.math.abs
 fun AvViewerHost(
     items: List<MediaItem>,
     startIndex: Int,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    /** 从隐藏相册打开：不写打开历史 */
+    hidden: Boolean = false
 ) {
     if (items.isEmpty()) {
         LaunchedEffect(Unit) { onBack() }
@@ -66,14 +71,16 @@ fun AvViewerHost(
             AppLog.d("[Viewer] startIndex=$startIndex index=$index key=${item.key} name=${item.name} n=${items.size}")
         }
     }
-    ViewerBody(
-        item = item,
-        canPrev = index > 0,
-        canNext = index < items.lastIndex,
-        onPrev = { if (index > 0) index-- },
-        onNext = { if (index < items.lastIndex) index++ },
-        onBack = onBack
-    )
+    androidx.compose.runtime.CompositionLocalProvider(com.agallary.av.ui.LocalSuppressHistory provides hidden) {
+        ViewerBody(
+            item = item,
+            canPrev = index > 0,
+            canNext = index < items.lastIndex,
+            onPrev = { if (index > 0) index-- },
+            onNext = { if (index < items.lastIndex) index++ },
+            onBack = onBack
+        )
+    }
 }
 
 /**
@@ -157,17 +164,39 @@ private fun ViewerBody(
     var decision by remember(item.key) { mutableStateOf<MediaCapability.Decision?>(null) }
     var displayName by remember(item.key) { mutableStateOf(item.name) }
     var probing by remember(item.key) { mutableStateOf(item.isVideo || item.isAudio) }
+    var probeError by remember(item.key) { mutableStateOf<String?>(null) }
+    var probeToken by remember(item.key) { mutableIntStateOf(0) }
 
-    LaunchedEffect(item.key) {
+    // 查看器设置里的「屏幕方向」：只在查看器/播放器里生效，离开时还给系统
+    val viewerSettings by avVm.settings.collectAsStateWithLifecycle()
+    val activity = context as? android.app.Activity
+    androidx.compose.runtime.DisposableEffect(viewerSettings.screenOrientation, activity) {
+        val want = when (viewerSettings.screenOrientation) {
+            com.agallary.model.ScreenOrientation.PORTRAIT -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            com.agallary.model.ScreenOrientation.LANDSCAPE -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            com.agallary.model.ScreenOrientation.SYSTEM -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (activity != null && activity.requestedOrientation != want) activity.requestedOrientation = want
+        onDispose {
+            if (activity != null && want != android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    LaunchedEffect(item.key, probeToken) {
         if (!item.isVideo && !item.isAudio) return@LaunchedEffect
         probing = true
+        probeError = null
         withContext(Dispatchers.IO) {
             runCatching {
                 val sniff = MediaSniffer.peek(context, item.uri)
                 AppLog.i("[Av] 探测：${sniff.kind} / ${sniff.container} → ${item.uri}")
-                val info = MediaProbe.probe(context, item.uri, sniff.container)
+                // 相册条目自带大小和文件名：不再各查一次全列游标
+                val info = MediaProbe.probe(context, item.uri, sniff.container, knownSize = item.sizeBytes)
                 val d = MediaCapability.decide(info)
-                val name = MediaProbe.displayName(context, item.uri)
+                val fromStore = item.uri.authority == android.provider.MediaStore.AUTHORITY && item.name.isNotBlank()
+                val name = if (fromStore) item.name else MediaProbe.displayName(context, item.uri)
                 Triple(info, d, name)
             }.onSuccess { (info, d, name) ->
                 mediaInfo = info
@@ -175,6 +204,7 @@ private fun ViewerBody(
                 if (name.isNotBlank()) displayName = name
             }.onFailure {
                 AppLog.e("[Av] 探测失败：${it.message}")
+                probeError = it.message ?: it::class.java.simpleName
             }
         }
         probing = false
@@ -237,9 +267,45 @@ private fun ViewerBody(
                         color = Color.White,
                         strokeWidth = 2.dp
                     )
+                } else {
+                    // 探测失败（文件损坏/读不了/权限没了）：以前只剩一块黑屏
+                    ProbeErrorState(
+                        name = displayName,
+                        message = probeError ?: "无法读取这个文件",
+                        onRetry = { probeToken++ },
+                        onBack = onBack
+                    )
                 }
             }
             else -> ViewerScreen(uri = item.uri, vm = avVm, onBack = onBack)
+        }
+    }
+}
+
+@Composable
+private fun ProbeErrorState(name: String, message: String, onRetry: () -> Unit, onBack: () -> Unit) {
+    androidx.compose.foundation.layout.Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        androidx.compose.material3.Text(
+            "无法播放「$name」",
+            color = Color.White,
+            style = androidx.compose.material3.MaterialTheme.typography.titleMedium
+        )
+        androidx.compose.foundation.layout.Spacer(Modifier.height(10.dp))
+        androidx.compose.material3.Text(
+            message,
+            color = Color.White.copy(alpha = 0.7f),
+            style = androidx.compose.material3.MaterialTheme.typography.bodySmall
+        )
+        androidx.compose.foundation.layout.Spacer(Modifier.height(22.dp))
+        androidx.compose.foundation.layout.Row(
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(10.dp)
+        ) {
+            androidx.compose.material3.OutlinedButton(onClick = onRetry) { androidx.compose.material3.Text("重试") }
+            androidx.compose.material3.OutlinedButton(onClick = onBack) { androidx.compose.material3.Text("返回") }
         }
     }
 }

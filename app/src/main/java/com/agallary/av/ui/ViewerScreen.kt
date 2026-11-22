@@ -94,6 +94,7 @@ import com.agallary.model.ImageMeta
 import com.agallary.model.RecentItem
 import com.agallary.model.SaveFormat
 import com.agallary.util.AppLog
+import com.agallary.decode.releaseIfNative
 import com.agallary.util.FilePayload
 import com.agallary.util.PerfTrace
 import com.agallary.util.UriIo
@@ -121,6 +122,11 @@ fun ViewerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val suppressHistory = LocalSuppressHistory.current
+    /** 相册条目（content://media/...）：删除进回收站、重命名走 MediaStore 的系统确认框 */
+    val isMediaStore = uri.authority == android.provider.MediaStore.AUTHORITY
+    /** 捏合/拖动中：栏位暂停实时模糊（与网格滚动时同一套"雾"） */
+    val transforming = remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val strategy by vm.effectiveStrategy.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -132,8 +138,6 @@ fun ViewerScreen(
     var fileName by remember(uri) { mutableStateOf("") }
     /** 当前文件是不是 AVIF：软件解码时徽标要标红 */
     var isAvif by remember(uri) { mutableStateOf(false) }
-    val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
-    val bookmarked = bookmarks.any { it.uri == uri.toString() }
 
     var imageBitmap by remember(uri) { mutableStateOf<ImageBitmap?>(null) }
     var animatedDrawable by remember(uri) { mutableStateOf<android.graphics.drawable.Drawable?>(null) }
@@ -230,31 +234,14 @@ fun ViewerScreen(
         animRunning = anim?.isRunning ?: false
         onDispose {
             anim?.stop()
-            // 自绘动图持有 native 解码器，离开页面要显式释放（GC 管不到 native 内存）
-            (d as? com.agallary.decode.JxlFrameDrawable)?.release()
+            // 自绘动图（JXL 帧序列 / HEIF 序列）持有 native 解码器、MediaMetadataRetriever 和解码线程，
+            // 离开页面或被替换时要显式释放（GC 管不到）。以前只放了 JXL，HEIF 序列每看一次漏一个 retriever + 线程
+            d.releaseIfNative()
         }
     }
 
-    // 实况照片检测：JPEG 尾部可能嵌着 MP4。独立跑一遍，命中解码缓存时按钮也不会消失。
-    // 只对 .jpg/.jpeg 做，代价是读一次文件（实况照片通常几 MB，可接受）。
-    LaunchedEffect(uri, decodedFormat) {
-        // 等解码结果出来再判断格式（相册/文件管理器给的 content:// URI 常常没有 .jpg 后缀，
-        // 1.4.9 靠后缀判断，导致这种入口下"实况"按钮根本不出现）
-        if (decodedFormat != ImageFormat.JPEG) return@LaunchedEffect
-        motionSegment = null
-        motionBytes = null
-        val raw = withContext(Dispatchers.IO) {
-            runCatching { UriIo.read(context, uri).bytes }.getOrNull()
-        } ?: return@LaunchedEffect
-        val seg = withContext(Dispatchers.Default) {
-            runCatching { com.agallary.av.media.MotionPhoto.detect(raw) }.getOrNull()
-        }
-        if (seg != null) {
-            motionBytes = raw
-            motionSegment = seg
-            AppLog.i("实况照片：检测到内嵌视频 ${seg.length} 字节（偏移 ${seg.offset}）")
-        }
-    }
+    // 实况照片检测（JPEG 尾部嵌 MP4）在下面的解码流程里用同一份字节做，结果连同解码一起进缓存。
+    // 以前单独再读一遍整个文件：每张 JPEG 都读两次，缓存命中时还要再读一次。
 
     LaunchedEffect(imageBitmap, animatedDrawable) {
         if (imageBitmap != null || animatedDrawable != null) {
@@ -281,19 +268,60 @@ fun ViewerScreen(
             imageBitmap = cached.outcome.bitmap?.asImageBitmap()
             animatedDrawable = cached.outcome.drawable
             meta = cached.meta
-            // 关键：缓存命中也要恢复真实格式，否则"关掉再打开"时实况按钮会消失
+            // 关键：缓存命中也要恢复真实格式和实况信息，否则"关掉再打开"时实况按钮会消失
             decodedFormat = cached.format
             isAvif = cached.format == ImageFormat.AVIF
+            motionSegment = cached.motion
+            motionBytes = cached.motionBytes
             loading = false
             trace.mark("命中缓存")
             trace.log("解码链路")
+            // 解码完、元数据还没解析完就被划走的那次只缓存了位图：信息页要的元数据这里补上
+            val bmp = cached.outcome.bitmap
+            if (cached.meta == null && bmp != null) {
+                val m = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val f = UriIo.read(context, uri)
+                        vm.metaExtractor.collect(
+                            uri = uri, bytes = f.bytes, name = f.name, sizeBytes = f.sizeBytes, bitmap = bmp,
+                            decodedBy = describeUsed(cached.outcome), fallbackReason = cached.outcome.fallbackReason,
+                            sourceSize = if (cached.outcome.sourceWidth > 0) cached.outcome.sourceWidth to cached.outcome.sourceHeight else null,
+                            av1 = null
+                        )
+                    }.getOrNull()
+                }
+                meta = m
+                if (m != null) vm.decodeCache.put(cacheKey, cached.copy(meta = m))
+            }
             return@LaunchedEffect
         }
 
-        val stage = withContext(Dispatchers.Default) {
+        // 解码出来的自绘动图：协程在 withContext 返回前后被取消（快速划走/返回）时结果会被丢掉，
+        // 这里记住它，取消时立刻释放 native 资源
+        var produced: android.graphics.drawable.Drawable? = null
+        val stage = try { withContext(Dispatchers.Default) {
             var file: FilePayload? = null
             try {
-                file = withContext(Dispatchers.IO) { UriIo.read(context, uri) }
+                val fileMeta = withContext(Dispatchers.IO) { UriIo.queryMeta(context, uri) }
+                // 超大文件（几百 MB 的 TIFF/全景）整个读进 Java 堆会直接 OOM：超过堆上限的 1/3 时
+                // 改用系统缩略图（2048px）预览，并在徽标说明里写清楚
+                val heapCap = Runtime.getRuntime().maxMemory() / 3
+                if (fileMeta.sizeBytes > heapCap) {
+                    val preview = withContext(Dispatchers.IO) {
+                        runCatching { context.contentResolver.loadThumbnail(uri, android.util.Size(2048, 2048), null) }.getOrNull()
+                    }
+                    AppLog.w("[Viewer] 文件 ${fileMeta.sizeBytes / 1048576}MB 超过 ${heapCap / 1048576}MB，显示预览 ok=${preview != null}")
+                    return@withContext Stage(
+                        file = null, info = null,
+                        outcome = if (preview != null) DecodeOutcome(
+                            bitmap = preview, used = strategy,
+                            fallbackReason = "文件过大（${fileMeta.sizeBytes / 1048576}MB），显示 2048px 预览"
+                        ) else DecodeOutcome(error = "文件过大（${fileMeta.sizeBytes / 1048576}MB），无法完整读取", used = strategy),
+                        format = ImageFormat.UNKNOWN,
+                        name = fileMeta.name
+                    )
+                }
+                file = withContext(Dispatchers.IO) { UriIo.read(context, uri, fileMeta) }
                 trace.mark("读取")
                 val format = com.agallary.format.FormatSniffer.detect(file.bytes)
                 trace.mark("探测格式")
@@ -308,8 +336,18 @@ fun ViewerScreen(
                     fullResolution = settings.fullResolution,
                     cacheDir = context.cacheDir
                 )
+                produced = decoded.drawable
                 trace.mark("解码完成")
-                Stage(file, info, decoded, format)
+                // 纹理上传提前到解码线程做：否则大图的第一帧要在 RenderThread 上同步上传几十 MB，
+                // 正好撞在查看器的入场动画里
+                decoded.bitmap?.prepareToDraw()
+                // 实况照片：用同一份字节在后台线程检测（不再单独读第二遍文件）
+                val motion = if (format == ImageFormat.JPEG) {
+                    runCatching { com.agallary.av.media.MotionPhoto.detect(file.bytes) }.getOrNull()
+                } else null
+                Stage(file, info, decoded, format, motion = motion)
+            } catch (t: kotlinx.coroutines.CancellationException) {
+                throw t
             } catch (t: Throwable) {
                 Stage(
                     file = file,
@@ -321,18 +359,33 @@ fun ViewerScreen(
                     format = ImageFormat.UNKNOWN
                 )
             }
+        } } catch (c: kotlinx.coroutines.CancellationException) {
+            produced.releaseIfNative()
+            throw c
         }
-
-        stage.file?.let { fileName = it.name }
+        (stage.file?.name ?: stage.name)?.let { fileName = it }
         decodedFormat = stage.format
         isAvif = stage.format == ImageFormat.AVIF
-
+        if (stage.motion != null) {
+            motionBytes = stage.file?.bytes
+            motionSegment = stage.motion
+            AppLog.i("实况照片：检测到内嵌视频 ${stage.motion.length} 字节（偏移 ${stage.motion.offset}）")
+        }
 
         val result = stage.outcome
         outcome = result
         imageBitmap = result.bitmap?.asImageBitmap()
         animatedDrawable = result.drawable
         loading = false
+        // 位图一出来就进缓存（元数据随后补）：以前要等元数据解析完才缓存，
+        // 用户在那之前划走，这次解码就白做了，划回来还要再解一遍
+        if (result.bitmap != null && result.drawable == null && stage.file != null) {
+            vm.decodeCache.put(
+                cacheKey,
+                CachedImage(stage.file.name, stage.file.sizeBytes, result, null, stage.format, stage.motion,
+                    if (stage.motion != null) stage.file.bytes else null)
+            )
+        }
 
         // HEIF 图像序列兜底：系统 ImageDecoder 在部分 ROM 上只给首帧（甚至直接抛异常），
         // 这时用 MediaMetadataRetriever 逐帧取图自己播。只对带 msf1 brand 的容器尝试。
@@ -343,12 +396,19 @@ fun ViewerScreen(
             }.getOrDefault(false)
             AppLog.i("HEIF 序列检查：format=${stage.format} animated=${result.animated} msf1=$looksSequenced")
             if (looksSequenced) {
-                val fallback = withContext(Dispatchers.IO) {
-                    runCatching {
-                        com.agallary.decode.HeifFrameDrawable.open(
-                            context, uri, com.agallary.decode.BitmapBudget.normalBytes()
-                        )
-                    }.getOrNull()
+                // 打开的瞬间被划走：结果没人用，retriever 和解码线程要立刻放掉
+                var opened: android.graphics.drawable.Drawable? = null
+                val fallback = try {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            com.agallary.decode.HeifFrameDrawable.open(
+                                context, uri, com.agallary.decode.BitmapBudget.normalBytes()
+                            )
+                        }.getOrNull().also { opened = it?.drawable }
+                    }
+                } catch (c: kotlinx.coroutines.CancellationException) {
+                    opened.releaseIfNative()
+                    throw c
                 }
                 if (fallback != null) {
                     animatedDrawable = fallback.drawable
@@ -397,10 +457,14 @@ fun ViewerScreen(
         trace.mark("元数据")
         trace.log("解码链路")
 
-        if (bitmap != null) {
-            vm.decodeCache.put(cacheKey, CachedImage(file.name, file.sizeBytes, result, metaResult, stage.format))
+        if (bitmap != null && result.drawable == null) {
+            vm.decodeCache.put(
+                cacheKey,
+                CachedImage(file.name, file.sizeBytes, result, metaResult, stage.format, stage.motion,
+                    if (stage.motion != null) file.bytes else null)
+            )
         }
-        vm.rememberOpen(
+        if (!suppressHistory) vm.rememberOpen(
             RecentItem(
                 uri = uri.toString(),
                 displayName = file.name,
@@ -422,17 +486,109 @@ fun ViewerScreen(
 
     val scheme = MaterialTheme.colorScheme
 
-    // ---- 媒体操作（Dock / 横屏右上角共用一套实现）----
-    fun toggleBookmarkNow() {
-        vm.toggleBookmark(
-            com.agallary.model.Bookmark(
-                uri = uri.toString(),
-                displayName = fileName.ifBlank { "图片" },
-                kind = "IMAGE",
-                sizeBytes = 0L
-            ),
-            if (bookmarked) uri.toString() else null
-        )
+    // ---- 删除 / 重命名：相册条目走 MediaStore 的系统确认框 ----
+    // 以前直接 resolver.delete / 要求 DocumentsContract Uri：别的应用拍的照片一律失败；
+    // 有「所有文件访问」时 delete 又会绕过回收站永久删除（与网格里的删除不一致）。
+    var pendingRename by remember(uri) { mutableStateOf<String?>(null) }
+    val trashLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        AppLog.i("[Viewer] 删除确认返回 resultCode=${result.resultCode}")
+        if (result.resultCode == Activity.RESULT_OK) {
+            scope.launch {
+                // API 29：系统只是授了权，还要再删一次；API 30+ 的回收站请求确认后已经生效
+                val ok = android.os.Build.VERSION.SDK_INT >= 30 ||
+                    withContext(Dispatchers.IO) { runCatching { context.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false) }
+                if (ok) {
+                    vm.removeRecent(uri.toString())
+                    toast(context, if (android.os.Build.VERSION.SDK_INT >= 30) "已移到「最近删除」" else "已删除")
+                    onBack()
+                } else {
+                    toast(context, "删除失败")
+                }
+            }
+        }
+    }
+    val writeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val name = pendingRename
+        pendingRename = null
+        if (result.resultCode == Activity.RESULT_OK && name != null) {
+            scope.launch {
+                val r = withContext(Dispatchers.IO) { renameMediaStore(context, uri, name) }
+                r.onSuccess { fileName = name; toast(context, "已重命名为 $name") }
+                    .onFailure { toast(context, "重命名失败：${it.message ?: "系统不允许"}") }
+            }
+        }
+    }
+
+    fun deleteNow() {
+        if (!isMediaStore) {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { deleteDocument(context, uri) }
+                if (result.isSuccess) {
+                    vm.removeRecent(uri.toString())
+                    toast(context, "已删除")
+                    onBack()
+                } else {
+                    toast(context, "删除失败：${result.exceptionOrNull()?.message ?: "系统不允许"}")
+                }
+            }
+            return
+        }
+        scope.launch {
+            val sender = withContext(Dispatchers.IO) { mediaStoreDeleteSender(context, uri) }
+            sender.onSuccess { s ->
+                if (s == null) {
+                    // API 29 且是旧存储模式 / 本应用自己的文件：已经直接删掉了
+                    vm.removeRecent(uri.toString())
+                    toast(context, "已删除")
+                    onBack()
+                } else {
+                    runCatching { trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(s).build()) }
+                        .onFailure { toast(context, "删除失败：${it.message}") }
+                }
+            }.onFailure { toast(context, "删除失败：${it.message ?: "系统不允许"}") }
+        }
+    }
+
+    fun renameNow(newName: String) {
+        if (!isMediaStore) {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { renameDocument(context, uri, newName) }
+                result.onSuccess {
+                    fileName = newName
+                    toast(context, "已重命名为 $newName")
+                }.onFailure {
+                    toast(context, "重命名失败：${it.message ?: "系统不允许"}")
+                }
+            }
+            return
+        }
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { renameMediaStore(context, uri, newName) }
+            r.onSuccess {
+                fileName = newName
+                toast(context, "已重命名为 $newName")
+            }.onFailure { e ->
+                // 别的应用的文件：API 30+ 申请写权限（系统确认框），API 29 用异常里带的授权动作
+                val sender = when {
+                    android.os.Build.VERSION.SDK_INT >= 30 -> runCatching {
+                        android.provider.MediaStore.createWriteRequest(context.contentResolver, listOf(imageCollectionUri(uri))).intentSender
+                    }.getOrNull()
+                    e is android.app.RecoverableSecurityException -> e.userAction.actionIntent.intentSender
+                    else -> null
+                }
+                if (sender != null) {
+                    pendingRename = newName
+                    runCatching { writeLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(sender).build()) }
+                        .onFailure { toast(context, "重命名失败：${it.message}") }
+                } else {
+                    toast(context, "重命名失败：${e.message ?: "系统不允许"}")
+                }
+            }
+        }
     }
 
     fun openMetaSheet() {
@@ -489,6 +645,8 @@ fun ViewerScreen(
 
     // 毛玻璃：图片层是模糊来源，顶栏/程序坞是它的兄弟节点（Haze 要求不能嵌套）
     val viewerHaze = remember { dev.chrisbanes.haze.HazeState() }
+    // 捏合/拖动时，顶栏与程序坞按「滚动中」处理：暂停实时模糊、盖一层雾（与网格滚动同一套策略）
+    androidx.compose.runtime.CompositionLocalProvider(com.agallary.ui.theme.LocalGlassScrolling provides transforming) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -529,7 +687,8 @@ fun ViewerScreen(
                         zoomOffset = off
                     },
                     modifier = Modifier.fillMaxSize(),
-                    onSingleTap = { if (tapEnabled) chromeVisible = !chromeVisible }
+                    onSingleTap = { if (tapEnabled) chromeVisible = !chromeVisible },
+                    transforming = transforming
                 )
             }
 
@@ -688,14 +847,11 @@ fun ViewerScreen(
                     if (isLandscape) {
                         // 横屏没有底栏，操作全部收进右上角
                         MediaActionIcons(
-                            bookmarked = bookmarked,
-                            showBookmarks = settings.bookmarksEnabled,
                             isMotion = motionSegment != null,
                             isAnimated = animatedDrawable != null,
                             animRunning = animRunning,
                             motionPlaying = motionPlaying,
                             onShare = { ShareUtilCompat.share(context, uri, fileName.ifBlank { "图片" }) },
-                            onBookmark = { toggleBookmarkNow() },
                             onInfo = { openMetaSheet() },
                             onPlayMotion = { startMotionPlayback() },
                             onToggleAnim = { toggleAnim() }
@@ -811,12 +967,6 @@ fun ViewerScreen(
                     DockIcon(Icons.Default.Share, "分享") {
                         ShareUtilCompat.share(context, uri, fileName.ifBlank { "图片" })
                     }
-                    if (settings.bookmarksEnabled) {
-                        DockIcon(
-                            if (bookmarked) Icons.Default.Star else Icons.Default.StarBorder,
-                            if (bookmarked) "取消收藏" else "收藏"
-                        ) { toggleBookmarkNow() }
-                    }
                     DockIcon(Icons.Default.Info, "详细信息") { openMetaSheet() }
                     if (motionSegment != null) {
                         DockIcon(Icons.Default.PlayArrow, "播放动态照片") { startMotionPlayback() }
@@ -829,6 +979,8 @@ fun ViewerScreen(
                 }
             }
         }
+    }
+
     }
 
     if (showMetaSheet) {
@@ -887,20 +1039,19 @@ fun ViewerScreen(
         com.agallary.ui.components.GlassAlertDialog(
             onDismissRequest = { showDeleteDialog = false },
             title = { Text("删除这张图片？") },
-            text = { Text("文件会从设备上删除，不进回收站，无法恢复。") },
+            text = {
+                Text(
+                    when {
+                        isMemberOfTrash(isMediaStore) -> "系统会弹出确认框。删除后可在「最近删除」中找回（30 天内）。"
+                        isMediaStore -> "Android 10 上没有系统回收站，删除后无法找回。"
+                        else -> "文件会从设备上删除，不进回收站，无法恢复。"
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteDialog = false
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) { deleteDocument(context, uri) }
-                        if (result.isSuccess) {
-                            vm.removeRecent(uri.toString())
-                            toast(context, "已删除")
-                            onBack()
-                        } else {
-                            toast(context, "删除失败：${result.exceptionOrNull()?.message ?: "系统不允许"}")
-                        }
-                    }
+                    deleteNow()
                 }) { Text("删除") }
             },
             dismissButton = {
@@ -934,15 +1085,7 @@ fun ViewerScreen(
                     showRenameDialog = false
                     val ext = fileName.substringAfterLast('.', "")
                     val newName = if (ext.isNotBlank()) "$renameText.$ext" else renameText
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) { renameDocument(context, uri, newName) }
-                        result.onSuccess {
-                            fileName = newName
-                            toast(context, "已重命名为 $newName")
-                        }.onFailure {
-                            toast(context, "重命名失败：${it.message ?: "系统不允许"}")
-                        }
-                    }
+                    renameNow(newName)
                 }) { Text("确定") }
             },
             dismissButton = {
@@ -957,8 +1100,53 @@ private data class Stage(
     val file: FilePayload?,
     val info: AvifProbe.ContainerInfo?,
     val outcome: DecodeOutcome,
-    val format: ImageFormat
+    val format: ImageFormat,
+    val motion: com.agallary.av.media.MotionPhoto.Segment? = null,
+    /** 没读文件（超大文件只取预览）时的显示名 */
+    val name: String? = null
 )
+
+/** API 30+ 的相册条目：删除进系统回收站 */
+private fun isMemberOfTrash(isMediaStore: Boolean) = isMediaStore && android.os.Build.VERSION.SDK_INT >= 30
+
+/**
+ * 相册条目的删除：API 30+ 返回 createTrashRequest 的 IntentSender（进回收站，与网格删除一致）；
+ * API 29 直接删（旧存储模式下有 WRITE_EXTERNAL_STORAGE 即可），被拒时返回系统给的授权动作。
+ * 返回 null = 已经删掉了。
+ */
+private fun mediaStoreDeleteSender(context: Context, uri: Uri): Result<android.content.IntentSender?> = runCatching {
+    if (android.os.Build.VERSION.SDK_INT >= 30) {
+        android.provider.MediaStore.createTrashRequest(context.contentResolver, listOf(imageCollectionUri(uri)), true).intentSender
+    } else {
+        try {
+            if (context.contentResolver.delete(uri, null, null) > 0) null
+            else throw IllegalStateException("系统未删除该文件")
+        } catch (e: android.app.RecoverableSecurityException) {
+            e.userAction.actionIntent.intentSender
+        }
+    }
+}
+
+/** 相册条目改名：只改 DISPLAY_NAME，MediaProvider 会同步改磁盘上的文件名 */
+private fun renameMediaStore(context: Context, uri: Uri, newName: String): Result<Unit> = runCatching {
+    val values = android.content.ContentValues().apply {
+        put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, newName)
+    }
+    if (context.contentResolver.update(imageCollectionUri(uri), values, null, null) <= 0) throw SecurityException("系统未授权修改该文件")
+}
+
+/**
+ * 相册条目用的是 files 集合的 Uri（content://media/<卷>/file/<id>）；createTrashRequest / createWriteRequest
+ * 只接受 images/video/audio 集合的 Uri（否则 "All requested items must be Media items"）。查看器里都是图片。
+ */
+private fun imageCollectionUri(uri: Uri): Uri {
+    val seg = uri.pathSegments
+    if (seg.size >= 3 && seg[1] == "file") {
+        val id = seg.last().toLongOrNull() ?: return uri
+        return android.content.ContentUris.withAppendedId(android.provider.MediaStore.Images.Media.getContentUri(seg[0]), id)
+    }
+    return uri
+}
 
 private fun logDecoded(
     bitmap: Bitmap,
@@ -1179,6 +1367,10 @@ private fun renameDocument(context: Context, uri: Uri, newName: String): Result<
 }
 
 private fun openWithOtherApp(context: Context, uri: Uri) {
+    if (com.agallary.util.ShareUtil.isPrivateUri(context, uri)) {
+        toast(context, "不能把应用私有文件交给其他应用")
+        return
+    }
     val mime = context.contentResolver.getType(uri) ?: "*/*"
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, mime)
@@ -1244,14 +1436,11 @@ private fun DockIcon(
 /** 横屏右上角的紧凑操作图标（没有底栏，全收在这一行） */
 @Composable
 private fun MediaActionIcons(
-    bookmarked: Boolean,
-    showBookmarks: Boolean,
     isMotion: Boolean,
     isAnimated: Boolean,
     animRunning: Boolean,
     motionPlaying: Boolean,
     onShare: () -> Unit,
-    onBookmark: () -> Unit,
     onInfo: () -> Unit,
     onPlayMotion: () -> Unit,
     onToggleAnim: () -> Unit
@@ -1259,16 +1448,6 @@ private fun MediaActionIcons(
     val tint = MaterialTheme.colorScheme.onSurface
     IconButton(onClick = onShare) {
         Icon(Icons.Default.Share, contentDescription = "分享", tint = tint, modifier = Modifier.size(20.dp))
-    }
-    if (showBookmarks) {
-        IconButton(onClick = onBookmark) {
-            Icon(
-                if (bookmarked) Icons.Default.Star else Icons.Default.StarBorder,
-                contentDescription = if (bookmarked) "取消收藏" else "收藏",
-                tint = tint,
-                modifier = Modifier.size(20.dp)
-            )
-        }
     }
     IconButton(onClick = onInfo) {
         Icon(Icons.Default.Info, contentDescription = "详细信息", tint = tint, modifier = Modifier.size(20.dp))

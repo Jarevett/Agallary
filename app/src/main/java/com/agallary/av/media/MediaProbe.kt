@@ -17,20 +17,21 @@ object MediaProbe {
 
     /** 取显示文件名（相册/文件管理器给的 DISPLAY_NAME） */
     fun displayName(context: Context, uri: Uri): String = runCatching {
-        context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
             if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
         }
     }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "媒体文件"
 
-    fun probe(context: Context, uri: Uri, container: String): MediaInfo {
+    /** @param knownSize 调用方已知的文件大小（相册条目自带），>0 时不再查询 */
+    fun probe(context: Context, uri: Uri, container: String, knownSize: Long = 0L): MediaInfo {
         var video: TrackInfo? = null
         val audios = ArrayList<TrackInfo>()
         var durationUs = 0L
-        var sizeBytes = 0L
+        var sizeBytes = knownSize
 
-        runCatching {
-            context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+        if (sizeBytes <= 0L) runCatching {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
                 val idx = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
                 if (idx >= 0 && c.moveToFirst() && !c.isNull(idx)) sizeBytes = c.getLong(idx)
             }
@@ -69,9 +70,19 @@ object MediaProbe {
 
         // 杜比视界：MP4 的 dvcC/dvvC box 只在 HEVC 里出现，平台解析器完全不上报，
         // 只能自己扫文件头。带 DV 的片子用普通 hevc 硬解会明显偏绿（profile 5 是 IPT 编码）。
-        if (video != null) {
-            val head = readRange(context, uri, 0L, 4 * 1024 * 1024)
-            if (head != null && (indexOfAscii(head, "dvcC") || indexOfAscii(head, "dvvC"))) {
+        // 只有 HEVC/AV1/AVC 才可能带 DV；MP4/MOV 只在 moov box 里找（相机输出常把 moov 放在文件尾，
+        // 以前固定扫文件头 4MB：既扫了一堆 mdat 媒体数据，又漏掉了尾部的 moov）
+        val v0 = video
+        val dvCandidate = v0 != null && v0.mime.lowercase().let {
+            "hevc" in it || "dolby" in it || "av01" in it || "avc" in it || "unknown" in it
+        }
+        if (dvCandidate) {
+            val found = isoMoovContains(context, uri, arrayOf("dvcC", "dvvC")) ?: run {
+                // 不是 ISO BMFF（MKV/TS 等）：DV 配置在文件头部的轨道描述里，扫头部 1MB
+                val head = readRange(context, uri, 0L, 1024 * 1024)
+                head != null && (indexOfAscii(head, "dvcC") || indexOfAscii(head, "dvvC"))
+            }
+            if (found) {
                 video = video!!.copy(dolbyVision = true, codecTag = video!!.codecTag.ifBlank { "dvhe" })
                 AppLog.i("检测到杜比视界（dvcC/dvvC），颜色可能依赖设备 DV 解码器")
             }
@@ -238,6 +249,46 @@ object MediaProbe {
         }
         return false
     }
+
+    /**
+     * MP4/MOV：顺着顶层 box 头（8/16 字节）跳到 moov，只在 moov 里找 [needles]。
+     * @return null = 不是 ISO BMFF 或读不了（调用方退回旧办法）
+     */
+    private fun isoMoovContains(context: Context, uri: Uri, needles: Array<String>): Boolean? = runCatching {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            java.io.FileInputStream(pfd.fileDescriptor).channel.use { ch ->
+                val size = ch.size()
+                val hdr = java.nio.ByteBuffer.allocate(16)
+                var pos = 0L
+                var first = true
+                while (pos + 8 <= size) {
+                    hdr.clear(); hdr.limit(16)
+                    ch.position(pos)
+                    while (hdr.hasRemaining() && ch.read(hdr) > 0) Unit
+                    if (hdr.position() < 8) return@use null
+                    hdr.flip()
+                    var boxSize = hdr.getInt(0).toLong() and 0xFFFFFFFFL
+                    val type = String(ByteArray(4) { hdr.get(4 + it) }, Charsets.US_ASCII)
+                    if (first && type != "ftyp") return@use null
+                    first = false
+                    var headerLen = 8
+                    if (boxSize == 1L) { if (hdr.limit() < 16) return@use null; boxSize = hdr.getLong(8); headerLen = 16 }
+                    else if (boxSize == 0L) boxSize = size - pos
+                    if (boxSize < headerLen) return@use null
+                    if (type == "moov") {
+                        val len = (boxSize - headerLen).coerceAtMost(32L * 1024 * 1024).toInt()
+                        val buf = java.nio.ByteBuffer.allocate(len)
+                        ch.position(pos + headerLen)
+                        while (buf.hasRemaining() && ch.read(buf) > 0) Unit
+                        val bytes = buf.array()
+                        return@use needles.any { indexOfAscii(bytes, it) }
+                    }
+                    pos += boxSize
+                }
+                false
+            }
+        }
+    }.getOrNull()
 
     private fun readRange(context: Context, uri: Uri, start: Long, length: Int): ByteArray? =
         runCatching {

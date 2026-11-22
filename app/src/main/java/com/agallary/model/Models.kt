@@ -19,14 +19,6 @@ enum class DecodeStrategy(val title: String, val subtitle: String) {
         get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 }
 
-/** 主题：纯白 / 纯黑 / 跟随系统 / 自定义纯色 */
-enum class ThemeMode(val label: String) {
-    SYSTEM("跟随系统"),
-    WHITE("纯白"),
-    BLACK("纯黑"),
-    CUSTOM("自定义纯色")
-}
-
 /** 屏幕方向：跟随系统 / 锁定纵向 / 锁定横向 */
 enum class ScreenOrientation(val label: String) {
     SYSTEM("跟随系统"),
@@ -56,22 +48,19 @@ data class AppSettings(
     val videoDecode: VideoDecodeMode = VideoDecodeMode.AUTO,
     /** 屏幕方向 */
     val screenOrientation: ScreenOrientation = ScreenOrientation.SYSTEM,
-    /** 主题 */
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    /** 自定义主题色的 ARGB（仅 [ThemeMode.CUSTOM] 时使用） */
-    val customThemeColor: Long = 0xFF101214,
     val hdrEnabled: Boolean = true,
     /** 原图解码：尽量按原始像素解码（更吃内存，8K 约 136MB） */
     val fullResolution: Boolean = false,
-    val historyEnabled: Boolean = true,
+    /** 打开历史：默认关（没有任何界面展示它，开着只是悄悄记录文件名） */
+    val historyEnabled: Boolean = false,
     /** 书签功能总开关：关掉后首页不显示书签，详情/播放页也不显示收藏按钮 */
     val bookmarksEnabled: Boolean = true,
     /** 实况照片/动态照片：播放到结尾是否从头循环 */
     val motionPhotoLoop: Boolean = false,
     /** 视频续播：退出播放器时记住位置，下次打开从上次位置继续 */
     val resumePlayback: Boolean = true,
-    /** 调试日志开关：开启后在 logcat 输出详细过程，默认开启；正式版恒为关闭 */
-    val debugLogging: Boolean = true
+    /** 调试日志开关：默认值随构建类型（release 关，debug/benchmark 开） */
+    val debugLogging: Boolean = com.agallary.BuildConfig.LOG_DEFAULT
 )
 
 /** 最近打开记录 */

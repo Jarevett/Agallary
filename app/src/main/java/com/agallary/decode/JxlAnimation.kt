@@ -35,7 +35,7 @@ class JxlFrameDrawable internal constructor(
     /** 实际解码尺寸（可能因预算而降采样，宽高比与原图一致） */
     private val frameWidth: Int,
     private val frameHeight: Int
-) : Drawable(), Animatable, Runnable {
+) : Drawable(), Animatable, Runnable, ReleasableDrawable {
 
     private val main = Handler(Looper.getMainLooper())
     private val decodeThread = HandlerThread("jxl-anim").apply { start() }
@@ -119,7 +119,7 @@ class JxlFrameDrawable internal constructor(
     }
 
     /** 释放原生解码器与位图；离开页面时必须调用（原生内存不受 GC 管理） */
-    fun release() {
+    override fun release() {
         if (released) return
         released = true
         stop()

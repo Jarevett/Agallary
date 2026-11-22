@@ -96,13 +96,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         sessionStrategy.map { it != null }
             .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** 调试日志开关实时同步到 AppLog（debug 包恒开，正式版跟随设置） */
+    // 调试日志开关由 AgallaryApp 从进程启动起同步到 AppLog（这里不再管）
     init {
-        viewModelScope.launch {
-            settings.collect { current ->
-                AppLog.enabled = com.agallary.BuildConfig.DEBUG || current.debugLogging
-            }
-        }
+        viewModelScope.launch { settingsStore.migrateHistoryDefaultOnce() }
         // 预热：把原生库加载与线程池创建提前做掉，别让用户在点开图片时才等这一步
         viewModelScope.launch { decoder.preload() }
     }
@@ -137,14 +133,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { settingsStore.setScreenOrientation(mode) }
     }
 
-    fun setThemeMode(mode: com.agallary.model.ThemeMode) {
-        viewModelScope.launch { settingsStore.setThemeMode(mode) }
-    }
-
-    fun setThemeColor(argb: Long) {
-        viewModelScope.launch { settingsStore.setThemeColor(argb) }
-    }
-
     fun setFullResolution(enabled: Boolean) {
         // 输出尺寸变了，旧缓存不再适用
         decodeCache.clear()
@@ -159,10 +147,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 需求⑦：关闭历史记录时立即清空已有记录 */
     fun setHistoryEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            settingsStore.setHistoryEnabled(enabled)
-            if (!enabled) historyStore.clear()
+        viewModelScope.launch { settingsStore.setHistoryEnabled(enabled) }
+    }
+
+    // 内存紧张 / 界面退到后台时放掉解码缓存（48–192MB 的整图位图，GC 管不到的 native 内存）
+    private val trimCallbacks = object : android.content.ComponentCallbacks2 {
+        override fun onTrimMemory(level: Int) {
+            @Suppress("DEPRECATION")
+            when {
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                    if (decodeCache.sizeBytes() > 0) AppLog.i("[Viewer] onTrimMemory($level)：清空解码缓存")
+                    decodeCache.clear()
+                }
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> decodeCache.trimToHalf()
+            }
         }
+        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) = Unit
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = decodeCache.clear()
+    }
+
+    init {
+        app.registerComponentCallbacks(trimCallbacks)
+    }
+
+    override fun onCleared() {
+        getApplication<Application>().unregisterComponentCallbacks(trimCallbacks)
+        super.onCleared()
     }
 
     fun clearHistory() {
@@ -178,3 +189,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { historyStore.push(item) }
     }
 }
+
+/** 为 true 时查看器/播放器不写打开历史（隐藏相册里打开的条目） */
+val LocalSuppressHistory = androidx.compose.runtime.staticCompositionLocalOf { false }

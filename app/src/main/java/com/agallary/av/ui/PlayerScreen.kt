@@ -381,7 +381,9 @@ fun PlayerScreen(
     }
 
     // 最近打开：视频/音频也要进历史（之前只有图片会进）
+    val suppressHistory = LocalSuppressHistory.current
     LaunchedEffect(uri) {
+        if (suppressHistory) return@LaunchedEffect
         vm.rememberOpen(
             RecentItem(
                 uri = uri.toString(),
@@ -843,18 +845,6 @@ fun PlayerScreen(
                                     onClick = {
                                         showMoreMenu = false
                                         rebuild(channelOverride, null, null)
-                                    }
-                                )
-                            }
-                            if (info.hasVideo) {
-                                DropdownMenuItem(
-                                    text = { Text("小窗播放") },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        scope.launch {
-                                            delay(400)
-                                            onEnterPip()
-                                        }
                                     }
                                 )
                             }

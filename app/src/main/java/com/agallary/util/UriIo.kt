@@ -19,9 +19,8 @@ data class FilePayload(
 object UriIo {
 
     /** 读文件内容（包含文件名与大小，避免重复查询 ContentProvider） */
-    fun read(context: Context, uri: Uri): FilePayload {
-        val meta = queryMeta(context, uri)
-        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+    fun read(context: Context, uri: Uri, meta: Meta = queryMeta(context, uri)): FilePayload {
+        val bytes = openForRead(context, uri)?.use { input ->
             readExactly(input, meta.sizeBytes)
         } ?: throw IOException("无法打开文件")
         return FilePayload(
@@ -32,6 +31,28 @@ object UriIo {
     }
 
     fun readBytes(context: Context, uri: Uri): ByteArray = read(context, uri).bytes
+
+    /**
+     * 打开读取流。MediaStore 的条目在有 ACCESS_MEDIA_LOCATION 时用 setRequireOriginal 打开：
+     * 否则 MediaProvider 会把别的应用拍的照片里的 GPS EXIF 抹掉，信息页的「位置」永远是空的。
+     * 拿不到原件（权限被收回、ROM 不支持）就退回普通 Uri。
+     */
+    fun openForRead(context: Context, uri: Uri): InputStream? {
+        if (uri.authority == android.provider.MediaStore.AUTHORITY &&
+            Permissions.isGranted(context, android.Manifest.permission.ACCESS_MEDIA_LOCATION)
+        ) {
+            try {
+                return context.contentResolver.openInputStream(android.provider.MediaStore.setRequireOriginal(uri))
+            } catch (e: SecurityException) {
+                AppLog.w("[UriIo] 原件读取被拒，退回普通读取：${e.message}")
+            } catch (e: UnsupportedOperationException) {
+                AppLog.w("[UriIo] 原件读取不支持：${e.message}")
+            } catch (e: IllegalArgumentException) {
+                AppLog.w("[UriIo] 原件读取不支持：${e.message}")
+            }
+        }
+        return context.contentResolver.openInputStream(uri)
+    }
 
     /**
      * 按已知大小一次分配到位的读取。
@@ -64,14 +85,19 @@ object UriIo {
         return out.toByteArray()
     }
 
-    private data class Meta(val name: String, val sizeBytes: Long)
+    data class Meta(val name: String, val sizeBytes: Long)
 
-    /** 一次游标查询同时取名字与大小（原来分两次查，每次都是一次跨进程往返） */
-    private fun queryMeta(context: Context, uri: Uri): Meta {
+    /**
+     * 一次游标查询同时取名字与大小（原来分两次查，每次都是一次跨进程往返）。
+     * 只投影这两列：以前传 null 拿全部列，MediaStore 的一行有几十列要跨进程搬。
+     */
+    fun queryMeta(context: Context, uri: Uri): Meta {
         var name: String? = null
         var size = -1L
         runCatching {
-            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            context.contentResolver.query(
+                uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null
+            )?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let {
                         name = cursor.getString(it)

@@ -10,8 +10,12 @@ data class CachedImage(
     val sizeBytes: Long,
     val outcome: DecodeOutcome,
     val meta: ImageMeta?,
-    /** 真实格式。缓存命中时也要知道它是不是 JPEG（实况照片检测依赖这个） */
-    val format: com.agallary.format.ImageFormat? = null
+    /** 真实格式 */
+    val format: com.agallary.format.ImageFormat? = null,
+    /** 实况照片内嵌视频的位置（解码时顺手检测，缓存命中不用再读一遍文件） */
+    val motion: com.agallary.av.media.MotionPhoto.Segment? = null,
+    /** 只有实况照片才留整份文件字节（抽取内嵌视频要用），普通照片不留 */
+    val motionBytes: ByteArray? = null
 )
 
 /**
@@ -45,6 +49,9 @@ class DecodeCache {
     }
 
     fun clear() = cache.evictAll()
+
+    /** 内存偏紧：缩到一半（最近用的保留） */
+    fun trimToHalf() = cache.trimToSize((maxBytes / 2).toInt())
 
     fun sizeBytes(): Long = cache.size().toLong()
 }

@@ -30,7 +30,7 @@ class HeifFrameDrawable private constructor(
     private val retriever: MediaMetadataRetriever,
     private val frameWidth: Int,
     private val frameHeight: Int
-) : Drawable(), Animatable, Runnable {
+) : Drawable(), Animatable, Runnable, ReleasableDrawable {
 
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("heif-sequence").apply { start() }
@@ -126,7 +126,7 @@ class HeifFrameDrawable private constructor(
         }
     }
 
-    fun release() {
+    override fun release() {
         if (released) return
         released = true
         stop()

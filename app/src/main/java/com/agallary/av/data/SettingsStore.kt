@@ -27,8 +27,6 @@ class SettingsStore(private val context: Context) {
         val STRATEGY = stringPreferencesKey("decode_strategy")
         val VIDEO_DECODE = stringPreferencesKey("video_decode_mode")
         val SCREEN_ORIENTATION = stringPreferencesKey("screen_orientation")
-        val THEME_MODE = stringPreferencesKey("theme_mode")
-        val THEME_COLOR = longPreferencesKey("theme_color")
         val HDR = booleanPreferencesKey("hdr_enabled")
         val FULL_RES = booleanPreferencesKey("full_resolution")
         val HISTORY = booleanPreferencesKey("history_enabled")
@@ -36,6 +34,8 @@ class SettingsStore(private val context: Context) {
         val MOTION_LOOP = booleanPreferencesKey("motion_photo_loop")
         val RESUME = booleanPreferencesKey("resume_playback")
         val DEBUG = booleanPreferencesKey("debug_logging")
+        /** 历史默认改为关闭时，把以前悄悄记下的历史清掉一次 */
+        val HISTORY_MIGRATED = booleanPreferencesKey("history_default_off_migrated")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data
@@ -58,19 +58,13 @@ class SettingsStore(private val context: Context) {
                         prefs[Keys.SCREEN_ORIENTATION] ?: com.agallary.model.ScreenOrientation.SYSTEM.name
                     )
                 }.getOrDefault(com.agallary.model.ScreenOrientation.SYSTEM),
-                themeMode = runCatching {
-                    com.agallary.model.ThemeMode.valueOf(
-                        prefs[Keys.THEME_MODE] ?: com.agallary.model.ThemeMode.SYSTEM.name
-                    )
-                }.getOrDefault(com.agallary.model.ThemeMode.SYSTEM),
-                customThemeColor = prefs[Keys.THEME_COLOR] ?: 0xFF101214,
                 hdrEnabled = prefs[Keys.HDR] ?: true,
                 fullResolution = prefs[Keys.FULL_RES] ?: false,
-                historyEnabled = prefs[Keys.HISTORY] ?: true,
+                historyEnabled = prefs[Keys.HISTORY] ?: false,
                 bookmarksEnabled = prefs[Keys.BOOKMARKS] ?: true,
                 motionPhotoLoop = prefs[Keys.MOTION_LOOP] ?: true,
                 resumePlayback = prefs[Keys.RESUME] ?: true,
-                debugLogging = prefs[Keys.DEBUG] ?: com.agallary.BuildConfig.DEBUG
+                debugLogging = prefs[Keys.DEBUG] ?: com.agallary.BuildConfig.LOG_DEFAULT
             )
         }
 
@@ -84,14 +78,6 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setScreenOrientation(value: com.agallary.model.ScreenOrientation) {
         context.settingsDataStore.edit { it[Keys.SCREEN_ORIENTATION] = value.name }
-    }
-
-    suspend fun setThemeMode(value: com.agallary.model.ThemeMode) {
-        context.settingsDataStore.edit { it[Keys.THEME_MODE] = value.name }
-    }
-
-    suspend fun setThemeColor(argb: Long) {
-        context.settingsDataStore.edit { it[Keys.THEME_COLOR] = argb }
     }
 
     suspend fun setHdrEnabled(value: Boolean) {
@@ -114,8 +100,25 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.RESUME] = value }
     }
 
+    /** 关闭历史时一并清空已有记录（需求⑦）：设置页直接调这里，不经过 AppViewModel 也要生效 */
     suspend fun setHistoryEnabled(value: Boolean) {
         context.settingsDataStore.edit { it[Keys.HISTORY] = value }
+        if (!value) HistoryStore(context).clear()
+    }
+
+    /**
+     * 一次性迁移：历史默认改为关闭。用户以前没有主动设置过（键不存在）的话，旧版本默认开着记下的
+     * 历史（含隐藏相册里的文件名）清掉；用户明确打开过的保留。
+     */
+    suspend fun migrateHistoryDefaultOnce() {
+        var clear = false
+        context.settingsDataStore.edit {
+            if (it[Keys.HISTORY_MIGRATED] != true) {
+                clear = it[Keys.HISTORY] == null
+                it[Keys.HISTORY_MIGRATED] = true
+            }
+        }
+        if (clear) HistoryStore(context).clear()
     }
 
     suspend fun setDebugLogging(value: Boolean) {

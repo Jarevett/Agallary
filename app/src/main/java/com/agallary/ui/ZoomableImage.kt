@@ -62,7 +62,9 @@ fun ZoomableImage(
     /** 未放大时左滑 / 右滑（查看器翻页用） */
     onSwipeLeft: (() -> Unit)? = null,
     onSwipeRight: (() -> Unit)? = null,
-    onSingleTap: () -> Unit = {}
+    onSingleTap: () -> Unit = {},
+    /** 捏合/拖动进行中置 true、松手置 false（查看器拿它在手势期间暂停栏位的实时模糊） */
+    transforming: androidx.compose.runtime.MutableState<Boolean>? = null
 ) {
     // 动图每画一帧都会调 invalidateDrawable，这里用一个计数触发重组
     var frameTick by remember(drawable) { mutableIntStateOf(0) }
@@ -70,8 +72,10 @@ fun ZoomableImage(
         // 自绘型动图（JXL 帧序列）靠 callback 的 scheduleSelf 推进帧，
         // 早期实现把 schedule/unschedule 写成空函数，结果画面永远停在第 1 帧
         val uiHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
-        DisposableEffect(drawable) {
-            val callback = object : android.graphics.drawable.Drawable.Callback {
+        // 回调必须由组合强引用：Drawable.setCallback 内部只存 WeakReference，
+        // 以前回调是 DisposableEffect 里的局部对象，任何一次 GC 之后动图就停在当前帧
+        val callback = remember(drawable) {
+            object : android.graphics.drawable.Drawable.Callback {
                 override fun invalidateDrawable(who: android.graphics.drawable.Drawable) {
                     frameTick++
                 }
@@ -86,6 +90,8 @@ fun ZoomableImage(
                     uiHandler.removeCallbacks(what)
                 }
             }
+        }
+        DisposableEffect(drawable, callback) {
             drawable.callback = callback
             // 帧序列 Drawable（AnimationDrawable / JXL 自绘）靠 callback.scheduleDrawable 推进。
             // 如果 start() 在 callback 挂上之前就被调用过，第一次的帧调度会丢，
@@ -97,7 +103,7 @@ fun ZoomableImage(
                     drawable.start()
                 }
             }
-            onDispose { drawable.callback = null }
+            onDispose { if (drawable.callback === callback) drawable.callback = null }
         }
     }
 
@@ -111,9 +117,12 @@ fun ZoomableImage(
     var offset by remember(image) { mutableStateOf(Offset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // 把变换状态同步出去：实况视频层要跟图片用完全一致的 scale/offset
-    androidx.compose.runtime.LaunchedEffect(scale, offset) {
-        onTransform?.invoke(scale, offset)
+    // 把变换状态同步出去：实况视频层要跟图片用完全一致的 scale/offset。
+    // 用 snapshotFlow 在协程里读，不在组合里读：捏合时每个事件不再让整个 ZoomableImage 重组、重启协程
+    val latestOnTransform by androidx.compose.runtime.rememberUpdatedState(onTransform)
+    androidx.compose.runtime.LaunchedEffect(image) {
+        androidx.compose.runtime.snapshotFlow { scale to offset }
+            .collect { (s, o) -> latestOnTransform?.invoke(s, o) }
     }
 
     // 全屏铺满时的比例（fit）：用来算"1:1 像素"对应多少倍缩放
@@ -161,6 +170,7 @@ fun ZoomableImage(
                         }
                         pressed = event.changes.any { it.pressed }
                     } while (pressed)
+                    transforming?.value = false
                     if (maxPointers == 1 && scale <= 1.02f) {
                         val threshold = 72.dp.toPx()
                         if (abs(dx) > threshold && abs(dx) > abs(dy) * 1.4f) {
@@ -171,6 +181,7 @@ fun ZoomableImage(
             }
             .pointerInput(image, maxScale, rotation) {
                 detectTransformGestures { _, pan, zoom, _ ->
+                    if (transforming != null && !transforming.value && (zoom != 1f || scale > 1.02f)) transforming.value = true
                     val nextScale = (scale * zoom).coerceIn(1f, maxScale)
                     scale = nextScale
                     offset = clampOffset(offset + pan, nextScale)
