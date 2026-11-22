@@ -43,6 +43,9 @@ class SettingsStore(private val context: Context) {
         val newest = booleanPreferencesKey("newest_first")
         val hiddenPin = stringPreferencesKey("hidden_pin_hash")
         val fullScan = booleanPreferencesKey("full_scan_enabled")
+        /** PIN 连续输错次数与锁定截止时间（毫秒，System.currentTimeMillis）：进程被杀也不清零 */
+        val pinFails = intPreferencesKey("hidden_pin_fails")
+        val pinLockUntil = androidx.datastore.preferences.core.longPreferencesKey("hidden_pin_lock_until")
     }
 
     val flow: Flow<AppPrefs> = context.dataStore.data.map { p ->
@@ -70,5 +73,14 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setHiddenPinHash(hash: String?) = context.dataStore.edit {
         if (hash == null) it.remove(Keys.hiddenPin) else it[Keys.hiddenPin] = hash
+    }
+
+    /** (连续失败次数, 锁定截止时间) */
+    suspend fun pinGuard(): Pair<Int, Long> =
+        context.dataStore.data.map { (it[Keys.pinFails] ?: 0) to (it[Keys.pinLockUntil] ?: 0L) }.firstOrNull() ?: (0 to 0L)
+
+    suspend fun setPinGuard(fails: Int, lockUntil: Long) = context.dataStore.edit {
+        it[Keys.pinFails] = fails
+        it[Keys.pinLockUntil] = lockUntil
     }
 }

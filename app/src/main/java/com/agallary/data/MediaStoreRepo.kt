@@ -99,7 +99,13 @@ class MediaStoreRepo(
             val volumeIdx = 4
             val mimeIdx = 5
             val typeIdx = 6
+            val hidden = hiddenUris
             while (c.moveToNext()) {
+                // 隐藏项不计数、也不能当封面（索引路径在 SQL 里 hidden=0 过滤，这里是首次安装时的兜底）
+                if (hidden.isNotEmpty()) {
+                    val vol = if (c.isNull(volumeIdx)) MediaStore.VOLUME_EXTERNAL_PRIMARY else c.getString(volumeIdx)
+                    if (mediaUri(vol, c.getLong(idIdx)).toString() in hidden) continue
+                }
                 val bucketId = if (c.isNull(bucketIdx)) 0L else c.getLong(bucketIdx)
                 val existing = map[bucketId]
                 if (existing == null) {
@@ -362,6 +368,9 @@ class MediaStoreRepo(
      * 统一按 id 到 Files 集合里查，并用 volume_name 限定卷。
      */
     suspend fun itemOf(uri: Uri): MediaItem? = withContext(Dispatchers.IO) {
+        // 只认 MediaStore 自己的 Uri：别的 provider 的 content://x/external/123 末段也是数字，
+        // 以前会被当成 MediaStore _id=123，显示（还能删除）一张毫不相干的照片
+        if (uri.authority != MediaStore.AUTHORITY) return@withContext null
         val id = runCatching { android.content.ContentUris.parseId(uri) }.getOrNull()
             ?: return@withContext null
         val volume = uri.pathSegments.firstOrNull()
@@ -386,15 +395,22 @@ class MediaStoreRepo(
      * 收藏：API 30+ 写系统 is_favorite（与系统相册互通）；
      * API 29 没有这一列，写本地表兜底。
      */
-    suspend fun setFavorite(item: MediaItem, favorite: Boolean) = withContext(Dispatchers.IO) {
-        if (Build.VERSION.SDK_INT >= 30) {
+    /**
+     * @return 是否真的写进去了。API 30+ 上别的应用的媒体 MediaProvider 会静默忽略这次 update（返回 0 行），
+     *   这时调用方要改走 MediaStore.createFavoriteRequest（系统确认框）。
+     */
+    suspend fun setFavorite(item: MediaItem, favorite: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val ok = if (Build.VERSION.SDK_INT >= 30) {
+            if (item.uri.authority != MediaStore.AUTHORITY) return@withContext false
             val values = ContentValues().apply { put("is_favorite", if (favorite) 1 else 0) }
-            resolver.update(item.uri, values, null, null)
+            resolver.update(item.uri, values, null, null) > 0
         } else {
             albums.setLocalFavorite(item.uri, favorite)
             localFavorites = albums.localFavorites()
+            true
         }
-        AppLog.i("[$TAG] 收藏：${item.name} -> $favorite")
+        AppLog.i("[$TAG] 收藏：${item.name} -> $favorite 写入=$ok")
+        ok
     }
 
     /** 彻底删除（仅 API 29 使用；30+ 必须走系统确认弹窗） */
@@ -753,11 +769,13 @@ private class MediaPagingSource(
             try {
                 val started = android.os.SystemClock.elapsedRealtime()
                 val data = repo.page(spec, params.loadSize, params.key)
-                AppLog.i(
-                    "[MediaStore] page loaded: ${data.items.size}/${data.rawCount}" +
-                        ", took=${android.os.SystemClock.elapsedRealtime() - started}ms" +
-                        ", key=${params.key ?: "first"}, prev=${data.prevKey ?: "top"}, next=${data.nextKey ?: "end"}"
-                )
+                if (AppLog.verbose) {
+                    AppLog.d(
+                        "[MediaStore] page loaded: ${data.items.size}/${data.rawCount}" +
+                            ", took=${android.os.SystemClock.elapsedRealtime() - started}ms" +
+                            ", key=${params.key ?: "first"}, prev=${data.prevKey ?: "top"}, next=${data.nextKey ?: "end"}"
+                    )
+                }
                 LoadResult.Page(data = data.items, prevKey = data.prevKey, nextKey = data.nextKey)
             } catch (t: Throwable) {
                 AppLog.e("[MediaStore] 分页失败：${t.message}")
@@ -768,20 +786,26 @@ private class MediaPagingSource(
     override fun getRefreshKey(state: PagingState<String, MediaItem>): String? = null
 }
 
-/** 相簿分页：本地库拿 id 列表，再按段批量查 MediaStore */
+/**
+ * 相簿分页：本地库拿 id 列表，再按段批量查 MediaStore。
+ * id 列表每个分页源只读一次（以前每一页都整本相簿读一遍再切片，大相簿 O(n²)）；
+ * 分页源本身在 tick/失效时整个重建，所以同一代内的快照是一致的。隐藏项在 SQL 里就排除了（偏移量才准）。
+ */
 private class AlbumPagingSource(
     private val repo: MediaStoreRepo,
     private val albumId: Long
 ) : PagingSource<Int, MediaItem>() {
 
+    private var refsCache: List<Pair<String, Long>>? = null
+
     override suspend fun load(params: LoadParams<Int>): LoadResult<Int, MediaItem> =
         withContext(Dispatchers.IO) {
             try {
                 val offset = params.key ?: 0
-                val refs = repo.albums.albumRefs(albumId)
+                val refs = refsCache ?: repo.albums.albumRefs(albumId).also { refsCache = it }
                 val slice = refs.drop(offset).take(params.loadSize)
                 val items = repo.itemsByRefs(slice)
-                AppLog.i("[Album] 详情分页：albumId=$albumId offset=$offset 取 ${items.size}/${slice.size}")
+                if (AppLog.verbose) AppLog.d("[Album] 详情分页：albumId=$albumId offset=$offset 取 ${items.size}/${slice.size}")
                 LoadResult.Page(
                     data = items,
                     prevKey = if (offset == 0) null else (offset - params.loadSize).coerceAtLeast(0),

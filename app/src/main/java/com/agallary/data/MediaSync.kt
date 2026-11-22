@@ -46,17 +46,24 @@ class MediaSync(
 
     private val mutex = Mutex()
 
-    suspend fun run(reason: String): Result = mutex.withLock {
+    /**
+     * @param skipReconcileIfUnchanged generation 没变时跳过 id 对账（全量取 1.2 万个 _id + 排序比较，
+     *   冷启动实测 68–371ms）。MediaProvider 每个写事务都推进代号，删除也不例外，代号不变就是没变。
+     *   部分照片授权时调用方传 false（用户改选择不推进代号）。
+     */
+    suspend fun run(reason: String, skipReconcileIfUnchanged: Boolean = false): Result = mutex.withLock {
         withContext(Dispatchers.IO) {
             val started = SystemClock.elapsedRealtime()
-            val r = runCatching { syncLocked() }
+            val r = runCatching { syncLocked(skipReconcileIfUnchanged) }
                 .onFailure { AppLog.e("[Index] 同步失败（$reason）：${it.message}") }
                 .getOrElse { Stats("ERROR") }
             val took = SystemClock.elapsedRealtime() - started
             val result = Result(r.added + r.removed + r.updated > 0 || r.full, r.mode, r.added, r.removed, took)
+            // total/range 要再扫两遍索引：只在有变化或调试包时算（性能脚本只读 mode/took）
+            val detail = if (result.changed || AppLog.verbose) " total=${index.count()} range=${index.rangeLabel()}" else ""
             AppLog.i(
-                "[Index] sync reason=$reason mode=${r.mode} ${r.genInfo} +${r.added}/-${r.removed} ~${r.updated} " +
-                    "total=${index.count()} range=${index.rangeLabel()} took=${took}ms changed=${result.changed}"
+                "[Index] sync reason=$reason mode=${r.mode} ${r.genInfo} +${r.added}/-${r.removed} ~${r.updated}" +
+                    "$detail took=${took}ms changed=${result.changed}"
             )
             result
         }
@@ -75,7 +82,7 @@ class MediaSync(
             .getOrDefault(listOf(MediaStore.VOLUME_EXTERNAL_PRIMARY))
             .ifEmpty { listOf(MediaStore.VOLUME_EXTERNAL_PRIMARY) }
 
-    private fun syncLocked(): Stats {
+    private fun syncLocked(skipReconcileIfUnchanged: Boolean): Stats {
         val s = Stats()
         val meta = index.metaAll()
         val tz = ZoneId.systemDefault().id
@@ -120,7 +127,7 @@ class MediaSync(
                     delta(vol, storedGen, gen, s)
                 }
                 s.genInfo += "[$vol gen $storedGen→$gen] "
-                reconcileIds(vol, s)
+                if (gen > storedGen || !skipReconcileIfUnchanged) reconcileIds(vol, s)
             } else {
                 val sig = repo.signature(vol) ?: continue
                 if (sig != meta["sig:$vol"]) {
@@ -236,6 +243,7 @@ class MediaSync(
                 val hidden = hiddenUris()
                 val removed = clearVolume(TimelineIndexStore.LOCAL_VOLUME)
                 items.forEach { if (!it.isAudio) upsert(it, hidden = it.uri.toString() in hidden) }
+                setMeta("local_key_ver", "2")
                 AppLog.i("[Index] 本地补充项替换：-$removed +${items.count { !it.isAudio }}")
                 removed + items.size
             }

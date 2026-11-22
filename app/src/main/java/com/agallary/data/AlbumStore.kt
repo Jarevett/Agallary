@@ -70,10 +70,20 @@ class AlbumStore(context: Context) : SQLiteOpenHelper(context, "agallary.db", nu
     // ---------------- 相簿 ----------------
 
     suspend fun listAlbums(): List<Album> = withContext(Dispatchers.IO) {
+        // 隐藏项不计数，也不能当封面：封面被隐藏时换成相簿里最新加入的未隐藏条目（没有就不显示封面）
         val sql = """
-            SELECT a.id, a.name, a.cover_uri, a.created_at, COUNT(i.media_uri) AS cnt
-            FROM album a LEFT JOIN album_item i ON i.album_id = a.id
-            GROUP BY a.id ORDER BY a.sort_index ASC, a.created_at DESC
+            SELECT a.id, a.name,
+              CASE WHEN a.cover_uri IS NOT NULL AND a.cover_uri NOT IN (SELECT media_uri FROM hidden_item)
+                   THEN a.cover_uri
+                   ELSE (SELECT j.media_uri FROM album_item j
+                         WHERE j.album_id = a.id AND j.media_uri NOT IN (SELECT media_uri FROM hidden_item)
+                         ORDER BY j.added_at DESC LIMIT 1)
+              END AS cover,
+              a.created_at,
+              (SELECT COUNT(*) FROM album_item i
+               WHERE i.album_id = a.id AND i.media_uri NOT IN (SELECT media_uri FROM hidden_item)) AS cnt
+            FROM album a
+            ORDER BY a.sort_index ASC, a.created_at DESC
         """.trimIndent()
         val out = mutableListOf<Album>()
         readableDatabase.rawQuery(sql, null).use { c ->
@@ -177,7 +187,9 @@ class AlbumStore(context: Context) : SQLiteOpenHelper(context, "agallary.db", nu
     suspend fun albumRefs(albumId: Long): List<Pair<String, Long>> = withContext(Dispatchers.IO) {
         val out = mutableListOf<Pair<String, Long>>()
         readableDatabase.rawQuery(
-            "SELECT volume, media_id FROM album_item WHERE album_id=? ORDER BY added_at DESC",
+            // 隐藏项在这里排除：相簿详情、它的查看器都不再出现隐藏的照片
+            "SELECT i.volume, i.media_id FROM album_item i LEFT JOIN hidden_item h ON h.media_uri = i.media_uri " +
+                "WHERE i.album_id=? AND h.media_uri IS NULL ORDER BY i.added_at DESC",
             arrayOf(albumId.toString())
         ).use { c ->
             while (c.moveToNext()) out += (c.getString(0) ?: "external_primary") to c.getLong(1)
@@ -187,7 +199,8 @@ class AlbumStore(context: Context) : SQLiteOpenHelper(context, "agallary.db", nu
 
     suspend fun albumCount(albumId: Long): Int = withContext(Dispatchers.IO) {
         readableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM album_item WHERE album_id=?",
+            "SELECT COUNT(*) FROM album_item i LEFT JOIN hidden_item h ON h.media_uri = i.media_uri " +
+                "WHERE i.album_id=? AND h.media_uri IS NULL",
             arrayOf(albumId.toString())
         ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
     }

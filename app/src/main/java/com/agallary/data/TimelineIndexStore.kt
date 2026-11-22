@@ -89,6 +89,18 @@ class TimelineIndexStore(context: Context) :
         onCreate(db)
     }
 
+    /**
+     * 不改 SCHEMA（onUpgrade 会删表 = 下次启动全量重建）：后加的索引用 IF NOT EXISTS 在打开时补上。
+     * 文件夹详情按 bucket 分页：WHERE hidden=0 AND bucket_id=? ORDER BY t DESC, id DESC 直接走这个索引。
+     */
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (!db.isReadOnly) {
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_bucket_t ON media(hidden, bucket_id, t DESC, id DESC)") }
+                .onFailure { AppLog.w("[Index] 建文件夹索引失败：${it.message}") }
+        }
+    }
+
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = onUpgrade(db, oldVersion, newVersion)
 
     // ---------------- meta ----------------
@@ -165,6 +177,26 @@ class TimelineIndexStore(context: Context) :
         return readableDatabase.rawQuery(
             "SELECT $COLS FROM media WHERE hidden=0 ORDER BY t DESC, id DESC LIMIT ? OFFSET ?",
             arrayOf(limit.toString(), offset.coerceAtLeast(0).toString())
+        ).use { c ->
+            val out = ArrayList<MediaItem>(c.count)
+            while (c.moveToNext()) out += rowToItem(c, favorites)
+            out
+        }
+    }
+
+    /** 某个文件夹的可见条数 */
+    fun folderCount(bucketId: Long): Int =
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM media WHERE hidden=0 AND bucket_id=? AND volume != ?",
+            arrayOf(bucketId.toString(), LOCAL_VOLUME)
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+
+    /** 文件夹详情的一页（与时间流同一排序），走 idx_media_bucket_t */
+    fun folderPage(bucketId: Long, offset: Int, limit: Int, favorites: Set<String>): List<MediaItem> {
+        if (limit <= 0) return emptyList()
+        return readableDatabase.rawQuery(
+            "SELECT $COLS FROM media WHERE hidden=0 AND bucket_id=? AND volume != ? ORDER BY t DESC, id DESC LIMIT ? OFFSET ?",
+            arrayOf(bucketId.toString(), LOCAL_VOLUME, limit.toString(), offset.coerceAtLeast(0).toString())
         ).use { c ->
             val out = ArrayList<MediaItem>(c.count)
             while (c.moveToNext()) out += rowToItem(c, favorites)
@@ -359,8 +391,13 @@ class TimelineIndexStore(context: Context) :
             db.execSQL("UPDATE media SET hidden=0 WHERE hidden!=0")
             var n = 0
             hiddenUris.forEach { s ->
-                val ref = refOf(s) ?: return@forEach
-                db.execSQL("UPDATE media SET hidden=1 WHERE volume=? AND id=?", arrayOf<Any>(ref.first, ref.second))
+                val ref = refOf(s)
+                if (ref != null) {
+                    db.execSQL("UPDATE media SET hidden=1 WHERE volume=? AND id=?", arrayOf<Any>(ref.first, ref.second))
+                } else {
+                    // 全盘扫描补充项：uri 列存的就是 FileProvider 地址，按它匹配
+                    db.execSQL("UPDATE media SET hidden=1 WHERE volume=? AND uri=?", arrayOf<Any>(LOCAL_VOLUME, s))
+                }
                 n++
             }
             return n

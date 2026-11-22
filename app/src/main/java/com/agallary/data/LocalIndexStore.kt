@@ -10,8 +10,8 @@ import androidx.core.content.FileProvider
 import com.agallary.util.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 全盘扫描：绕开 MediaStore，直接遍历外部存储，补上系统没收录的媒体文件。
@@ -143,7 +143,8 @@ object FullScanner {
 
         val found = ArrayList<LocalEntry>(4096)
         var scanned = 0
-        val cancelled = AtomicBoolean(false)
+        // walkTopDown 本身不看协程取消：每 500 个文件检查一次，用户关掉开关后立刻停止 IO
+        val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
 
         roots.forEach { root ->
             if (!root.exists() || !root.canRead()) return@forEach
@@ -154,7 +155,10 @@ object FullScanner {
                 }
                 .forEach { file ->
                     scanned++
-                    if (scanned % 500 == 0) onProgress(scanned, found.size)
+                    if (scanned % 500 == 0) {
+                        job?.ensureActive()
+                        onProgress(scanned, found.size)
+                    }
                     if (!file.isFile) return@forEach
                     val ext = file.extension.lowercase()
                     val kind = when (ext) {
@@ -258,7 +262,7 @@ object FullScanner {
 
     fun toMediaItem(context: Context, entry: LocalEntry): MediaItem {
         val uri = fileUri(context, entry.path)
-        val id = entry.path.hashCode().toLong() and 0x7FFFFFFF
+        val id = idOf(entry.path)
         return MediaItem(
             uri = uri,
             id = id,
@@ -280,5 +284,15 @@ object FullScanner {
         )
     }
 
-    fun idOf(path: String): Long = (path.hashCode().toLong() and 0x7FFFFFFF)
+    /**
+     * 补充项的 id：路径 SHA-1 的前 8 字节、去掉符号位（63 位）。
+     * 以前用 String.hashCode()（31 位，"Aa.jpg"/"BB.jpg" 这种就会撞），撞上后索引主键 (volume,id)
+     * 静默丢一条，内存列表里出现重复 key，LazyGrid 直接崩（"Key was already used"）。
+     */
+    fun idOf(path: String): Long {
+        val d = java.security.MessageDigest.getInstance("SHA-1").digest(path.toByteArray(Charsets.UTF_8))
+        var v = 0L
+        for (i in 0 until 8) v = (v shl 8) or (d[i].toLong() and 0xFF)
+        return v and Long.MAX_VALUE
+    }
 }
