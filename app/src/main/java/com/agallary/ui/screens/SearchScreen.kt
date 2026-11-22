@@ -225,7 +225,11 @@ fun SearchScreen(
         Box(Modifier.fillMaxSize()) {
             if (active.isEmpty) {
                 Box(Modifier.padding(padding)) {
-                    EmptyState(title = "输入关键字或选择筛选条件", subtitle = "支持文件名、日期范围、媒体类型。")
+                    EmptyState(
+                        title = "输入关键字或选择筛选条件",
+                        subtitle = "支持文件名、日期范围、媒体类型。",
+                        icon = Icons.Default.Search
+                    )
                 }
             } else {
                 MediaGrid(
@@ -238,7 +242,11 @@ fun SearchScreen(
                     showHeaders = false,
                     emptyContent = {
                         if (items.loadState.refresh !is androidx.paging.LoadState.Loading) {
-                            EmptyState(title = "没有找到匹配的媒体", subtitle = "试试更短的关键字，或放宽日期范围。")
+                            EmptyState(
+                                title = "没有找到匹配的媒体",
+                                subtitle = "试试更短的关键字，或放宽日期范围。",
+                                icon = Icons.Default.Search
+                            )
                         }
                     }
                 )

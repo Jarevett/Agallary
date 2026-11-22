@@ -170,7 +170,8 @@ fun GlassActionBar(actions: List<BarAction>) {
     val spec = LocalGlass.current
     val scheme = MaterialTheme.colorScheme
     if (!spec.isGlass) {
-        Surface(color = scheme.surface, tonalElevation = 3.dp) {
+        // 与 NavigationBar(containerColor = surface) 同色：不加色调抬升（之前 3dp 会染成青绿，进多选时底栏变色）
+        Surface(color = scheme.surface, tonalElevation = 0.dp) {
             Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 4.dp)) {
                 actions.forEach { ActionItem(it, Modifier.weight(1f).height(56.dp), pressable = false) }
             }

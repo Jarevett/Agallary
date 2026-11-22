@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.PhotoAlbum
@@ -67,7 +68,11 @@ fun FoldersScreen(
 ) {
     if (folders.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.Center) {
-            EmptyState(title = "没有找到文件夹", subtitle = "媒体库为空，或者权限未授予完整。")
+            EmptyState(
+                title = "没有找到文件夹",
+                subtitle = "媒体库为空，或者权限未授予完整。",
+                icon = androidx.compose.material.icons.Icons.Outlined.Folder
+            )
         }
         return
     }
@@ -199,7 +204,7 @@ fun FolderDetailScreen(
             columns = 3,
             selection = selection,
             onOpen = { onOpen(list, it) },
-            emptyContent = { EmptyState(title = "这个文件夹是空的") }
+            emptyContent = { EmptyState(title = "这个文件夹是空的", icon = androidx.compose.material.icons.Icons.Outlined.Folder) }
         )
     }
 }

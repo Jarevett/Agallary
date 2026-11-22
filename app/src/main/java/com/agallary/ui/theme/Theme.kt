@@ -60,7 +60,18 @@ private val DarkColors = darkColorScheme(
     surfaceVariant = Color(0xFF22262A),
     onSurfaceVariant = Color(0xFFB9C1C6),
     outline = Color(0xFF3A4045),
-    error = Color(0xFFFF8A80)
+    error = Color(0xFFFF8A80),
+    // 容器色阶 / 次级容器：M3 默认是偏紫的灰（#2B2930、#4A4458…），会在弹窗、底部面板、分段按钮、
+    // 开关轨道上漏出来。这里补成与 surface 同一色相的中性灰 + 青绿调的选中底色；上面的基础色不变。
+    surfaceContainerLowest = Color(0xFF0C0E10),
+    surfaceContainerLow = Color(0xFF14171A),
+    surfaceContainer = Color(0xFF181B1E),
+    surfaceContainerHigh = Color(0xFF1F2326),
+    surfaceContainerHighest = Color(0xFF2A2E32),
+    surfaceDim = Color(0xFF0F1113),
+    surfaceBright = Color(0xFF2E3236),
+    secondaryContainer = Color(0xFF203B35),
+    onSecondaryContainer = Color(0xFFCDEFE3)
 )
 
 private val LightColors = lightColorScheme(
@@ -75,7 +86,16 @@ private val LightColors = lightColorScheme(
     onSurface = Color(0xFF191C1B),
     surfaceVariant = Color(0xFFDCE5E0),
     onSurfaceVariant = Color(0xFF404944),
-    outline = Color(0xFF707974)
+    outline = Color(0xFF707974),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF3F6F5),
+    surfaceContainer = Color(0xFFEDF1EF),
+    surfaceContainerHigh = Color(0xFFE7ECEA),
+    surfaceContainerHighest = Color(0xFFE1E7E4),
+    surfaceDim = Color(0xFFD8DEDB),
+    surfaceBright = Color(0xFFF7FAF8),
+    secondaryContainer = Color(0xFFCDEBE2),
+    onSecondaryContainer = Color(0xFF07201A)
 )
 
 // ---------------- 毛玻璃（GLASS）：底色更深/更透，文字对比度按最坏情况（纯白/纯黑内容在玻璃下）算 ----------------
@@ -88,9 +108,8 @@ private val GlassDarkColors = DarkColors.copy(
     surfaceVariant = Color(0xFF1E2328),
     onSurfaceVariant = Color(0xFFBAC3C9),
     outline = Color(0xFF3A4147),
-    // 分段按钮/筛选标签的选中底色：青绿调（M3 默认是偏紫的灰，和主色不搭）
-    secondaryContainer = Color(0xFF203B35),
-    onSecondaryContainer = Color(0xFFCDEFE3)
+    // 红色文字在玻璃栏上的最坏情况（0.80 深色玻璃下是纯白内容）：#FF8A80 只有约 4.2:1，提亮到 ≥ 4.8:1
+    error = Color(0xFFFF9E96)
 )
 
 private val GlassLightColors = LightColors.copy(
@@ -100,8 +119,10 @@ private val GlassLightColors = LightColors.copy(
     surfaceVariant = Color(0xFFE3EAE7),
     onSurfaceVariant = Color(0xFF3C4542),
     outline = Color(0xFF6F7975),
-    secondaryContainer = Color(0xFFCDEBE2),
-    onSecondaryContainer = Color(0xFF07201A)
+    // 浅色玻璃栏的最坏情况是 0.76 白色压在纯黑内容上（≈ #C2C2C2）：
+    // 原主色 #00695C 与 M3 默认红 #B3261E 在上面都只有约 3.7:1，加深到 ≥ 4.5:1（取消/全选/删除这类文字按钮）
+    primary = Color(0xFF00574C),
+    error = Color(0xFF9C1C15)
 )
 
 private val AppTypography = Typography(
@@ -170,6 +191,11 @@ fun AgallaryTheme(
                 .isAppearanceLightStatusBars = !dark
             WindowCompat.getInsetsController(window, window.decorView)
                 .isAppearanceLightNavigationBars = !dark
+            // 三键导航区由应用自己画保护层（GlassScaffold 的底部渐隐带），不要系统的对比度遮罩：
+            // 否则浅色下是一条几乎不透明的白带、深色下是半透明黑带，两种风格的底边都像没做完
+            if (Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = Color.Transparent.toArgb()
         }
     }
     val modal = remember { ModalBackdrop() }

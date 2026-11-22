@@ -1,6 +1,20 @@
 package com.agallary.ui.theme
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.tappableElement
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -75,6 +89,11 @@ data class GlassSpec(
     val hairline: Color,
     /** 玻璃上沿的高光 */
     val highlight: Color,
+    /**
+     * 滚动中暂停模糊时，叠在栏位着色上的一层同色"雾"：让栏位从"磨砂"渐变成"近乎不透明"，
+     * 而不是露出清晰的格子缝和格子上的文字。合成后：深色 ≈ 0.90、浅色 ≈ 0.92 不透明。
+     */
+    val pausedVeil: Color,
     val barBlur: Dp = 24.dp,
     val pillBlur: Dp = 20.dp,
     /** 噪点纹理会多一次混合着色，实测不值得：0 */
@@ -119,9 +138,11 @@ internal fun glassSpec(style: ThemeStyle, dark: Boolean, blurActive: Boolean, re
         fallbackTint = base.copy(alpha = if (dark) 0.94f else 0.95f),
         pillTint = (if (dark) Color(0xFF1A1E23) else Color.White).copy(alpha = 0.92f),
         cardTint = base.copy(alpha = if (dark) 0.62f else 0.66f),
-        dialogTint = base.copy(alpha = if (!blurActive) 0.97f else if (dark) 0.86f else 0.88f),
+        dialogTint = base.copy(alpha = if (!blurActive) 0.97f else if (dark) 0.86f else 0.92f),
         hairline = if (dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.07f),
-        highlight = if (dark) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.65f)
+        highlight = if (dark) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.65f),
+        // 1 - (1 - 0.80)(1 - 0.50) = 0.90；1 - (1 - 0.76)(1 - 0.667) = 0.92
+        pausedVeil = base.copy(alpha = if (dark) 0.50f else 0.667f)
     )
 }
 
@@ -202,10 +223,26 @@ fun Modifier.glassSurface(
         // 实测是毛玻璃滚动开销的主要来源（见 tmp/20261121-verify/7-glass/VERIFY.md）
         val scrolling = LocalGlassScrolling.current
         val pause = spec.pauseBlurWhileScrolling
+        // 暂停模糊时的"雾"：0 → 1 由滚动状态驱动（进 90ms、出 220ms）。
+        // 值只在绘制阶段读：滚动开始/结束不重组，只重画这一个栏位，代价是一次纯色填充。
+        val veil = remember { Animatable(0f) }
+        if (pause && scrolling != null) {
+            LaunchedEffect(scrolling, veil) {
+                snapshotFlow { scrolling.value }.collectLatest { s ->
+                    if (s) veil.animateTo(1f, tween(90, easing = LinearOutSlowInEasing))
+                    else veil.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
+                }
+            }
+        }
+        val veilColor = spec.pausedVeil
         this.clip(shape).hazeChild(state, style) {
             inputScale = HazeInputScale.Fixed(spec.inputScale)
             // 读状态发生在 Haze 的 observeReads 里：滚动开始/结束只让这一个节点更新，不重组
             blurEnabled = !(pause && scrolling?.value == true)
+        }.drawBehind {
+            // 画在模糊/着色之上、栏位内容之下
+            val a = veil.value
+            if (a > 0.001f) drawRect(veilColor, alpha = a)
         }
     } else {
         if (shape == RectangleShape) this.background(spec.fallbackTint)
@@ -342,10 +379,46 @@ fun GlassScaffold(
             ) { padding ->
                 Box(Modifier.fillMaxSize().glassSource(haze)) {
                     content(padding)
+                    NavButtonsProtection(Modifier.align(Alignment.BottomCenter))
                 }
             }
         }
     }
+}
+
+/**
+ * 三键导航区的保护层（手势导航时不画：那里只有一条细手势条，系统也不加遮罩）。
+ *
+ * 窗口关掉了系统的导航栏对比度遮罩（Theme.kt），所以由这里负责：
+ * - 毛玻璃：从内容渐隐到 0.90→0.97 的背景色（上沿 20dp 渐变），按钮下面不再透出清晰的文字；
+ * - 纯色：与顶栏同色的不透明底（与 3fbb87e 详情页的观感一致）。
+ * 它画在内容之上、栏位之下（Scaffold 的 bottomBar 会盖住它），不接收触摸。
+ */
+@Composable
+private fun NavButtonsProtection(modifier: Modifier) {
+    val density = LocalDensity.current
+    val tappable = WindowInsets.tappableElement.getBottom(density)
+    if (tappable <= 0) return
+    val spec = LocalGlass.current
+    val bg = MaterialTheme.colorScheme.background
+    val navH = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+    val fade = if (spec.isGlass) 20.dp else 0.dp
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(navH + fade)
+            .drawWithCache {
+                val f = (fade.toPx() / size.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                val brush = Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    f to bg.copy(alpha = 0.90f),
+                    1f to bg.copy(alpha = 0.97f)
+                )
+                onDrawBehind {
+                    if (spec.isGlass) drawRect(brush) else drawRect(bg)
+                }
+            }
+    )
 }
 
 /** 列表/网格的 contentPadding：Scaffold 的 padding 加上额外留白 */

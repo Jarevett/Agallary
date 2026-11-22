@@ -57,7 +57,11 @@ fun AudioScreen(
     }
     if (items.itemCount == 0) {
         Box(Modifier.fillMaxSize().padding(contentPadding), contentAlignment = Alignment.Center) {
-            EmptyState(title = "没有音频文件", subtitle = "支持 MP3 / AAC / FLAC / Opus / WAV / OGG 等常见格式。")
+            EmptyState(
+                title = "没有音频文件",
+                subtitle = "支持 MP3、AAC、FLAC、Opus、WAV、OGG",
+                icon = Icons.Outlined.MusicNote
+            )
         }
         return
     }

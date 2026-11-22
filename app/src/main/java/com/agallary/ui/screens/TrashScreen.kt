@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -124,6 +125,7 @@ fun TrashScreen(
             Box(Modifier.padding(padding).fillMaxSize()) {
                 EmptyState(
                     title = "Android 10 不支持系统回收站",
+                    icon = androidx.compose.material.icons.Icons.Outlined.Delete,
                     subtitle = "「最近删除」依赖系统的 is_trashed 标记（Android 11 起提供）。在 Android 10 上删除的文件无法通过本应用恢复。"
                 )
             }
@@ -136,7 +138,13 @@ fun TrashScreen(
                 selection = selection,
                 onOpen = { onOpen(list, it) },
                 showHeaders = false,
-                emptyContent = { EmptyState(title = "回收站是空的", subtitle = "删除的照片会在这里保留 30 天。") }
+                emptyContent = {
+                    EmptyState(
+                        title = "回收站是空的",
+                        subtitle = "删除的照片会在这里保留 30 天。",
+                        icon = androidx.compose.material.icons.Icons.Outlined.Delete
+                    )
+                }
             )
         }
     }

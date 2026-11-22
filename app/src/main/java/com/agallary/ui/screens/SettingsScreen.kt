@@ -78,6 +78,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import dev.chrisbanes.haze.HazeState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.OutlinedIconButton
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -172,22 +181,32 @@ fun SettingsScreen(vm: GalleryViewModel, onBack: () -> Unit, onOpenScanExtras: (
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("每行显示")
+                            Text("每行显示", style = rowLabelStyle())
                             Text(
                                 "当前 ${prefs.gridColumns} 列（也可以在时间流双指捏合）",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        TextButton(
+                        // 步进器：两个描边圆钮夹一个定宽数字，右缘与开关列对齐（卡片内 16dp）
+                        OutlinedIconButton(
                             onClick = { vm.setGridColumns(prefs.gridColumns - 1) },
-                            enabled = prefs.gridColumns > 3
-                        ) { Text("−") }
-                        Text("${prefs.gridColumns}")
-                        TextButton(
+                            enabled = prefs.gridColumns > 3,
+                            modifier = Modifier.size(36.dp),
+                            border = stepperBorder(prefs.gridColumns > 3)
+                        ) { Icon(Icons.Default.Remove, "减少一列", Modifier.size(18.dp)) }
+                        Text(
+                            "${prefs.gridColumns}",
+                            style = rowLabelStyle(),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.width(32.dp)
+                        )
+                        OutlinedIconButton(
                             onClick = { vm.setGridColumns(prefs.gridColumns + 1) },
-                            enabled = prefs.gridColumns < 8
-                        ) { Text("+") }
+                            enabled = prefs.gridColumns < 8,
+                            modifier = Modifier.size(36.dp),
+                            border = stepperBorder(prefs.gridColumns < 8)
+                        ) { Icon(Icons.Default.Add, "增加一列", Modifier.size(18.dp)) }
                     }
                     CardDivider()
                     SwitchRow("时间流显示视频", prefs.showVideos) { vm.setShowVideos(it) }
@@ -253,7 +272,7 @@ fun SettingsScreen(vm: GalleryViewModel, onBack: () -> Unit, onOpenScanExtras: (
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("全盘扫描")
+                            Text("全盘扫描", style = rowLabelStyle())
                             Text(
                                 when {
                                     scan.running -> "正在扫描… 已检查 ${scan.scanned} 个文件，发现 ${scan.found} 条"
@@ -268,6 +287,7 @@ fun SettingsScreen(vm: GalleryViewModel, onBack: () -> Unit, onOpenScanExtras: (
                             )
                         }
                         Switch(
+                            colors = settingsSwitchColors(),
                             checked = prefs.fullScanEnabled,
                             onCheckedChange = { on ->
                                 if (on && !FullScanner.hasAllFilesAccess()) {
@@ -304,7 +324,7 @@ fun SettingsScreen(vm: GalleryViewModel, onBack: () -> Unit, onOpenScanExtras: (
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("隐藏相册 PIN")
+                            Text("隐藏相册 PIN", style = rowLabelStyle())
                             Text(
                                 if (hasPin) "已设置，进入隐藏相册需输入" else "未设置，首次进入时设置",
                                 style = MaterialTheme.typography.labelSmall,
@@ -338,7 +358,7 @@ fun SettingsScreen(vm: GalleryViewModel, onBack: () -> Unit, onOpenScanExtras: (
             item {
                 SettingsCard {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Text("A相册 ${BuildConfig.VERSION_NAME}")
+                        Text("A相册 ${BuildConfig.VERSION_NAME}", style = rowLabelStyle())
                         Spacer(Modifier.height(4.dp))
                         Text(
                             "minSdk 29 · target 35 · 仅 Android",
@@ -376,7 +396,8 @@ private fun SectionTitle(text: String) {
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary,
         fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 28.dp, top = 20.dp, bottom = 8.dp)
+        // 与卡片内文字同一左缘：卡片外边距 16 + 行内边距 16
+        modifier = Modifier.padding(start = 32.dp, top = 20.dp, bottom = 8.dp)
     )
 }
 
@@ -406,18 +427,9 @@ private fun CardDivider() {
 @Composable
 private fun LabeledSegments(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Text(label, style = rowLabelStyle())
         Spacer(Modifier.height(8.dp))
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            options.forEachIndexed { i, text ->
-                SegmentedButton(
-                    selected = i == selected,
-                    onClick = { onSelect(i) },
-                    shape = SegmentedButtonDefaults.itemShape(index = i, count = options.size),
-                    label = { Text(text, style = MaterialTheme.typography.labelLarge) }
-                )
-            }
-        }
+        Segments(options, selected, onSelect)
     }
 }
 
@@ -477,7 +489,7 @@ private fun SwitchRow(label: String, checked: Boolean, subtitle: String? = null,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label)
+            Text(label, style = rowLabelStyle())
             if (subtitle != null) {
                 Text(
                     subtitle,
@@ -487,7 +499,7 @@ private fun SwitchRow(label: String, checked: Boolean, subtitle: String? = null,
             }
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = onChange, colors = settingsSwitchColors())
     }
 }
 
@@ -500,16 +512,51 @@ private fun ChoiceRow(
     selected: Int,
     onSelect: (Int) -> Unit
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            options.forEachIndexed { i, text ->
-                FilterChip(
-                    selected = i == selected,
-                    onClick = { onSelect(i) },
-                    label = { Text(text, style = MaterialTheme.typography.labelMedium) }
-                )
-            }
+    // 与「风格 / 主题」同一种控件：同类的单选不再一处分段按钮、一处散开的筛选标签
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(label, style = rowLabelStyle())
+        Spacer(Modifier.height(8.dp))
+        Segments(options, selected, onSelect)
+    }
+}
+
+/** 设置页所有行标题的统一字样：16sp、不加 M3 bodyLarge 的 0.5sp 字距（中文加字距显得松散） */
+@Composable
+private fun rowLabelStyle(): TextStyle = MaterialTheme.typography.bodyLarge.copy(letterSpacing = 0.sp)
+
+/** 分段单选：选中底色走 secondaryContainer（青绿调），描边用 onSurfaceVariant 半透明（深色下 outline 只有约 1.6:1） */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Segments(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val border = scheme.onSurfaceVariant.copy(alpha = 0.5f)
+    val colors = SegmentedButtonDefaults.colors(activeBorderColor = border, inactiveBorderColor = border)
+    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+        options.forEachIndexed { i, text ->
+            SegmentedButton(
+                selected = i == selected,
+                onClick = { onSelect(i) },
+                shape = SegmentedButtonDefaults.itemShape(index = i, count = options.size),
+                colors = colors,
+                label = { Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
+            )
         }
     }
 }
+
+/** 未选中的开关：拇指与描边用 onSurfaceVariant（默认 outline 在深色下与轨道只有约 1.1:1，看不出"关"） */
+@Composable
+private fun settingsSwitchColors(): SwitchColors {
+    val scheme = MaterialTheme.colorScheme
+    return SwitchDefaults.colors(
+        uncheckedThumbColor = scheme.onSurfaceVariant,
+        uncheckedBorderColor = scheme.onSurfaceVariant,
+        uncheckedTrackColor = scheme.surfaceVariant
+    )
+}
+
+@Composable
+private fun stepperBorder(enabled: Boolean) = BorderStroke(
+    1.dp,
+    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 0.5f else 0.2f)
+)

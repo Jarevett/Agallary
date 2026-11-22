@@ -110,7 +110,7 @@ fun AlbumsScreen(
         modifier = Modifier.fillMaxSize()
     ) {
         item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
-            SectionHeader("文件夹相册", "${folders.size} 个")
+            SectionHeader("文件夹相簿", "${folders.size} 个")
         }
         items(folders, key = { "folder-${it.bucketId}" }) { folder ->
             FolderAlbumCard(folder) { onOpenFolder(folder) }
@@ -118,7 +118,7 @@ fun AlbumsScreen(
         if (folders.isEmpty()) {
             item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
                 Text(
-                    "还没有文件夹（媒体库为空或权限未授予）",
+                    "还没有文件夹相簿（媒体库为空或权限未授予）",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = 8.dp)
@@ -166,10 +166,11 @@ fun AlbumsScreen(
 @Composable
 private fun SectionHeader(title: String, trailing: String) {
     Row(
-        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 0.dp, start = 2.dp),
+        // 与卡片左边缘对齐（contentPadding 已经给了 16dp）；层级与时间流日期组头一致，低于页面标题
+        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 0.dp),
         verticalAlignment = Alignment.Bottom
     ) {
-        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold))
         Text(
             "  $trailing",
             style = MaterialTheme.typography.labelMedium,
@@ -283,7 +284,7 @@ private fun CoverCard(
             fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 8.dp, start = 4.dp)
+            modifier = Modifier.padding(top = 8.dp)
         )
     }
 }

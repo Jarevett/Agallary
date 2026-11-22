@@ -106,6 +106,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import kotlinx.coroutines.launch
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -430,7 +437,7 @@ fun MediaGrid(
                         top = contentPadding.calculateTopPadding() + 12.dp,
                         bottom = contentPadding.calculateBottomPadding() + 12.dp
                     )
-                    .width(40.dp)
+                    .width(24.dp)
             )
         }
     }
@@ -566,7 +573,7 @@ fun TimelineGrid(
                         top = contentPadding.calculateTopPadding() + 12.dp,
                         bottom = contentPadding.calculateBottomPadding() + 12.dp
                     )
-                    .width(40.dp)
+                    .width(24.dp)
             )
         }
     }
@@ -701,6 +708,25 @@ private fun FastScroller(
     val tickPx = with(density) { 7.dp.toPx() }
     val colors = MaterialTheme.colorScheme
 
+    // 轨道与年份刻度只在滚动/拖动时（及其后 1.2s）出现，静止时只留拇指：
+    // 不再有一条常驻的灰带压在右列照片上。透明度只在绘制阶段读。
+    var railActive by remember { mutableStateOf(false) }
+    val railAlpha = remember { Animatable(0f) }
+    LaunchedEffect(gridState) {
+        snapshotFlow { gridState.isScrollInProgress }.collectLatest { s ->
+            if (s) railActive = true else { delay(1200); railActive = false }
+        }
+    }
+    LaunchedEffect(Unit) {
+        snapshotFlow { railActive || dragging }.collectLatest { on ->
+            railAlpha.animateTo(if (on) 1f else 0f, tween(if (on) 150 else 300))
+        }
+    }
+    // 拇指的触摸区（上下各多 16dp）实际摆放的 y：手势里把局部坐标换回轨道坐标
+    val thumbHitY = remember { floatArrayOf(0f) }
+    val thumbHitH = remember { intArrayOf(0) }
+    val slopPx = with(density) { 16.dp.toPx() }
+
     // 拖动跳转：按帧取最新目标，下标没变就不滚
     LaunchedEffect(gridState) {
         snapshotFlow { targetIndex }
@@ -736,39 +762,90 @@ private fun FastScroller(
         targetIndex = index
     }
 
-    Box(
-        modifier = modifier
-            .onSizeChanged { trackH = it.height.coerceAtLeast(1) }
-            .pointerInput(Unit) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    dragging = true
-                    scrub(down.position.y)
-                    down.consume()
-                    do {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull() ?: break
-                        if (change.pressed) {
-                            scrub(change.position.y)
-                            change.consume()
-                        }
-                    } while (event.changes.any { it.pressed })
-                    dragging = false
-                    targetIndex = -1
-                    scope.launch { delay(650); latestOnScrub("", frac * (trackH - thumbHeight()).coerceAtLeast(1f)) }
+    // 手势：down 落点 + offsetY() = 轨道坐标
+    suspend fun PointerInputScope.scrubGesture(offsetY: () -> Float) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            dragging = true
+            scrub(down.position.y + offsetY())
+            down.consume()
+            if (AppLog.verbose) AppLog.d("[Scrub] down y=${down.position.y + offsetY()} off=${offsetY()}")
+            var lastY = down.position.y + offsetY()
+            var n = 0
+            do {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull() ?: break
+                if (change.pressed) {
+                    lastY = change.position.y + offsetY()
+                    scrub(lastY)
+                    change.consume()
+                    n++
+                } else if (event.type == PointerEventType.Release) {
+                    // 主线程忙（每次跳转都要排一屏新内容）时 move 会被合并，最后一个 move 可能离抬手点很远：
+                    // 以抬手位置为准（实测 1.2s 的拖动只处理到 5–7 个 move，停在 11% 而不是顶部）
+                    lastY = change.position.y + offsetY()
+                    scrub(lastY)
+                    change.consume()
                 }
-            }
+            } while (event.changes.any { it.pressed })
+            if (AppLog.verbose) AppLog.d("[Scrub] up lastY=$lastY moves=$n frac=$frac target=$targetIndex type=${currentEvent.type}")
+            // 最后一次 move 和抬起常在同一帧：按帧消费的协程可能还没看到最后的目标就被置回 -1，
+            // 这里直接把最后的目标补滚一次（拖到底必定停在最早的年份）
+            val last = targetIndex
+            if (last >= 0) scope.launch { gridState.scrollToItem(last) }
+            dragging = false
+            targetIndex = -1
+            scope.launch { delay(650); latestOnScrub("", frac * (trackH - thumbHeight()).coerceAtLeast(1f)) }
+        }
+    }
+
+    // 外层不带手势（不参与命中测试）：静止时只有拇指附近吃触摸，右列照片其余部分的点按直接落到格子上
+    Box(
+        modifier = modifier.onSizeChanged { trackH = it.height.coerceAtLeast(1) }
     ) {
+        // 滚动中/刚滚完：整条轨道可点可拖（按在轨道任意位置直接跳）
+        if (railActive) {
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { scrubGesture { 0f } })
+        }
+        // 拇指触摸区：随拇指摆放（只重新摆放这一个空节点），放在最上层
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .layout { measurable, c ->
+                    val full = c.maxHeight
+                    // 甩动中（整条轨道已可点）不读滚动位置：这个节点不必每帧重新摆放，停下 1.2s 后再归位到拇指
+                    val follow = dragging || !railActive || thumbHitH[0] == 0
+                    val h: Int
+                    val y: Int
+                    if (follow) {
+                        val th = thumbHeight()
+                        val top = (full - th) * (if (dragging) frac else progress())
+                        h = (th + 2 * slopPx).roundToInt().coerceIn(0, full)
+                        y = (top - slopPx).roundToInt().coerceIn(0, (full - h).coerceAtLeast(0))
+                    } else {
+                        h = thumbHitH[0].coerceIn(0, full)
+                        y = thumbHitY[0].roundToInt().coerceIn(0, (full - h).coerceAtLeast(0))
+                    }
+                    val p = measurable.measure(Constraints.fixed(c.maxWidth, h))
+                    layout(c.maxWidth, full) {
+                        thumbHitY[0] = y.toFloat()
+                        thumbHitH[0] = h
+                        p.place(0, y)
+                    }
+                }
+                .pointerInput(Unit) { scrubGesture { thumbHitY[0] } }
+        )
         Canvas(Modifier.align(Alignment.Center).width(12.dp).fillMaxHeight()) {
             val cx = size.width / 2f
             val thumb = thumbHeight()
             val top = (size.height - thumb) * (if (dragging) frac else progress())
+            val ra = railAlpha.value
 
             // 年份分界线（在轨道上，不抢视觉）
-            yearMarks.forEach { (f, _) ->
+            if (ra > 0.01f) yearMarks.forEach { (f, _) ->
                 val y = f * size.height
                 drawLine(
-                    color = colors.onSurface.copy(alpha = 0.30f),
+                    color = colors.onSurface.copy(alpha = 0.30f * ra),
                     start = Offset(cx - tickPx, y),
                     end = Offset(cx + tickPx, y),
                     strokeWidth = 1.dp.toPx()
@@ -776,8 +853,8 @@ private fun FastScroller(
             }
 
             // 轨道：柔光底 + 细芯
-            drawRoundRect(
-                color = colors.onSurface.copy(alpha = if (dragging) 0.16f else 0.09f),
+            if (ra > 0.01f) drawRoundRect(
+                color = colors.onSurface.copy(alpha = (if (dragging) 0.16f else 0.09f) * ra),
                 topLeft = Offset(cx - railPx * 1.6f, 0f),
                 size = Size(railPx * 3.2f, size.height),
                 cornerRadius = CornerRadius(railPx * 1.6f)
@@ -914,8 +991,9 @@ private fun androidx.compose.foundation.layout.BoxScope.SelectionMarks(selected:
             .background(scheme.primary.copy(alpha = 0.28f))
     )
     Box(
+        // 左上角：右上角是快速滚动条的位置（右列格子的勾会被拇指压住/点到滚动条上），也避开收藏点
         modifier = Modifier
-            .align(Alignment.TopEnd)
+            .align(Alignment.TopStart)
             .padding(6.dp)
             .size(22.dp)
             .clip(CircleShape)

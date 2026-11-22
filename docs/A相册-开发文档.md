@@ -1260,6 +1260,7 @@ adb shell "content query --uri content://media/external/images/media --projectio
 决定：`dev.chrisbanes.haze:haze:1.1.1`——它是最后一个精确依赖 compose-ui 1.7.5 的版本（1.3–1.5 依赖 1.7.7/1.7.8 并拉高 core/activity，1.6+ 基于 Compose 1.8）；`dependencyInsight` 确认 ui 仍是 1.7.5。模糊只用于栏位/胶囊；弹窗是独立窗口，改为模糊应用根节点；TextureView 视频不做实时模糊。
 代价：查看器/播放器的顶栏样式偏离 AvifViewer 原样（ADR-15 的"完全一致"在外观上不再成立，行为不变）；API 29–31 只有半透明着色。
 性能：一直实时模糊时，每条玻璃栏每帧都要把整块内容重放进离屏层再模糊，RenderThread「issue」阶段中位数 1.3→3.0ms，甩动 p90 比 3fbb87e 高 7–9ms（输入缩到 1/2、只模糊顶栏都不够）。最终方案：**内容滚动期间暂停模糊**（着色不变，`LocalGlassScrolling`），停下后恢复。6 对交替 A/B：verify 态 janky +0.19 点、p90 +2.0ms；fresh 态 janky +0.49 点、p90 +2.0ms（`tmp/20261121-verify/7-glass/VERIFY.md`）。
+补充（8-polish）：暂停期间叠一层同色"雾"代替清晰的半透明内容（只在绘制阶段读一个 Animatable，进出各一次短动画），三键导航区改由应用画保护层；复测见 `tmp/20261121-verify/8-polish/VERIFY.md`。
 
 ---
 
@@ -1277,6 +1278,16 @@ adb shell "content query --uri content://media/external/images/media --projectio
 **删除**
 
 - `SelectionBar.kt`（五处操作条合并为 `GlassActionBar`，触控目标 ≥ 48dp）。
+
+**视觉打磨（8-polish，`tmp/20261121-verify/8-polish/VERIFY.md`）**
+
+- 三键导航区：窗口关掉系统导航栏对比度遮罩，由 `GlassScaffold` 画保护层（毛玻璃 0.90→0.97 渐隐带，纯色为不透明背景色）；弹窗/底部面板窗口同样关掉遮罩；
+- 滚动中暂停模糊时，栏位叠一层同色"雾"（90ms 淡入、220ms 淡出），合成后深色 0.90 / 浅色 0.92，不再露出清晰的格子缝和文字；
+- 纯色/毛玻璃配色补齐容器色阶与 secondaryContainer（中性灰 + 青绿），去掉 M3 默认的紫色弹窗、面板、分段按钮与开关轨道；纯色基础色不变；
+- 浅色玻璃主色 #00574C、错误色 #9C1C15，深色玻璃错误色 #FF9E96：玻璃栏最坏情况下文字 ≥ 4.5:1；
+- 弹窗变暗与底部面板一致（毛玻璃：深 0.40 / 浅 0.22），浅色弹窗玻璃 0.92；「加入相簿」面板随内容高度、空列表给主按钮、标题 titleLarge；
+- 快速滚动条：静止时只留拇指（轨道和年份刻度在滚动/拖动时及其后 1.2s 显示），触摸区收窄到 24dp 且静止时只有拇指附近吃触摸，右列格子的点按不再被吞；拖动以抬手位置为准（主线程忙时 move 会被合并）；多选勾选移到格子左上角；
+- 空状态按页面换图标（音频/回收站/搜索/文件夹），副标题均衡断行；相簿页左缘对齐、分组标题降为 titleMedium、统一用「相簿」；设置页行标题统一字样、步进器换成描边圆钮、解码等选项改为分段按钮、关闭态开关可辨；纯色多选操作条不再带色调抬升。
 
 ## 1.3.0（2026-11-21）
 
