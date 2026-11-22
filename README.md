@@ -1,105 +1,196 @@
 # A相册（Agallary）
 
-一个纯本地、不联网、不申请网络权限的 Android 相册。Kotlin + Jetpack Compose 原生开发。
+一个纯本地、不联网（清单里显式移除了 INTERNET）的 Android 相册，Kotlin + Jetpack Compose 原生开发。当前版本 **1.4.0**（versionCode 5）。
 
-- **三种组织方式**：时间流（按日分组）、文件夹、相簿（默认按文件夹分组，也可建多归属相簿）
-- **查看器/播放器沿用 AvifViewer**：旋转、另存、重命名、实况照片、HDR、FFmpeg 播放，UI 与控件完全一致
-- **全格式**：AVIF / HEIC / JPEG XL / TIFF / SVG / GIF / 动图；视频与音频用 Media3
-- **全盘扫描**：补充 MediaStore 未收录的媒体（需「所有文件访问」，默认关闭）
-- **系统打开方式**：图片/视频/音频可直接「用 A相册 打开」
-- **独立音频相册**、**最近删除**、**隐藏相册（PIN）**
-- **万级库不卡**：首屏 400 项、每页 200、预取两页；惰性文件夹聚合；三级缩略图缓存
-- **手感**：全屏高度快速滚动条（拇指 ≥56dp、按下即跳）、双指捏合 3–8 列、返回保留位置
+卖点两条：**能打开别人打不开的图**（AVIF / HEIC / JPEG XL / TIFF / RAW / SVG / 动图 / 实况照片），**大库不卡**（1.2 万张的库冷启动直接从本地索引出版面，快速滚动条一拖到 2021 年）。
 
----
+完整的需求、架构、数据层、性能方法、ADR、排障与变更日志在 **[`docs/A相册-开发文档.md`](docs/A相册-开发文档.md)**（唯一权威文档）。本页只讲"在一台新机器上跑起来"。
 
-## 环境
+## 截图
 
-| 项 | 版本 |
+模拟器（API 34，1080×2400）+ 合成的 12,000 张照片库，1.4.0 代码。
+
+| 毛玻璃 · 浅色 | 毛玻璃 · 深色 | 多选操作条 |
+| :---: | :---: | :---: |
+| ![时间流（毛玻璃浅色）](docs/images/01-glass-light-timeline.png) | ![时间流（毛玻璃深色）](docs/images/02-glass-dark-timeline.png) | ![多选](docs/images/03-glass-light-selection.png) |
+| **相簿（文件夹相簿）** | **设置 · 外观** | **纯色风格 · 深色** |
+| ![相簿](docs/images/04-glass-dark-albums.png) | ![设置](docs/images/05-glass-dark-settings.png) | ![纯色](docs/images/06-solid-dark-timeline.png) |
+
+来源：`tmp/20261121-verify/11-final/shots/ui/` 与 `8-polish/shots/glass-light-selection.png`，用 Pillow 缩到 540px 宽。
+
+## 功能
+
+- **四个页签**：照片（时间流，按天分组）、相簿（文件夹相簿 + 我的相簿，一张图可属多个相簿）、文件夹、音频
+- **持久时间流索引**：`timeline_index.db` 存全部时间流行和按天直方图；冷启动不查 MediaStore，后台按 generation 增量同步，增删后网格停在原位
+- **快速滚动条**：拖到底立刻是最早的年份（按位置跳读），年份刻度与「2021年1月」气泡来自索引
+- **查看器/播放器**（移植自 AvifViewer）：缩放、旋转、边缘滑动翻页、另存为、重命名（系统授权）、信息面板、HDR、实况照片原位播放；Media3 播放，FFmpeg 软解兜底（arm64）
+- **全格式**：AVIF / HEIC / JPEG XL / TIFF / RAW / SVG / GIF / 动态 WebP / 动画 JXL / HEIF 序列
+- **整理**：多选（分享上限 500 项）、加入相簿、收藏（别的应用的照片走系统确认）、隐藏、删除进系统回收站（「最近删除」可恢复）
+- **隐藏相册**：PIN（只存 SHA-256），连续错 5 次起锁定并翻倍，后台 30 秒重新上锁，最近任务不留截图。是访问控制，不是加密
+- **两种界面风格**：毛玻璃（默认，Haze 实时模糊，滚动时暂停模糊）/ 纯色；跟随系统/浅色/深色；「降低特效」
+- **系统集成**：「用 A相册 打开」图片/视频/音频，分享到本应用
+- **全盘扫描**（可选，默认关）：补充 MediaStore 没收录的文件，需要「所有文件访问」
+
+## 快速开始
+
+### 1. 环境
+
+原开发机（Windows 11 + Git Bash）的配置，新机器照着装即可：
+
+| 项 | 版本 / 路径 |
 | --- | --- |
-| JDK | 17（本机 `D:\Apps\jdk-17`，通过 `JAVA_HOME` 指定） |
-| Android SDK | `D:\Apps\Android\Sdk`（platform 35/36、build-tools 35） |
-| Gradle | 8.9 |
-| AGP / Kotlin | 8.7.3 / 2.3.0 |
-| min / target / compile | 29 / 35 / 36 |
+| JDK | 17（Temurin 17.0.21.1），`D:\Apps\jdk-17` |
+| Gradle | 8.9，`D:\Apps\gradle-8.9`。**仓库里没有 gradlew**，用 PATH 上的 `gradle` |
+| Android SDK | `D:\Apps\Android\Sdk`：platforms android-35 / android-36，build-tools 34 / 35 / 36，**NDK 27.1.12297006**，cmake 3.22.1，emulator，platform-tools，system-images `android-34;default;x86_64` |
+| Gradle 缓存 | `GRADLE_USER_HOME=D:\Apps\.gradle` |
+| AGP / Kotlin | 8.7.3 / 2.3.0（avif-coder 的元数据要求 Kotlin ≥ 2.3.0） |
+| Compose / Haze | BOM 2024.10.01（compose-ui 1.7.5）/ Haze 1.1.1（锁死，原因见文档 ADR-27） |
+| minSdk / target / compile | 29 / 35 / 36（`android.suppressUnsupportedCompileSdk=36`） |
+| Python（可选） | 3.12 + Pillow：`tools/gen_library.py`；图标脚本另需 resvg-py、shapely |
 
-## 构建
+NDK 必须是这个版本：`app/build.gradle.kts` 写死了 `ndkVersion`，没装时 release 构建会报 `Unable to strip`，原生库带着符号表进包。
 
-项目没有 gradlew，需要 PATH 上有 Gradle 8.9。Git Bash 下可直接 `source tools/env.sh`；
-`ANDROID_HOME` 是 `/d/...` 这种 POSIX 路径时 Gradle 认不出，需在 `local.properties`（不入库）写 `sdk.dir=D\:/Apps/Android/Sdk`。
+### 2. tools/env.sh
 
-```bash
-gradle assembleDebug      # 调试包（arm64 + x86_64）：app/build/outputs/apk/debug/
-gradle assembleRelease    # 正式包（arm64）：app/build/outputs/apk/release/
-gradle assembleBenchmark  # 性能测量包（x86_64，R8 + 不可调试 + debug 签名）：测帧率用它，不要用 debug 包
-gradle assembleDebug -PcomposeReports   # 额外输出 Compose 编译器稳定性报告到 app/build/compose_compiler/
-```
-
-产物同时输出到 `dist/`：
-
-- `dist/A相册-1.3.0.apk`（正式，arm64，已签名）
-- `dist/A相册-1.3.0-debug.apk`（调试，可装 x86_64 模拟器）
-
-签名文件：`keystore/agallary-release.jks`（不入库）。密码不再写在 `app/build.gradle.kts` 里，
-按顺序读取 Gradle 属性 / 环境变量 / `local.properties` 的 `AGALLARY_STORE_PW`、`AGALLARY_KEY_PW`
-（别名可选 `AGALLARY_KEY_ALIAS`，默认 `agallary`）；没有签名文件时正式包不签名，调试包不受影响。
-
-## 安装
+`tools/env.sh` 是本机路径，**不入库**。从模板复制后改路径：
 
 ```bash
-adb install -r dist/A相册-1.3.0-debug.apk
-adb shell am start -n com.agallary.debug/com.agallary.MainActivity
+cp tools/env.example.sh tools/env.sh
+source tools/env.sh          # JAVA_HOME、ANDROID_HOME、GRADLE_USER_HOME、PATH、MSYS_NO_PATHCONV=1、$ADB
 ```
 
-首次启动需授予「照片和视频 / 音频」权限；Android 14 可选择「仅部分照片」。
+`MSYS_NO_PATHCONV=1` 不能省：否则 Git Bash 会把 `adb shell ls /sdcard` 里的 `/sdcard` 改写成 `C:/Program Files/Git/sdcard`。副作用是传给 `adb.exe` 的**本地绝对路径**要自己转：`$ADB install "$(cygpath -w /d/xxx/app-debug.apk)"`（相对路径不受影响）。
 
-## 模拟器验收
+### 3. local.properties
 
-本机已有 AVD `agallary`（android-34 / x86_64）：
+在仓库根目录建 `local.properties`（已 gitignore）：
+
+```properties
+# env.sh 里的 ANDROID_HOME 是 /d/... 形式，Gradle（Java）不认，必须在这里写 Windows 路径（冒号要转义）
+sdk.dir=D\:/Apps/Android/Sdk
+# 正式包签名（keystore/agallary-release.jks，不入库）。没有这几项时正式包不签名，其它构建不受影响
+AGALLARY_STORE_PW=<keystore 口令>
+AGALLARY_KEY_PW=<key 口令，缺省同 STORE_PW>
+AGALLARY_KEY_ALIAS=<别名，缺省 agallary>
+```
+
+签名口令的读取顺序：Gradle 属性（`-P` 或 `~/.gradle/gradle.properties`）→ 环境变量 → `local.properties`。
+
+### 4. 构建
 
 ```bash
-"$ANDROID_HOME/emulator/emulator.exe" -avd agallary -no-window -no-audio \
-  -no-boot-anim -gpu host -memory 3072
+source tools/env.sh
+gradle -Dorg.gradle.jvmargs=-Xmx3g assembleDebug      # 一次只跑一个构建
+gradle --stop                                          # 用完停掉守护进程（本机内存要和 3GB 的模拟器共用）
 ```
 
-测帧率/掉帧时必须用 `-gpu host`：`swiftshader_indirect` 是 CPU 软光栅，测出来的 GPU 与掉帧数据没有参考价值。
+`gradle.properties` 已经把 Gradle 限到 3g、Kotlin 守护进程限到 2g。Kotlin 守护进程崩过之后产物可能损坏（表现为启动即闪退），这时 `gradle clean` 再构建。
 
-灌测试素材后需要触发扫描（`adb push` 不会自动入库）：
+## 构建类型：什么时候用哪个
+
+| 类型 | 命令 | 包名 | ABI | R8 | 可调试 | 签名 | 日志默认 | 用途 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| debug | `gradle assembleDebug` | `com.agallary.debug` | arm64-v8a + x86_64 | 否 | 是 | debug | 开 | 日常开发、功能验证、截图。**不能拿来测帧率**（可调试 + 无 R8，甩动掉帧约 60%，同一份代码 benchmark 包约 11%，见 `1-fix23`） |
+| benchmark | `gradle assembleBenchmark`（`-PbenchVariant=x` → `com.agallary.benchmark.x`） | `com.agallary.benchmark` | x86_64 | 与 release 相同（optimize） | 否 | debug | 开 | 模拟器上测甩动帧率、冷启动；`-PbenchVariant` 让新旧两版并排安装做交替 A/B |
+| profiling | `gradle assembleProfiling` | `com.agallary.profiling` | x86_64 | 不混淆、不压缩资源 | 否 | debug | 开 | 只给 `tools/baseline-profile.sh` 采 Baseline Profile |
+| release | `gradle assembleRelease` | `com.agallary` | arm64-v8a | 是（optimize + 按 JNI 保留） | 否 | release（有口令时） | 关 | 发给真机 |
+
+产物在 `app/build/outputs/apk/<类型>/`。发布时手动复制到 `dist/`（不入库），命名 `A相册-<版本>.apk`（正式）/ `A相册-<版本>-debug.apk`。实测体积（`10-optimise`、`11-final`）：release 35.7MB（下载体积 16.5MB）、benchmark 30.3MB、debug 130MB。
+
+## 安装与运行
 
 ```bash
-adb shell 'for f in /sdcard/DCIM/Camera/*; do \
-  am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$f" >/dev/null; done'
+$ADB install -r -d app/build/outputs/apk/debug/app-debug.apk
+$ADB shell am start -n com.agallary.debug/com.agallary.MainActivity
+$ADB logcat -s Agallary:*                       # 日志 tag 统一是 Agallary
+$ADB exec-out run-as com.agallary.debug cat files/log/agallary.log   # 应用内文件日志（logcat 被 ROM 关掉时用）
 ```
 
-截图与日志：
+首次启动授予「照片和视频 / 音频」；Android 14 可以只选部分照片（首页会有横幅提示）。首次启动没有索引，先用 MediaStore 分页出首屏，后台全量建索引（1.2 万张：debug 7.3 秒，benchmark 1.8 秒，见 `2-fix1`）。
+
+benchmark 包用 `adb install` 重装后没有媒体权限，测量前补授权：
 
 ```bash
-adb exec-out screencap -p > shot.png
-adb logcat -s Agallary:*
-# 应用内日志：files/log/agallary.log
+for p in READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_MEDIA_AUDIO ACCESS_MEDIA_LOCATION; do
+  $ADB shell pm grant com.agallary.benchmark android.permission.$p; done
 ```
+
+真机（无线调试）一键安装/授权/抓日志：`bash tools/realdevice.sh <ip:port>`（取 `dist/` 里最新的 `*-debug.apk`）。
+
+## 模拟器
+
+### AVD `agallary`
+
+| 项 | 值（`~/.android/avd/agallary.avd/config.ini`） |
+| --- | --- |
+| 系统镜像 | `system-images;android-34;default;x86_64`（无 Play 商店，`adb root` 可用：采 Baseline Profile 要它） |
+| 屏幕 | 1080 × 2400，420 dpi，三键导航 |
+| CPU / 内存 / 数据分区 | 4 核 / 3072 MB / 8 GB |
+| GPU | `hw.gpu.mode=host` |
+
+新机器上创建：
+
+```bash
+sdkmanager "system-images;android-34;default;x86_64" "emulator" "platform-tools"
+avdmanager create avd -n agallary -k "system-images;android-34;default;x86_64"
+# 然后按上表改 config.ini：hw.lcd.width/height/density、hw.cpu.ncore=4、hw.ramSize=3072、disk.dataPartition.size=8G、hw.gpu.mode=host
+```
+
+### 启动 / 重启
+
+测帧率必须 `-gpu host`：`swiftshader_indirect` 是 CPU 软光栅，测出来的数字没有参考价值。
+
+```powershell
+# PowerShell（后台、无窗口）
+Start-Process D:\Apps\Android\Sdk\emulator\emulator.exe -ArgumentList '-avd','agallary','-no-window','-no-audio','-no-boot-anim','-gpu','host','-memory','3072','-no-snapshot-save' -WindowStyle Hidden
+```
+
+```bash
+# Git Bash：等开机完成；重启用 emu kill 再按上面启动
+$ADB wait-for-device
+until [ "$($ADB shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; do sleep 2; done
+$ADB emu kill
+```
+
+**模拟器会退化**：开机 25–60 分钟后、或分配过大量硬件位图之后，连系统「设置」的列表都会掉帧（对照组从 0.5% 涨到 53–80%，见 `4-profile`、`5-jank-fix`）。任何性能测量前都要重启，并先过「设置」对照闸门（janky ≤ 1.4%），方法见开发文档 §8。**不要 wipe 数据**：照片库在里面。
+
+### 合成照片库（12,000 张）
+
+`tools/gen_library.py` 生成 2021-01-01 … 2026-11-21 均匀分布、带 EXIF 拍摄时间的 JPEG，分 9 个文件夹（Camera 8001、Screenshots 1333、WeChat 1333、Trip_2021…2026 共 1333）。每张图左下角印着 `#序号 时间`，截图里一眼能看出点开的是哪张。
+
+```bash
+python -I tools/gen_library.py tmp/20261121-bigtest/lib 12000
+tar -cf tmp/lib.tar -C tmp/20261121-bigtest/lib .
+$ADB push tmp/lib.tar /data/local/tmp/lib.tar
+$ADB shell 'mkdir -p /sdcard/DCIM && cd /sdcard/DCIM && tar -xf /data/local/tmp/lib.tar && rm /data/local/tmp/lib.tar'
+$ADB shell content call --uri content://media/ --method scan_volume --arg external_primary   # adb push 不会自动入库
+$ADB shell content query --uri content://media/external/images/media --projection _id | wc -l  # 应为 12000
+```
+
+单个文件入库用 `content call --uri content://media --method scan_file --arg /sdcard/DCIM/Camera/xxx.jpg`。
 
 ## 目录
 
 ```
-app/          源码
-docs/         需求、架构、技术决策、开发规范、验收报告、CHANGELOG
-dist/         APK 与验收截图
-tmp/          临时文件（不入库，可随时清空）
-keystore/     签名（不入库）
+app/                 源码（com.agallary.*，查看器在 com.agallary.av.*）
+app/src/main/baseline-prof.txt   App Baseline Profile（tools/baseline-profile.sh 生成）
+docs/                开发文档（唯一权威）与 README 截图
+tools/env.example.sh 环境模板（复制成 tools/env.sh，后者不入库）
+tools/baseline-profile.sh        重新采集 Baseline Profile
+tools/gen_library.py             合成测试照片库
+tools/icon/          启动图标的唯一几何来源 build_icon.py 与预览
+tools/realdevice.sh  真机一键验收
+tmp/                 临时文件与验证证据（不入库，只有 tmp/README.md 入库）
+dist/ keystore/      APK 与签名（不入库）
 ```
 
-## 文档
+## 已知限制（摘要，完整列表见开发文档 §15）
 
-| 文档 | 内容 |
-| --- | --- |
-| `docs/A相册-开发文档.md` | **合集（唯一权威）**：需求、架构、ADR、规范、验收、变更日志 |
-
-## 已知限制
-
-- JPEG XL 文件在 AOSP 上被归为 `media_type=0`，应用无法枚举（解码器已集成）。
-- VVC / AVS3 / RAW 需要 arm64 真机（FFmpeg / libraw 原生库），模拟器未验证。
-- 隐藏相册是**访问控制**，不是文件加密；文件仍在原路径。
-- 全盘扫描需要「所有文件访问」这一敏感权限，默认关闭；只在本地建索引，不上传、不修改文件。
-- 库超过 1.5 万条时，扫描补充项在「扫描补充」页查看，不混排进时间流。
-- Android 10 无系统回收站，删除不可恢复。
+- 性能数据全部来自 x86_64 模拟器；1.4.0 没有在 arm64 真机上测过。FFmpeg、libass、AVIF、HEIC、JXL 动画、RAW、TIFF 的原生路径在 1.4.0 的 R8 规则下**没有在 arm64 设备上验证**（`10-optimise`）。
+- jxl-coder 自带的 libjxl/libbrotli 只有 4KB 对齐，16KB 页的设备上加载不了（JXL 不可用）。
+- 设置里「时间流显示视频」「最新优先」只写进 DataStore，当前没有任何查询读取它们（时间流总是混排视频、最新在前）。
+- 时间流停在顶部时新增的照片插在可见区上方，要往上滑才看得到（`11-final` N3）。
+- 隐藏相册是访问控制，不是文件加密；文件仍在原路径，别的应用照样能看到。
+- 查看器的「旋转 90°」只改显示，不写 EXIF、不改文件。
+- Android 10 没有系统回收站；那里的删除走旧存储模型，直接删除（只做了静态检查，没有 API 29 镜像实测）。
+- 全盘扫描需要「所有文件访问」这一敏感权限，默认关闭，只读不写；扫描补充项进时间流的路径没有实测过。
