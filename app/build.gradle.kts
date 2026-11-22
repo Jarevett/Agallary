@@ -20,6 +20,9 @@ val hasReleaseSigning = releaseKeystore.exists() && secret("AGALLARY_STORE_PW") 
 android {
     namespace = "com.agallary"
     compileSdk = 36
+    // 与 tools/native 下原生库构建脚本同一个 NDK；不写时 AGP 8.7.3 去找未安装的 27.0.x，
+    // stripReleaseDebugSymbols 会跳过全部 .so（libffdemux.so 带着符号表进包）
+    ndkVersion = "27.1.12297006"
 
     defaultConfig {
         applicationId = "com.agallary"
@@ -28,8 +31,11 @@ android {
         versionCode = 4
         versionName = "1.3.0"
 
-        // 模拟器是 x86_64，真机是 arm64；正式包只保留 arm64 由 release 变体覆盖
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        // ABI 不在 defaultConfig 里设：buildType 的 abiFilters 与 defaultConfig 的是"并集"，
+        // 在这里写两种 ABI 后 release 里 clear() 也去不掉 x86_64（1.3.0 正式包因此多带了 ~10MB x86_64 库）。
+        // 各 buildType 自己声明：debug 两种都要（真机 + 模拟器），release 只 arm64，benchmark 只 x86_64。
+        // 定义"默认开日志"：debug/benchmark/profiling 为 true（性能脚本靠 benchmark 包的 logcat 取数），release 为 false
+        buildConfigField("boolean", "LOG_DEFAULT", "true")
         resourceConfigurations += listOf("zh", "en")
     }
 
@@ -49,6 +55,7 @@ android {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
             isMinifyEnabled = false
+            ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         }
         release {
             isMinifyEnabled = true
@@ -58,7 +65,9 @@ android {
                 getDefaultProguardFile("proguard-android.txt"),
                 "proguard-rules.pro"
             )
-            ndk { abiFilters.clear(); abiFilters += "arm64-v8a" }
+            ndk { abiFilters += "arm64-v8a" }
+            // 正式版默认不写日志（设置里的「调试日志」可以打开）
+            buildConfigField("boolean", "LOG_DEFAULT", "false")
         }
         // 性能测量包：与 release 同样的 R8/资源压缩、不可调试，但用 debug 签名、只打 x86_64，
         // 可以直接装到模拟器上跑 gfxinfo（debug 包的帧耗时被可调试 + 无 R8 放大，不能当结论）。
@@ -71,7 +80,9 @@ android {
             signingConfig = signingConfigs.getByName("debug")
             isDebuggable = false
             matchingFallbacks += listOf("release")
+            // initWith(release) 带来了 arm64：这里必须 clear()，只留模拟器用的 x86_64
             ndk { abiFilters.clear(); abiFilters += "x86_64" }
+            buildConfigField("boolean", "LOG_DEFAULT", "true")
         }
         // 采集 Baseline Profile 用：与 benchmark 相同但不混淆，采到的规则是源码类名，
         // 打 release/benchmark 包时由 R8 按混淆映射改写（见 tools/baseline-profile.sh）
@@ -95,14 +106,22 @@ android {
     }
 
     packaging {
-        jniLibs { useLegacyPackaging = true }
+        // .so 不压缩、安装时不解压，直接从 APK 里 mmap（extractNativeLibs=false）。
+        // 取舍（arm64，见 tmp/20261121-verify/10-optimise/VERIFY.md 的体积表）：APK 文件变大约 16MB，
+        // 但装机后不再在 /data/app/.../lib 再存一份解压的 ~30MB 原生库——装机占用是长期的，侧载文件是一次性的。
+        // 注意：jxl-coder 自带的 libjxl*/libbrotli* 只有 4KB 对齐，16KB 页的设备上两种打包方式都加载不了。
+        jniLibs { useLegacyPackaging = false }
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "META-INF/DEPENDENCIES",
                 "META-INF/LICENSE*",
                 "META-INF/NOTICE*",
-                "META-INF/*.kotlin_module"
+                "META-INF/*.kotlin_module",
+                // 应用不联网：Coil 2 带进来的 OkHttp 公共后缀库永远不会被读到
+                "okhttp3/internal/publicsuffix/publicsuffixes.gz",
+                // 只有 kotlin-reflect 读这些元数据，本应用不用反射
+                "**/*.kotlin_builtins"
             )
         }
     }
@@ -161,12 +180,16 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.2.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    // 隐藏相册解锁：生物识别，失败回落应用 PIN
-    implementation("androidx.biometric:biometric:1.1.0")
 
     // 图片软解：AVIF / HEIC / JXL / TIFF / SVG
     implementation("io.github.awxkee:avif-coder:3.0.0")
-    implementation("io.github.awxkee:jxl-coder:2.4.0.5")
+    // jxl-coder 的 POM 把 material / appcompat / constraintlayout 声明成运行时依赖，
+    // 但它的代码一个都没用到：排除掉，省下约 1MB 的 View 体系代码和资源（本应用纯 Compose）
+    implementation("io.github.awxkee:jxl-coder:2.4.0.5") {
+        exclude(group = "com.google.android.material")
+        exclude(group = "androidx.appcompat")
+        exclude(group = "androidx.constraintlayout")
+    }
     implementation("com.caverock:androidsvg-aar:1.4")
     implementation("mil.nga:tiff:3.0.0")
 
