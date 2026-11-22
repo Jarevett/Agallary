@@ -3,7 +3,7 @@
 > 唯一权威文档。对应版本 **1.4.0（versionCode 5）**，最后更新 2026-11-22，代码基线 `f91f603` + 本次文档提交。
 > 目标读者：接手开发的人、要做二次开发的自己、要排查问题或做性能测量的人。
 > 阅读建议：先看第 0、1 章了解产品，第 2–4 章理解结构；改网格/缩略图/主题前读第 5、7、8 章和 12「编码规范」；遇到环境问题直接翻第 11 章。
-> 在新机器上把项目跑起来的步骤在仓库根目录的 `README.md`，这里不重复。
+> 在新机器上把项目跑起来的步骤在仓库根目录的 `README.md`，这里不重复；在空白机器上从零重建整套环境（`D:\Apps` 布局与安装命令、原生库构建链、模拟器）和交接清单在 [`环境搭建与交接.md`](环境搭建与交接.md)。
 > 1.3.0 → 1.4.0 这一轮的过程（时间线、每轮决策与放弃的方案、环境部署、签名口令轮换、模拟器删除与重建、打包归档、证据索引）在 [`开发记录.md`](开发记录.md)。
 
 **证据引用约定**：所有数字都来自验证记录，写作〔目录名〕的指 `tmp/20261121-verify/<目录名>/VERIFY.md`（例如〔7-glass〕），〔diag〕指 `tmp/20261121-diag/diagnosis.json`，其它文件写相对 `tmp/20261121-verify/` 的路径。`tmp/` 不入库，只在原开发机上；新机器上要复现，按第 8、10 章的命令重新测。没有证据文件的数字本文不写；做不到的地方明确标「未实测」。
@@ -29,6 +29,7 @@
 - [16. 变更日志](#16-变更日志)
 - [17. 路线图](#17-路线图)
 - [附：开发记录（1.3.0 → 1.4.0 的过程）](开发记录.md)
+- [附：环境搭建与交接](环境搭建与交接.md)
 
 ---
 
@@ -329,7 +330,7 @@ TimelineScreen
 | avif-coder / jxl-coder / androidsvg / tiff | 3.0.0 / 2.4.0.5 / 1.4 / 3.0.0 | jxl-coder 排除 material/appcompat/constraintlayout |
 | junit | 4.13.2（testImplementation） | 目前没有单元测试源码 |
 
-原生库：`app/src/main/jniLibs/arm64-v8a/` 下 `libavformat.so`、`libffdemux.so`、`librawjni.so`（由 AvifViewer 工程用 NDK 27.1.12297006 构建，本仓库没有构建脚本）；其余 `.so` 来自 aar。
+原生库：`app/src/main/jniLibs/arm64-v8a/` 下 `libavformat.so`、`libffdemux.so`、`librawjni.so`（由 AvifViewer 工程用 NDK 27.1.12297006 构建，与 AvifViewer 里的文件 md5 相同）；NextLib aar 里的 arm64 `libavcodec/libavutil/libswresample/libswscale` 与 `libavformat.so` 是同一次构建；其余 `.so` 来自 Maven 依赖的 aar。构建脚本的参考副本在 `tools/native-ref/`（`build_ffmpeg_arm64.sh`、`build_libraw_arm64.sh` 与两个 16 KB 页检查脚本）；逐个文件的来源、脚本里写死的路径、怎么重建和换进来见 [`环境搭建与交接.md`](环境搭建与交接.md) 第 3 章。`libffdemux.so` 的构建步骤没有记录。
 
 ---
 
@@ -989,7 +990,7 @@ gradle --stop
 
 `gradle.properties`：Gradle `-Xmx3g`、Kotlin 守护进程 `-Xmx2g`（不写时它继承 Gradle 的堆上限，两个大 JVM 抢内存；`gradle.properties` 注释记录的实测工作集约 1.65 GB）、parallel、caching、`android.suppressUnsupportedCompileSdk=36`（avif-coder 要求 compileSdk 36，AGP 8.7.3 官方上限 35）。本机约 13 GB 内存要和 3 GB 的模拟器共用：**一次只跑一个构建**，用完 `gradle --stop`。
 
-`tools/env.sh` 与 `local.properties` 的写法见 README。
+`tools/env.sh` 与 `local.properties` 的写法见 README；工具的下载地址、安装命令、环境变量和逐项核对见 [`环境搭建与交接.md`](环境搭建与交接.md) 第 1、2 章。
 
 ## 9.2 构建类型
 
@@ -1019,7 +1020,7 @@ gradle --stop
 
 ## 9.4 签名
 
-`keystore/agallary-release.jks`（不入库）。口令按顺序读：Gradle 属性（`-P` 或 `~/.gradle/gradle.properties`）→ 环境变量 → `local.properties`；键名 `AGALLARY_STORE_PW`、`AGALLARY_KEY_PW`（缺省同 STORE_PW）、`AGALLARY_KEY_ALIAS`（缺省 `agallary`）。签名文件或口令缺失时（干净检出、CI）正式包不签名，其它构建完全不依赖它们。
+`keystore/agallary-release.jks`（不入库）。口令按顺序读：Gradle 属性（`-P` 或用户级 `gradle.properties`，本机 `GRADLE_USER_HOME=D:\Apps\.gradle`，所以是 `D:\Apps\.gradle\gradle.properties`）→ 环境变量 → `local.properties`；键名 `AGALLARY_STORE_PW`、`AGALLARY_KEY_PW`（缺省同 STORE_PW）、`AGALLARY_KEY_ALIAS`（缺省 `agallary`）。签名文件或口令缺失时（干净检出、CI）正式包不签名，其它构建完全不依赖它们。
 
 **口令已轮换（2026-11-22，〔10-optimise〕privacy-paths-ux-07，属主决定）**：旧口令曾以明文写在 `app/build.gradle.kts` 里（基线提交 2dac2ba 加入，c1ea9bc 移出）。keystore 是 PKCS12（key 口令与 store 口令相同），在副本上用 `keytool -storepasswd` 改口令，核对新口令能开、旧口令被拒、证书不变后替换；新口令只在 `local.properties`；正式包用新口令重签，`apksigner verify --print-certs` 证书 SHA-256 仍是 `264910c8…53eb7e3`。诊断文件与编排记录里的旧口令已等长打码；git 历史按属主决定不改写（旧口令仍在 2dac2ba / c1ea9bc 里，但已打不开 keystore）。过程见[开发记录 §5](开发记录.md#5-签名口令轮换记录)。**`keystore/` 与 `local.properties` 是唯一副本，要单独备份，不放进共享归档。**
 
@@ -1166,6 +1167,9 @@ gradle --stop
 | sdkmanager 把包装进了 `D:\AppsAndroidSdk` | Git Bash 里 `--sdk_root=D:\\Apps\\Android\\Sdk` 的反斜杠被吃掉 | 在 PowerShell 里跑 sdkmanager，或正斜杠 + `MSYS2_ARG_CONV_EXCL='*'`（开发记录 §1.3） |
 | PowerShell 里 keytool 报参数错 | PowerShell 改坏了 `-J-Duser.language=en` | keytool 在 Git Bash 里跑 |
 | `Expand-Archive` 解压失败 | 深层目录下路径太长 | 直接解压到短路径 |
+| `emulator -avd agallary` 报找不到 AVD | 2026-11-22 已删除 AVD、emulator 与系统镜像 | 按 [环境搭建与交接](环境搭建与交接.md) 第 5 章重建并重新灌照片库 |
+| 新开的 PowerShell 里 `java -version` 是 24.0.1 | 系统 PATH 里的 Oracle `javapath` 排在用户 PATH 前面 | 不影响构建（Gradle 用 `JAVA_HOME`，`tools/env.sh` 把 JDK 17 放在 Git Bash 的 PATH 最前） |
+| Git Bash 里直接跑 `apksigner.bat` 没有输出 | 没查清 | `java -jar "$(cygpath -w "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar")" verify --print-certs -v <apk>`，或在 PowerShell 里跑 |
 
 ## 11.3 应用问题对照表
 
@@ -1517,7 +1521,7 @@ $ADB shell setprop log.tag.AgallaryNoThumbDisk D                # 关掉缩略�
 | --- | --- | --- |
 | 没有真机数据 | 1.4.0 的所有性能数字来自 x86_64 模拟器；arm64 装机占用是估算 | 〔10-optimise〕 |
 | 原生路径未在 arm64 回归 | FFmpeg 解复用/解码、libass、AVIF、HEIC、JXL 动画、RAW、TIFF 在新的 R8 keep 规则下没有在 arm64 设备上跑过（JNI 名字只在 mapping 里核对过） | 〔10-optimise〕 |
-| 16KB 页设备上 JXL 不可用 | jxl-coder 自带的 libjxl*/libbrotli* 只有 4KB 对齐 | 〔10-optimise〕、`app/build.gradle.kts` 注释 |
+| 16KB 页设备上 JXL 不可用 | jxl-coder 自带的 libjxl*/libbrotli* 只有 4KB 对齐。对 1.4.0 正式包的整包扫描：20 个 `.so` 里正好是这 7 个不过（`Align 0x1000`），其余 13 个通过，`zipalign -c -P 16` 通过；没有 16 KB 设备上的实测 | 〔10-optimise〕、`app/build.gradle.kts` 注释、[环境搭建与交接](环境搭建与交接.md) 3.6 |
 | 两个设置项无效 | 「时间流显示视频」（`show_videos`）「最新优先」（`newest_first`）只写 DataStore，没有任何查询读取：时间流总是混排视频、最新在前 | 代码检索 `showVideos` / `newestFirst` 只出现在 `SettingsStore.kt` 与 `SettingsScreen.kt` |
 | 新照片插在可见区上方 | 停在顶部时新增的照片出现在可见区上方（滚动锚点留在原来的组），要往上滑或拖滚动条才看得到 | 〔11-final〕N3 |
 | 退出动画吞点击 | BACK 后约 200 ms 内落在画面上的点击被正在退出的查看器层吞掉（3fbb87e 的 `AnimatedVisibility` 也一样） | 〔7-glass〕〔8-polish〕 |
@@ -1593,7 +1597,7 @@ $ADB shell setprop log.tag.AgallaryNoThumbDisk D                # 关掉缩略�
 - FileProvider 只开放 `motion/`、`clip/`、外部存储、`/storage`；数据迁移排除全部数据；移除 Media3 带进来的网络/唤醒锁权限；VIEW 去掉 BROWSABLE。
 - ABI 按 buildType；NDK 27.1.12297006；原生库不压缩；jxl-coder 排除 View 体系依赖。
 - Coil 内存缓存 20% → 25%。
-- 发布后（2026-11-22）：签名口令轮换（证书不变，9.4）；验收用的模拟器与系统镜像已删除；新增 `docs/开发记录.md`（过程记录与证据索引）。
+- 发布后（2026-11-22）：签名口令轮换（证书不变，9.4）；验收用的模拟器与系统镜像已删除；新增 `docs/开发记录.md`（过程记录与证据索引）；新增 `docs/环境搭建与交接.md`（从零重建环境、原生库来源与重建、16 KB 页检查结果、模拟器重建、交接清单）与 `tools/native-ref/`（AvifViewer 原生构建/检查脚本的参考副本）；排障表补「AVD 已删除」「PATH 上的 JDK 24」「Git Bash 里 apksigner.bat 无输出」三条。
 - 文档：README 与本文件按 1.4.0 代码重写；删除过时内容（旧 ADR-13「缩略图按列数请求尺寸」、1.3.0 的真机基线表、`dist/shots` 证据索引、旧 JDK/构建说明、已删除文件的代码索引）。
 
 ## 1.3.0（2026-11-21）

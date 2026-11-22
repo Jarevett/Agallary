@@ -4,7 +4,7 @@
 
 卖点两条：**能打开别人打不开的图**（AVIF / HEIC / JPEG XL / TIFF / RAW / SVG / 动图 / 实况照片），**大库不卡**（1.2 万张的库冷启动直接从本地索引出版面，快速滚动条一拖到 2021 年）。
 
-完整的需求、架构、数据层、性能方法、ADR、排障与变更日志在 **[`docs/A相册-开发文档.md`](docs/A相册-开发文档.md)**（唯一权威文档）。本页只讲"在一台新机器上跑起来"。1.3.0 → 1.4.0 这一轮是怎么做出来的（时间线、每轮决策与放弃的方案、环境部署、签名口令轮换、模拟器删除与重建、打包归档）记在 **[`docs/开发记录.md`](docs/开发记录.md)**。
+完整的需求、架构、数据层、性能方法、ADR、排障与变更日志在 **[`docs/A相册-开发文档.md`](docs/A相册-开发文档.md)**（唯一权威文档）。本页只讲"在一台新机器上跑起来"。1.3.0 → 1.4.0 这一轮是怎么做出来的（时间线、每轮决策与放弃的方案、环境部署、签名口令轮换、模拟器删除与重建、打包归档）记在 **[`docs/开发记录.md`](docs/开发记录.md)**。在一台空白的 Windows 机器上从零重建整套环境（`D:\Apps` 布局、可直接粘贴的下载/安装命令、原生库构建链、模拟器重建）和交接清单（哪些东西不在 7z 包里、必须单独带走）见 **[`docs/环境搭建与交接.md`](docs/环境搭建与交接.md)**。
 
 ## 截图
 
@@ -35,14 +35,15 @@
 
 ### 1. 环境
 
-原开发机（Windows 11 + Git Bash）的配置，新机器照着装即可：
+原开发机（Windows 11 + Git Bash）的配置，新机器照着装即可（下载地址、安装命令和逐项核对见 [环境搭建与交接 §1–2](docs/环境搭建与交接.md#1-目录布局与版本)）：
 
 | 项 | 版本 / 路径 |
 | --- | --- |
 | JDK | 17（Temurin 17.0.21.1），`D:\Apps\jdk-17` |
 | Gradle | 8.9，`D:\Apps\gradle-8.9`。**仓库里没有 gradlew**，用 PATH 上的 `gradle` |
-| Android SDK | `D:\Apps\Android\Sdk`：platforms android-35 / android-36，build-tools 34 / 35 / 36，**NDK 27.1.12297006**，cmake 3.22.1，platform-tools；emulator 与 system-images `android-34;default;x86_64` 只用于验收，2026-11-22 已从原开发机卸载（重建见 [开发记录 §6](docs/开发记录.md#6-模拟器删除记录与重建步骤)） |
+| Android SDK | `D:\Apps\Android\Sdk`：platforms android-35 / android-36，build-tools 34 / 35 / 36，**NDK 27.1.12297006**，cmake 3.22.1，platform-tools；emulator 与 system-images `android-34;default;x86_64` 只用于验收，2026-11-22 已从原开发机卸载，**现在没有可用的 AVD**（重建见 [环境搭建与交接 §5](docs/环境搭建与交接.md#5-模拟器与测试照片库)、[开发记录 §6](docs/开发记录.md#6-模拟器删除记录与重建步骤)） |
 | Gradle 缓存 | `GRADLE_USER_HOME=D:\Apps\.gradle` |
+| MSYS2（可选） | `D:\Apps\msys64`：gcc、make、nasm、pkgconf。只有在兄弟工程 AvifViewer 里重编原生库（`libavformat.so`、`librawjni.so` 等）时才需要，见 [环境搭建与交接 §3](docs/环境搭建与交接.md#3-原生库来源写死的路径与重建) |
 | AGP / Kotlin | 8.7.3 / 2.3.0（avif-coder 的元数据要求 Kotlin ≥ 2.3.0） |
 | Compose / Haze | BOM 2024.10.01（compose-ui 1.7.5）/ Haze 1.1.1（锁死，原因见文档 ADR-27） |
 | minSdk / target / compile | 29 / 35 / 36（`android.suppressUnsupportedCompileSdk=36`） |
@@ -74,7 +75,7 @@ AGALLARY_KEY_PW=<key 口令，缺省同 STORE_PW>
 AGALLARY_KEY_ALIAS=<别名，缺省 agallary>
 ```
 
-签名口令的读取顺序：Gradle 属性（`-P` 或 `~/.gradle/gradle.properties`）→ 环境变量 → `local.properties`。
+签名口令的读取顺序：Gradle 属性（`-P` 或用户级 `gradle.properties`；本机设了 `GRADLE_USER_HOME`，所以是 `D:\Apps\.gradle\gradle.properties`）→ 环境变量 → `local.properties`。
 
 `keystore/` 与 `local.properties` 是签名材料的唯一副本：不入库，也不放进项目的 7z 归档，要单独备份。口令已于 2026-11-22 轮换（证书不变），过程见 [开发记录 §5](docs/开发记录.md#5-签名口令轮换记录)。
 
@@ -121,9 +122,9 @@ for p in READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_MEDIA_AUDIO ACCESS_MEDIA_LOCATI
 
 ## 模拟器
 
-> 2026-11-22 起原开发机上已删除 AVD `agallary`、emulator 包和系统镜像（约 8.3 GB）。下面是原来的配置，也就是重建方法；完整的重建步骤（含测试库）见 [开发记录 §6](docs/开发记录.md#6-模拟器删除记录与重建步骤)。
+> 2026-11-22 起原开发机上已删除 AVD `agallary`、emulator 包和系统镜像（约 8.3 GB），**目前没有模拟器**，下面的启动命令和照片库都要先重建才能用。下面是原来的配置，也就是重建方法；可直接粘贴的完整步骤（装包、建 AVD、改 config.ini、WHPX 检查、灌测试库）见 [环境搭建与交接 §5](docs/环境搭建与交接.md#5-模拟器与测试照片库)，删除记录见 [开发记录 §6](docs/开发记录.md#6-模拟器删除记录与重建步骤)。
 
-### AVD `agallary`
+### AVD `agallary`（已删除，重建时照这个配置）
 
 | 项 | 值（`~/.android/avd/agallary.avd/config.ini`） |
 | --- | --- |
@@ -132,12 +133,12 @@ for p in READ_MEDIA_IMAGES READ_MEDIA_VIDEO READ_MEDIA_AUDIO ACCESS_MEDIA_LOCATI
 | CPU / 内存 / 数据分区 | 4 核 / 3072 MB / 8 GB |
 | GPU | `hw.gpu.mode=host` |
 
-新机器上创建：
+重建（PowerShell 里跑 sdkmanager，Git Bash 里带 `--sdk_root=D:\\...` 会把包装错地方）：
 
-```bash
-sdkmanager "system-images;android-34;default;x86_64" "emulator" "platform-tools"
-avdmanager create avd -n agallary -k "system-images;android-34;default;x86_64"
-# 然后按上表改 config.ini：hw.lcd.width/height/density、hw.cpu.ncore=4、hw.ramSize=3072、disk.dataPartition.size=8G、hw.gpu.mode=host
+```powershell
+sdkmanager "emulator" "system-images;android-34;default;x86_64"
+avdmanager create avd -n agallary -k "system-images;android-34;default;x86_64" -d pixel_6
+# pixel_6 已是 1080×2400 / 420 dpi；再改 config.ini：hw.ramSize=3072、disk.dataPartition.size=8G、hw.gpu.enabled=yes、hw.gpu.mode=host、hw.cpu.ncore=4
 ```
 
 ### 启动 / 重启
@@ -156,7 +157,7 @@ until [ "$($ADB shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; do slee
 $ADB emu kill
 ```
 
-**模拟器会退化**：开机 25–60 分钟后、或分配过大量硬件位图之后，连系统「设置」的列表都会掉帧（对照组从 0.5% 涨到 53–80%，见 `4-profile`、`5-jank-fix`）。任何性能测量前都要重启，并先过「设置」对照闸门（janky ≤ 1.4%），方法见开发文档 §8。**不要 wipe 数据**：照片库在里面。
+**模拟器会退化**：开机 25–60 分钟后、或分配过大量硬件位图之后，连系统「设置」的列表都会掉帧（对照组从 0.5% 涨到 53–80%，见 `4-profile`、`5-jank-fix`）。任何性能测量前都要重启，并先过「设置」对照闸门（janky ≤ 1.4%），方法见开发文档 §8。重建并灌好照片库以后**不要 wipe 数据**：照片库在里面。
 
 ### 合成照片库（12,000 张）
 
@@ -180,7 +181,9 @@ app/                 源码（com.agallary.*，查看器在 com.agallary.av.*）
 app/src/main/baseline-prof.txt   App Baseline Profile（tools/baseline-profile.sh 生成）
 docs/                开发文档（唯一权威）与 README 截图
 docs/开发记录.md     1.3.0 → 1.4.0 的过程记录、环境部署、口令轮换、模拟器重建、打包、证据索引
+docs/环境搭建与交接.md  从零重建 D:\Apps 环境、原生库构建链、模拟器；交接清单（7z 里没有什么）
 tools/env.example.sh 环境模板（复制成 tools/env.sh，后者不入库）
+tools/native-ref/    AvifViewer 原生库构建脚本与 16KB 页检查脚本的参考副本（来源与路径见其 README）
 tools/baseline-profile.sh        重新采集 Baseline Profile
 tools/gen_library.py             合成测试照片库
 tools/icon/          启动图标的唯一几何来源 build_icon.py 与预览
