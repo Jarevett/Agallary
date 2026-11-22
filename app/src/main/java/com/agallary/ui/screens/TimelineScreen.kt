@@ -118,8 +118,11 @@ fun TimelineScreen(
                 // 冷启动打点：索引版面 + 第一页数据都到位后的第一帧（相对进程启动），每个进程只记一次
                 if (!firstContentFrameLogged && items.itemCount > 0 && items.peek(0) != null) {
                     LaunchedEffect(Unit) {
-                        firstContentFrameLogged = true
                         androidx.compose.runtime.withFrameNanos { }
+                        // 标记放在真正等到一帧之后：这个效果在那一帧之前被取消（条件又变回 false）时，
+                        // 以前标记已经置位、这一进程就再也不打点（冷启动日志约一半缺这一行）
+                        if (firstContentFrameLogged) return@LaunchedEffect
+                        firstContentFrameLogged = true
                         val since = android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()
                         com.agallary.util.AppLog.i(
                             "[Index] first content frame +${since}ms since process start (total=${st.layout.total})"
