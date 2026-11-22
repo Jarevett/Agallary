@@ -13,7 +13,7 @@
 
 只复制了这四个文本脚本；源码、源码包、构建日志和产物都留在来源目录。
 
-为什么放在这里：Agallary 的 `app/src/main/jniLibs/arm64-v8a/` 三个 `.so` 和 `app/libs/nextlib-media3ext-1.11.1-vvc.aar` 里的 FFmpeg 库都是在 AvifViewer 工程里用这两个构建脚本编出来的，本仓库以前没有任何构建记录。放一份副本，接手的人不用先拿到 AvifViewer 才知道它们怎么来的。
+为什么放在这里：Agallary 的 `app/src/main/jniLibs/arm64-v8a/` 里的 `libavformat.so`、`librawjni.so`，以及 `app/libs/nextlib-media3ext-1.11.1-vvc.aar` 里 arm64 的 `libavcodec/libavutil/libswresample/libswscale`，都是在 AvifViewer 工程里用这两个构建脚本编出来的（md5 与 AvifViewer 的产物相同）；`libffdemux.so` 以及 aar 里的 `libmedia3ext.so`、`libass.so` 不是这两个脚本的产物，构建步骤没有记录（见 `docs/环境搭建与交接.md` 3.1）。本仓库以前没有任何构建记录。放一份副本，接手的人不用先拿到 AvifViewer 才知道它们怎么来的。
 
 **不要在 Agallary 里直接跑两个 `build_*.sh`**：它们的 `ROOT` 指向 AvifViewer 的目录，源码（`ffmpeg-n9.0.1/`、`libraw/LibRaw-0.22.3/`）、LibRaw 的 `CMakeLists.txt` 与 JNI 封装 `libraw/src/rawjni.cpp`、NextLib 源码 `nextlib-src/` 都在那边，不随本工程分发。两个检查脚本是纯 Python，可以在这里直接用。
 
@@ -41,7 +41,7 @@
 构建脚本在 MSYS2 的 MINGW64 环境里跑（Git Bash 没有 `make`/`pkg-config`/`nasm`，它的 `/mingw64` 里也没有 gcc）：
 
 ```bash
-# PowerShell 或 Git Bash 里都可以这样起一个 MINGW64 登录 shell
+# Git Bash 里这样起一个 MINGW64 登录 shell（PowerShell 的写法见 docs/环境搭建与交接.md 3.4）
 MSYSTEM=MINGW64 /d/Apps/msys64/usr/bin/bash.exe -lc "bash /d/Temp/1/Andriod/AvifViewer/tools/native/build_ffmpeg_arm64.sh"
 MSYSTEM=MINGW64 /d/Apps/msys64/usr/bin/bash.exe -lc "bash /d/Temp/1/Andriod/AvifViewer/tools/native/build_libraw_arm64.sh"
 ```

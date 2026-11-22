@@ -330,7 +330,7 @@ TimelineScreen
 | avif-coder / jxl-coder / androidsvg / tiff | 3.0.0 / 2.4.0.5 / 1.4 / 3.0.0 | jxl-coder 排除 material/appcompat/constraintlayout |
 | junit | 4.13.2（testImplementation） | 目前没有单元测试源码 |
 
-原生库：`app/src/main/jniLibs/arm64-v8a/` 下 `libavformat.so`、`libffdemux.so`、`librawjni.so`（由 AvifViewer 工程用 NDK 27.1.12297006 构建，与 AvifViewer 里的文件 md5 相同）；NextLib aar 里的 arm64 `libavcodec/libavutil/libswresample/libswscale` 与 `libavformat.so` 是同一次构建；其余 `.so` 来自 Maven 依赖的 aar。构建脚本的参考副本在 `tools/native-ref/`（`build_ffmpeg_arm64.sh`、`build_libraw_arm64.sh` 与两个 16 KB 页检查脚本）；逐个文件的来源、脚本里写死的路径、怎么重建和换进来见 [`环境搭建与交接.md`](环境搭建与交接.md) 第 3 章。`libffdemux.so` 的构建步骤没有记录。
+原生库：`app/src/main/jniLibs/arm64-v8a/` 下 `libavformat.so`、`libffdemux.so`、`librawjni.so`（由 AvifViewer 工程用 NDK 27.1.12297006 构建，与 AvifViewer 里的文件 md5 相同）；NextLib aar 里的 arm64 `libavcodec/libavutil/libswresample/libswscale` 与 `libavformat.so` 是同一次构建，aar 里另有 `libmedia3ext.so`、`libass.so`（来源没有记录）；其余 `.so` 来自 Maven 依赖。构建脚本的参考副本在 `tools/native-ref/`（`build_ffmpeg_arm64.sh`、`build_libraw_arm64.sh` 与两个 16 KB 页检查脚本）；逐个文件的来源、脚本里写死的路径、怎么重建和换进来见 [`环境搭建与交接.md`](环境搭建与交接.md) 第 3 章。`libffdemux.so` 的构建步骤没有记录。
 
 ---
 
@@ -984,7 +984,7 @@ gradle --stop
 | Gradle | 8.9，**没有 wrapper** | `D:\Apps\gradle-8.9`，`GRADLE_USER_HOME=D:\Apps\.gradle` |
 | Android SDK | platform 35、36；build-tools；**NDK 27.1.12297006**；emulator；platform-tools | `D:\Apps\Android\Sdk`（另有 build-tools 34/35/36、cmake 3.22.1、cmdline-tools）；emulator 已于 2026-11-22 卸载 |
 | 系统镜像 | `system-images;android-34;default;x86_64` | AVD `agallary`：2026-11-22 已删除（连同镜像），重建见[开发记录 §6](开发记录.md#6-模拟器删除记录与重建步骤) |
-| Shell | Git Bash（`tools/env.sh`）；PowerShell 只用来后台起模拟器 | Windows 11 |
+| Shell | Git Bash（`tools/env.sh`）；PowerShell 用来后台起模拟器、跑 sdkmanager/avdmanager（11.2） | Windows 11 |
 
 仓库镜像源：`settings.gradle.kts` 先走阿里云镜像（gradle-plugin / google / public），再 google / mavenCentral / gradlePluginPortal。
 
@@ -1167,7 +1167,7 @@ gradle --stop
 | sdkmanager 把包装进了 `D:\AppsAndroidSdk` | Git Bash 里 `--sdk_root=D:\\Apps\\Android\\Sdk` 的反斜杠被吃掉 | 在 PowerShell 里跑 sdkmanager，或正斜杠 + `MSYS2_ARG_CONV_EXCL='*'`（开发记录 §1.3） |
 | PowerShell 里 keytool 报参数错 | PowerShell 改坏了 `-J-Duser.language=en` | keytool 在 Git Bash 里跑 |
 | `Expand-Archive` 解压失败 | 深层目录下路径太长 | 直接解压到短路径 |
-| `emulator -avd agallary` 报找不到 AVD | 2026-11-22 已删除 AVD、emulator 与系统镜像 | 按 [环境搭建与交接](环境搭建与交接.md) 第 5 章重建并重新灌照片库 |
+| `emulator -avd agallary` 起不来（找不到 `emulator` 命令或 AVD） | 2026-11-22 已删除 AVD、emulator 与系统镜像 | 按 [环境搭建与交接](环境搭建与交接.md) 第 5 章重建并重新灌照片库 |
 | 新开的 PowerShell 里 `java -version` 是 24.0.1 | 系统 PATH 里的 Oracle `javapath` 排在用户 PATH 前面 | 不影响构建（Gradle 用 `JAVA_HOME`，`tools/env.sh` 把 JDK 17 放在 Git Bash 的 PATH 最前） |
 | Git Bash 里直接跑 `apksigner.bat` 没有输出 | 没查清 | `java -jar "$(cygpath -w "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar")" verify --print-certs -v <apk>`，或在 PowerShell 里跑 |
 
