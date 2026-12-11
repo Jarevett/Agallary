@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_undo">元に戻す</string>
+    <string name="editor_redo">やり直し</string>
+    <string name="editor_compare">元画像と比較</string>
+    <string name="editor_zoom_reset">ズームをリセット</string>
+    <string name="editor_original_badge">元画像</string>
+
+    <string name="editor_tool_color">色調</string>
+    <string name="editor_tool_curves">カーブ</string>
+    <string name="editor_tool_levels">レベル</string>
+    <string name="editor_tool_effects">エフェクト</string>
+    <string name="editor_tool_crop">切り抜き</string>
+    <string name="editor_tool_perspective">遠近補正</string>
+    <string name="editor_tool_resize">リサイズ</string>
+    <string name="editor_tool_draw">ブラシ</string>
+    <string name="editor_tool_overlays">レイヤー</string>
+    <string name="editor_tool_frame">フレーム</string>
+    <string name="editor_tool_exif">EXIF</string>
+
+    <string name="editor_auto_levels">自動レベル</string>
+    <string name="editor_auto_contrast">自動コントラスト</string>
+    <string name="editor_color_exposure">露出</string>
+    <string name="editor_color_brightness">明るさ</string>
+    <string name="editor_color_contrast">コントラスト</string>
+    <string name="editor_color_saturation">彩度</string>
+    <string name="editor_color_vibrance">自然な彩度</string>
+    <string name="editor_color_temperature">色温度</string>
+    <string name="editor_color_tint">色かぶり</string>
+    <string name="editor_color_hue">色相</string>
+    <string name="editor_color_highlights">ハイライト</string>
+    <string name="editor_color_shadows">シャドウ</string>
+    <string name="editor_color_gamma">ガンマ</string>
+
+    <string name="editor_curves_hint">タップで点追加、ドラッグで調整、ダブルタップで削除。</string>
+    <string name="editor_levels_in_black">シャドウ</string>
+    <string name="editor_levels_midtones">中間調</string>
+    <string name="editor_levels_in_white">ハイライト</string>
+    <string name="editor_levels_out_black">出力黒</string>
+    <string name="editor_levels_out_white">出力白</string>
+
+    <string name="editor_effects_tab_presets">フィルター</string>
+    <string name="editor_effects_tab_pro">エフェクト</string>
+    <string name="editor_preset_original">オリジナル</string>
+    <string name="editor_preset_vivid">鮮やか</string>
+    <string name="editor_preset_soft">ソフト</string>
+    <string name="editor_preset_film">フィルム</string>
+    <string name="editor_preset_vintage">ヴィンテージ</string>
+    <string name="editor_preset_bw">モノクロ強</string>
+    <string name="editor_preset_japanese">日系</string>
+    <string name="editor_preset_cool">クール</string>
+    <string name="editor_preset_warm">ウォーム</string>
+    <string name="editor_preset_cinema">シネマ</string>
+    <string name="editor_preset_intensity">強度</string>
+
+    <string name="editor_fx_blur">ガウスぼかし</string>
+    <string name="editor_fx_sharpen">シャープ</string>
+    <string name="editor_fx_vignette">周辺減光</string>
+    <string name="editor_fx_grain">粒子ノイズ</string>
+    <string name="editor_fx_sketch">スケッチ</string>
+    <string name="editor_fx_oil">油絵</string>
+    <string name="editor_fx_posterize">ポスタリゼーション</string>
+    <string name="editor_fx_pixelate">モザイク</string>
+    <string name="editor_fx_invert">階調反転</string>
+
+    <string name="editor_crop_free">自由</string>
+    <string name="editor_crop_original">元比率</string>
+    <string name="editor_crop_straighten">角度補正</string>
+    <string name="editor_flip_h">左右反転</string>
+    <string name="editor_flip_v">上下反転</string>
+
+    <string name="editor_perspective_hint">4隅をドラッグ、または傾きを調整</string>
+    <string name="editor_perspective_vertical">垂直補正</string>
+    <string name="editor_perspective_horizontal">水平補正</string>
+
+    <string name="editor_resize_width">幅 (px)</string>
+    <string name="editor_resize_height">高さ (px)</string>
+    <string name="editor_resize_lock_aspect">縦横比を固定</string>
+    <string name="editor_resize_summary">%1$d × %2$d → %3$d × %4$d px</string>
+
+    <string name="editor_brush_pen">ブラシ</string>
+    <string name="editor_brush_eraser">消しゴム</string>
+    <string name="editor_brush_clone">コピースタンプ</string>
+    <string name="editor_brush_mosaic">部分モザイク</string>
+    <string name="editor_brush_blur">部分ぼかし</string>
+    <string name="editor_brush_size">サイズ</string>
+    <string name="editor_brush_opacity">不透明度</string>
+    <string name="editor_brush_softness">ぼかし</string>
+    <string name="editor_clone_hint">照準をコピー元へドラッグし、なぞって修復します。</string>
+
+    <string name="editor_add_text">テキスト</string>
+    <string name="editor_add_watermark">透かし画像</string>
+    <string name="editor_default_text">Gallary</string>
+    <string name="editor_shape_rect">四角</string>
+    <string name="editor_shape_oval">楕円</string>
+    <string name="editor_shape_line">直線</string>
+    <string name="editor_shape_arrow">矢印</string>
+    <string name="editor_shape_star">星</string>
+    <string name="editor_shape_polygon">多角形</string>
+    <string name="editor_overlay_hint">レイヤーをタップして選択、ドラッグで移動、ピンチで拡大・回転。</string>
+    <string name="editor_layer_selected">選択中レイヤー</string>
+    <string name="editor_text_content">テキスト内容</string>
+    <string name="editor_text_shadow">影</string>
+    <string name="editor_text_stroke">枠線</string>
+    <string name="editor_text_bubble">背景</string>
+    <string name="editor_shape_fill">塗りつぶし</string>
+    <string name="editor_shape_stroke_width">線の太さ</string>
+
+    <string name="editor_frame_none">なし</string>
+    <string name="editor_frame_solid">単色余白</string>
+    <string name="editor_frame_rounded">角丸</string>
+    <string name="editor_frame_polaroid">ポラロイド</string>
+    <string name="editor_frame_film">フィルム</string>
+    <string name="editor_frame_width">枠幅</string>
+    <string name="editor_frame_radius">角丸半径</string>
+    <string name="editor_frame_caption">キャプション</string>
+
+    <string name="editor_exif_keep">EXIF保持</string>
+    <string name="editor_exif_strip">EXIF削除</string>
+    <string name="editor_exif_edit">EXIF編集</string>
+    <string name="editor_exif_strip_gps">GPS位置情報を削除</string>
+    <string name="editor_exif_make">メーカー</string>
+    <string name="editor_exif_model">機種名</string>
+    <string name="editor_exif_datetime">撮影日時</string>
+    <string name="editor_exif_artist">撮影者</string>
+    <string name="editor_exif_desc">説明</string>
+    <string name="editor_exif_empty">元画像に EXIF 情報はありません。</string>
+
+    <string name="editor_export_title">画像を書き出し</string>
+    <string name="editor_export_format">形式</string>
+    <string name="editor_export_quality">画質</string>
+    <string name="editor_export_png_lossless">PNG は可逆圧縮で画質劣化なしに保存されます。</string>
+    <string name="editor_export_save_mode">保存先</string>
+    <string name="editor_save_source_folder">元のフォルダ</string>
+    <string name="editor_save_copy">Gallary</string>
+    <string name="editor_save_overwrite">上書き保存</string>
+    <string name="editor_save_source_folder_hint">元のフォルダ（%1$s）に新しいファイルとして保存します。</string>
+    <string name="editor_save_copy_hint">Pictures/Gallary に新しいファイルとして保存します。</string>
+    <string name="editor_save_overwrite_hint">元のファイルを置き換えます（確認画面が出る場合があります）。</string>
+    <string name="editor_export_timestamp">保存日時</string>
+    <string name="editor_time_original">元の日時を保持</string>
+    <string name="editor_time_current">現在の日時</string>
+    <string name="editor_avif_unavailable">AVIF 書き出しにはシステム AV1 エンコーダー（Android 14+）が必要です。JPEG/PNG/WebP を選択してください。</string>
+    <string name="editor_warn_hdr">HDR 画像：保存すると SDR に変換され HDR 効果は失われます。</string>
+    <string name="editor_warn_motion">モーションフォト：保存すると静止画のみとなり動画部分は失われます。</string>
+    <string name="editor_warn_hdr_motion">HDR モーションフォト：保存すると HDR 効果と動画部分が失われます。</string>
+    <string name="editor_warn_overwrite_title">元のファイルを上書きしますか？</string>
+    <string name="editor_warn_overwrite_hdr">上書きすると元ファイルの HDR データが完全に失われます。新規保存をおすすめします。</string>
+    <string name="editor_warn_overwrite_motion">上書きすると元ファイルのモーション動画が完全に失われます。新規保存をおすすめします。</string>
+    <string name="editor_warn_overwrite_hdr_motion">上書きすると元ファイルの HDR とモーション動画が完全に失われます。新規保存をおすすめします。</string>
+    <string name="editor_export_action">%1$s で書き出し</string>
+    <string name="editor_exporting">書き出し中…</string>
+    <string name="editor_export_success">画像を保存しました</string>
+    <string name="editor_export_perm_denied">書き込み権限が拒否されました。</string>
+
+    <string name="editor_discard_title">編集を破棄しますか？</string>
+    <string name="editor_discard_message">変更はまだ保存されていません。</string>
+    <string name="editor_discard_confirm">破棄</string>
+    <string name="editor_reset_title">すべてリセットしますか？</string>
+    <string name="editor_reset_message">すべての色調・変形・描画・レイヤー・フレーム変更が消去されます。</string>
+</resources>

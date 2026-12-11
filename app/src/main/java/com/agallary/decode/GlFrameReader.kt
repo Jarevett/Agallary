@@ -50,6 +50,8 @@ class GlFrameReader(
     private var colorTexture = 0
     private var colorSt: SurfaceTexture? = null
     private var colorSurface: Surface? = null
+    private val colorFrameLock = Object()
+    @Volatile private var colorFrameReady = false
 
     private var alphaTexture = 0
     private var alphaSt: SurfaceTexture? = null
@@ -162,7 +164,15 @@ class GlFrameReader(
         GLES20.glGenTextures(1, ids, 0)
         colorTexture = ids[0]
         bindOesTexture(colorTexture)
-        colorSt = SurfaceTexture(colorTexture).apply { setDefaultBufferSize(srcWidth, srcHeight) }
+        colorSt = SurfaceTexture(colorTexture).apply {
+            setDefaultBufferSize(srcWidth, srcHeight)
+            setOnFrameAvailableListener({
+                synchronized(colorFrameLock) {
+                    colorFrameReady = true
+                    colorFrameLock.notifyAll()
+                }
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+        }
         colorSurface = Surface(colorSt)
 
         GLES20.glGenTextures(1, ids, 0)
@@ -203,6 +213,28 @@ class GlFrameReader(
     fun updateColor(timeoutMs: Long): Boolean {
         val st = colorSt ?: return false
         if (!awaitTexture(st, timeoutMs)) return false
+        st.getTransformMatrix(colorMatrix)
+        return true
+    }
+
+    /** 复用解码器出下一块前清空到达标记（在 releaseOutputBuffer(idx, true) 之前调用） */
+    fun resetColorFrameReady() {
+        synchronized(colorFrameLock) { colorFrameReady = false }
+    }
+
+    /** 严格等待 onFrameAvailable 回调后再 updateTexImage，确保复用 SurfaceTexture 时绝不读到上一块旧帧 */
+    fun awaitNewColorFrame(timeoutMs: Long): Boolean {
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs
+        synchronized(colorFrameLock) {
+            while (!colorFrameReady) {
+                val left = deadline - android.os.SystemClock.elapsedRealtime()
+                if (left <= 0L) return false
+                colorFrameLock.wait(left)
+            }
+            colorFrameReady = false
+        }
+        val st = colorSt ?: return false
+        st.updateTexImage()
         st.getTransformMatrix(colorMatrix)
         return true
     }
@@ -275,15 +307,28 @@ class GlFrameReader(
         val bitmap = Bitmap.createBitmap(dstWidth, dstHeight, Bitmap.Config.ARGB_8888)
         val band = minOf(bandRows, dstHeight)
         val buffer = ByteBuffer.allocateDirect(dstWidth * band * 4).order(ByteOrder.nativeOrder())
-        val ints = IntArray(dstWidth * band)
+        var fallbackInts: IntArray? = null
         var y = 0
         while (y < dstHeight) {
             val rows = minOf(band, dstHeight - y)
             buffer.clear()
             GLES20.glReadPixels(0, y, dstWidth, rows, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffer)
-            buffer.rewind()
-            buffer.asIntBuffer().get(ints, 0, dstWidth * rows)
-            bitmap.setPixels(ints, 0, dstWidth, 0, y, dstWidth, rows)
+            if (!HdrNativeDecoder.copyRgbaBandToBitmap(buffer, bitmap, y, rows)) {
+                val ints = fallbackInts ?: IntArray(dstWidth * band).also { fallbackInts = it }
+                buffer.rewind()
+                val count = dstWidth * rows
+                buffer.asIntBuffer().get(ints, 0, count)
+                // 回退分支：把预乘 RGBA (0xAABBGGRR) 转为 setPixels 期望的 ARGB (0xAARRGGBB)
+                for (i in 0 until count) {
+                    val p = ints[i]
+                    val r = p and 0xFF
+                    val g = (p ushr 8) and 0xFF
+                    val b = (p ushr 16) and 0xFF
+                    val a = (p ushr 24) and 0xFF
+                    ints[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                }
+                bitmap.setPixels(ints, 0, dstWidth, 0, y, dstWidth, rows)
+            }
             y += rows
         }
         return bitmap
@@ -457,9 +502,8 @@ class GlFrameReader(
 
         /**
          * 采样 external texture 时驱动已经把 YUV 转成 RGB；
-         * 这里再把 R/B 交换，让 glReadPixels 读出来的字节序正好等于
-         * Bitmap ARGB_8888 的内存布局，省掉一遍 CPU 逐像素交换。
-         * 透明度取自 Alpha 快照纹理（无 Alpha 时是 1×1 全白 → 恒为 1）。
+         * 直接输出 Android ARGB_8888 底层原生内存序（预乘 RGBA 字节序），
+         * 由 nativeCopyRgbaBandToBitmap 单次 memcpy 写入 Bitmap，零 Java IntArray 与逐像素交换。
          */
         const val FRAGMENT_COMPOSITE = """
             #extension GL_OES_EGL_image_external : require
@@ -470,7 +514,7 @@ class GlFrameReader(
             void main() {
                 vec4 c = texture2D(uTex, vTex);
                 float a = texture2D(uAlpha, vTex).r;
-                gl_FragColor = vec4(c.b, c.g, c.r, a);
+                gl_FragColor = vec4(c.rgb * a, a);
             }
         """
 

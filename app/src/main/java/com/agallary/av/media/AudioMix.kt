@@ -9,7 +9,6 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 
 /**
  * 多音轨"合并播放"的支持代码。
@@ -71,7 +70,7 @@ object AudioMix {
         volume: Float
     ): ExoPlayer {
         var applied = false
-        val factory = NextRenderersFactory(context)
+        val factory = AgallaryFfmpegRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector(MediaCapability.BoundarySelector(decision))

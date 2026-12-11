@@ -22,14 +22,15 @@ import java.util.concurrent.atomic.AtomicLong
  * 约定：
  * · `t` 与 [MediaItem.timelineTime] / QuerySpec.TIMELINE_SORT 完全同一表达式（datetaken>0 用拍摄时间，否则 date_added 毫秒）；
  * · `day` 是本地时区的 epochDay（与 Fmt.dayKey 一致），时区变化时由 MediaSync 整表重建；
- * · `hidden` 列在 SQL 里过滤，总数/偏移量才精确（应用层过滤会让 placeholder 位置错位）；
+ * · `hidden` 与 `excluded` 列在 SQL 里过滤，总数/偏移量才精确（应用层过滤会让 placeholder 位置错位）；
  * · 全盘扫描补充项以 volume='local' 入同一张表，`uri` 列存 FileProvider 地址，其余行 uri 为空（按卷+id 拼）。
  */
 class TimelineIndexStore(context: Context) :
     SQLiteOpenHelper(context.applicationContext, "timeline_index.db", null, SCHEMA) {
 
     companion object {
-        const val SCHEMA = 1
+        /** v3：新增 excluded 列用于全局排除文件夹过滤（第二轮需求 #3） */
+        const val SCHEMA = 3
         const val LOCAL_VOLUME = "local"
         private const val COLS =
             "volume,id,t,date_taken,date_added,date_modified,gen,name,mime,media_type,kind," +
@@ -39,6 +40,17 @@ class TimelineIndexStore(context: Context) :
     init {
         // WAL：同步在一个事务里整批写入时，分页读仍然读到提交前的旧快照，不会读到一半
         setWriteAheadLoggingEnabled(true)
+    }
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        // 本地缓存库（可随时从 MediaStore 重建）：WAL + synchronous=NORMAL + 内存临时表 + 16MB mmap 加速冷启动与扫描读写
+        runCatching {
+            db.enableWriteAheadLogging()
+            db.rawQuery("PRAGMA synchronous=NORMAL", null).close()
+            db.rawQuery("PRAGMA temp_store=MEMORY", null).close()
+            db.rawQuery("PRAGMA mmap_size=16777216", null).close()
+        }
     }
 
     /** 每次写入提交后 +1；分页源据此判断自己是否过期（过期直接 Invalid，避免偏移错位产生重复 key） */
@@ -71,14 +83,18 @@ class TimelineIndexStore(context: Context) :
               path TEXT NOT NULL,
               fav INTEGER NOT NULL,
               hidden INTEGER NOT NULL DEFAULT 0,
+              excluded INTEGER NOT NULL DEFAULT 0,
               uri TEXT,
               PRIMARY KEY(volume, id)
             )
             """.trimIndent()
         )
-        db.execSQL("CREATE INDEX idx_media_t ON media(hidden, t DESC, id DESC)")
-        db.execSQL("CREATE INDEX idx_media_day ON media(hidden, day)")
+        db.execSQL("CREATE INDEX idx_media_t ON media(hidden, excluded, t DESC, id DESC)")
+        db.execSQL("CREATE INDEX idx_media_day ON media(hidden, excluded, day)")
         db.execSQL("CREATE INDEX idx_media_bucket ON media(bucket_id)")
+        db.execSQL("CREATE INDEX idx_media_bucket_t ON media(hidden, excluded, bucket_id, t DESC, id DESC)")
+        db.execSQL("CREATE INDEX idx_media_kind_t ON media(hidden, excluded, kind, t DESC, id DESC)")
+        db.execSQL("CREATE INDEX idx_media_kind_day ON media(hidden, excluded, kind, day)")
         db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
     }
 
@@ -89,16 +105,20 @@ class TimelineIndexStore(context: Context) :
         onCreate(db)
     }
 
+    private val extraIndexesEnsured = java.util.concurrent.atomic.AtomicBoolean(false)
+
     /**
-     * 不改 SCHEMA（onUpgrade 会删表 = 下次启动全量重建）：后加的索引用 IF NOT EXISTS 在打开时补上。
-     * 文件夹详情按 bucket 分页：WHERE hidden=0 AND bucket_id=? ORDER BY t DESC, id DESC 直接走这个索引。
+     * 延后在首帧渲染后的后台低优先级任务中补齐旧库的附加复合索引，
+     * 绝不在冷启动 `onOpen` 临界路径上执行 `CREATE INDEX` DDL 抢占写锁。
      */
-    override fun onOpen(db: SQLiteDatabase) {
-        super.onOpen(db)
-        if (!db.isReadOnly) {
-            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_bucket_t ON media(hidden, bucket_id, t DESC, id DESC)") }
-                .onFailure { AppLog.w("[Index] 建文件夹索引失败：${it.message}") }
-        }
+    fun ensureExtraIndexes() {
+        if (!extraIndexesEnsured.compareAndSet(false, true)) return
+        runCatching {
+            val db = writableDatabase
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_bucket_t ON media(hidden, excluded, bucket_id, t DESC, id DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_kind_t ON media(hidden, excluded, kind, t DESC, id DESC)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_kind_day ON media(hidden, excluded, kind, day)")
+        }.onFailure { AppLog.w("[Index] 建附加索引失败：${it.message}") }
     }
 
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = onUpgrade(db, oldVersion, newVersion)
@@ -120,13 +140,19 @@ class TimelineIndexStore(context: Context) :
 
     // ---------------- 读 ----------------
 
-    /** 时间流可见条数（不含隐藏） */
-    fun count(): Int =
-        readableDatabase.rawQuery("SELECT COUNT(*) FROM media WHERE hidden=0", null).use {
+    private fun filterClause(filter: TimelineFilter): String = when (filter) {
+        TimelineFilter.ALL -> "hidden=0 AND excluded=0"
+        TimelineFilter.VISUAL -> "hidden=0 AND excluded=0 AND kind IN (0, 1)"
+        TimelineFilter.AUDIO -> "hidden=0 AND excluded=0 AND kind = 2"
+    }
+
+    /** 时间流可见条数（不含隐藏与排除） */
+    fun count(filter: TimelineFilter = TimelineFilter.ALL): Int =
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM media WHERE ${filterClause(filter)}", null).use {
             if (it.moveToFirst()) it.getInt(0) else 0
         }
 
-    /** 某个卷（不含隐藏过滤）的行数，同步时和 MediaStore 的实际行数比对 */
+    /** 某个卷（不含隐藏/排除过滤）的行数，同步时和 MediaStore 的实际行数比对 */
     fun countVolume(volume: String): Int =
         readableDatabase.rawQuery("SELECT COUNT(*) FROM media WHERE volume=?", arrayOf(volume)).use {
             if (it.moveToFirst()) it.getInt(0) else 0
@@ -149,9 +175,9 @@ class TimelineIndexStore(context: Context) :
         }
 
     /** 按天直方图（新 → 旧）：5 年大约 2k 行，冷启动就能画出整条时间轴 */
-    fun dayHistogram(): Pair<LongArray, IntArray> =
+    fun dayHistogram(filter: TimelineFilter = TimelineFilter.ALL): Pair<LongArray, IntArray> =
         readableDatabase.rawQuery(
-            "SELECT day, COUNT(*) FROM media WHERE hidden=0 GROUP BY day ORDER BY day DESC",
+            "SELECT day, COUNT(*) FROM media WHERE ${filterClause(filter)} GROUP BY day ORDER BY day DESC",
             null
         ).use { c ->
             val days = LongArray(c.count)
@@ -167,16 +193,41 @@ class TimelineIndexStore(context: Context) :
 
     /** 最新/最旧的时间（日志与范围展示用） */
     fun range(): Pair<Long, Long>? =
-        readableDatabase.rawQuery("SELECT MIN(t), MAX(t), COUNT(*) FROM media WHERE hidden=0", null).use {
+        readableDatabase.rawQuery("SELECT MIN(t), MAX(t), COUNT(*) FROM media WHERE hidden=0 AND excluded=0", null).use {
             if (it.moveToFirst() && it.getInt(2) > 0) it.getLong(0) to it.getLong(1) else null
         }
 
-    /** 一页：ORDER BY t DESC, id DESC 走 idx_media_t 索引，本地 OFFSET 在几万行上也只要几毫秒 */
-    fun page(offset: Int, limit: Int, favorites: Set<String>): List<MediaItem> {
+    /** 一页：ORDER BY t DESC, id DESC 走 idx_media_t / idx_media_kind_t 索引，本地 OFFSET 只需几毫秒 */
+    fun page(
+        offset: Int,
+        limit: Int,
+        favorites: Set<String>,
+        filter: TimelineFilter = TimelineFilter.ALL
+    ): List<MediaItem> {
         if (limit <= 0) return emptyList()
         return readableDatabase.rawQuery(
-            "SELECT $COLS FROM media WHERE hidden=0 ORDER BY t DESC, id DESC LIMIT ? OFFSET ?",
+            "SELECT $COLS FROM media WHERE ${filterClause(filter)} ORDER BY t DESC, id DESC LIMIT ? OFFSET ?",
             arrayOf(limit.toString(), offset.coerceAtLeast(0).toString())
+        ).use { c ->
+            val out = ArrayList<MediaItem>(c.count)
+            while (c.moveToNext()) out += rowToItem(c, favorites)
+            out
+        }
+    }
+
+    /** 游标快路径：顺序翻页时走索引 B-Tree 定位，避免大 OFFSET 线性扫描 */
+    fun pageAfter(
+        afterT: Long,
+        afterId: Long,
+        limit: Int,
+        favorites: Set<String>,
+        filter: TimelineFilter = TimelineFilter.ALL
+    ): List<MediaItem> {
+        if (limit <= 0) return emptyList()
+        return readableDatabase.rawQuery(
+            "SELECT $COLS FROM media WHERE ${filterClause(filter)} " +
+                "AND (t < ? OR (t = ? AND id < ?)) ORDER BY t DESC, id DESC LIMIT ?",
+            arrayOf(afterT.toString(), afterT.toString(), afterId.toString(), limit.toString())
         ).use { c ->
             val out = ArrayList<MediaItem>(c.count)
             while (c.moveToNext()) out += rowToItem(c, favorites)
@@ -187,7 +238,7 @@ class TimelineIndexStore(context: Context) :
     /** 某个文件夹的可见条数 */
     fun folderCount(bucketId: Long): Int =
         readableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM media WHERE hidden=0 AND bucket_id=? AND volume != ?",
+            "SELECT COUNT(*) FROM media WHERE hidden=0 AND excluded=0 AND bucket_id=? AND volume != ?",
             arrayOf(bucketId.toString(), LOCAL_VOLUME)
         ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
@@ -195,7 +246,7 @@ class TimelineIndexStore(context: Context) :
     fun folderPage(bucketId: Long, offset: Int, limit: Int, favorites: Set<String>): List<MediaItem> {
         if (limit <= 0) return emptyList()
         return readableDatabase.rawQuery(
-            "SELECT $COLS FROM media WHERE hidden=0 AND bucket_id=? AND volume != ? ORDER BY t DESC, id DESC LIMIT ? OFFSET ?",
+            "SELECT $COLS FROM media WHERE hidden=0 AND excluded=0 AND bucket_id=? AND volume != ? ORDER BY t DESC, id DESC LIMIT ? OFFSET ?",
             arrayOf(bucketId.toString(), LOCAL_VOLUME, limit.toString(), offset.coerceAtLeast(0).toString())
         ).use { c ->
             val out = ArrayList<MediaItem>(c.count)
@@ -204,29 +255,185 @@ class TimelineIndexStore(context: Context) :
         }
     }
 
-    /** 全部可见项（全选用）；几万条约 100ms，必须在 IO 线程调用 */
-    fun all(favorites: Set<String>): List<MediaItem> = page(0, Int.MAX_VALUE, favorites)
+    private fun buildSearchWhere(filter: SearchFilter): Pair<String, Array<String>> {
+        val clauses = ArrayList<String>(6)
+        val args = ArrayList<String>(4)
+        clauses += "hidden=0 AND excluded=0"
+        when (filter.kind) {
+            MediaKind.IMAGE -> clauses += "kind=0"
+            MediaKind.VIDEO -> clauses += "kind=1"
+            MediaKind.AUDIO -> clauses += "kind=2"
+            null -> clauses += "kind IN (0, 1, 2)"
+        }
+        val q = filter.query.trim()
+        if (q.isNotEmpty()) {
+            clauses += "(name LIKE ? OR bucket_name LIKE ? OR rel_path LIKE ?)"
+            val pattern = "%$q%"
+            args += pattern
+            args += pattern
+            args += pattern
+        }
+        filter.fromDate?.let {
+            clauses += "t >= ?"
+            args += it.toString()
+        }
+        filter.toDate?.let {
+            clauses += "t <= ?"
+            args += it.toString()
+        }
+        return clauses.joinToString(" AND ") to args.toTypedArray()
+    }
 
-    /** 某条在时间流里的位置（查看器从索引按位置翻页时用来校准）；不在表里返回 null */
-    fun positionOf(volume: String, id: Long): Int? {
+    /**
+     * 拉取满足类型与时间范围的候选条目（供多条件 `&` / 星期 / AI 标签内存精准过滤）。
+     * 已通过索引过滤 hidden=0、excluded=0、kind 与 [fromDate, toDate]，按 t DESC, id DESC 排序。
+     */
+    fun searchCandidates(
+        kind: MediaKind?,
+        fromDate: Long?,
+        toDate: Long?,
+        favorites: Set<String>
+    ): List<MediaItem> {
+        val (where, args) = buildSearchWhere(
+            SearchFilter(query = "", kind = kind, fromDate = fromDate, toDate = toDate)
+        )
+        return readableDatabase.rawQuery(
+            "SELECT $COLS FROM media WHERE $where ORDER BY t DESC, id DESC",
+            args
+        ).use { c ->
+            val out = ArrayList<MediaItem>(c.count)
+            while (c.moveToNext()) out += rowToItem(c, favorites)
+            out
+        }
+    }
+
+    fun searchCount(filter: SearchFilter): Int {
+        val (where, args) = buildSearchWhere(filter)
+        return readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM media WHERE $where",
+            args
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+    }
+
+    fun searchPage(
+        filter: SearchFilter,
+        offset: Int,
+        limit: Int,
+        favorites: Set<String>
+    ): List<MediaItem> {
+        if (limit <= 0) return emptyList()
+        val (where, args) = buildSearchWhere(filter)
+        val allArgs = args + arrayOf(limit.toString(), offset.coerceAtLeast(0).toString())
+        return readableDatabase.rawQuery(
+            "SELECT $COLS FROM media WHERE $where ORDER BY t DESC, id DESC LIMIT ? OFFSET ?",
+            allArgs
+        ).use { c ->
+            val out = ArrayList<MediaItem>(c.count)
+            while (c.moveToNext()) out += rowToItem(c, favorites)
+            out
+        }
+    }
+
+    /** 全部可见项（全选用）；几万条约 100ms，必须在 IO 线程调用 */
+    fun all(favorites: Set<String>, filter: TimelineFilter = TimelineFilter.ALL): List<MediaItem> =
+        page(0, Int.MAX_VALUE, favorites, filter)
+
+    /** 时间轴闭区间 [startPos, endPos] 全部可见项（R4-6 跨页范围连选用），必须在 IO 线程调用 */
+    fun rangeItems(
+        startPos: Int,
+        endPos: Int,
+        favorites: Set<String>,
+        filter: TimelineFilter = TimelineFilter.ALL
+    ): List<MediaItem> {
+        val lo = minOf(startPos, endPos).coerceAtLeast(0)
+        val hi = maxOf(startPos, endPos).coerceAtLeast(lo)
+        return page(lo, hi - lo + 1, favorites, filter)
+    }
+
+    /** 文件夹内全部可见项（文件夹全选用），必须在 IO 线程调用 */
+    fun folderAll(bucketId: Long, favorites: Set<String>): List<MediaItem> =
+        folderPage(bucketId, 0, Int.MAX_VALUE, favorites)
+
+    /** 文件夹内某条的绝对位置（R4-6 文件夹跨页范围连选用） */
+    fun folderPositionOf(bucketId: Long, volume: String, id: Long): Int? {
         val db = readableDatabase
         val t = db.rawQuery(
-            "SELECT t FROM media WHERE volume=? AND id=? AND hidden=0", arrayOf(volume, id.toString())
+            "SELECT t FROM media WHERE hidden=0 AND excluded=0 AND bucket_id=? AND volume=? AND id=?",
+            arrayOf(bucketId.toString(), volume, id.toString())
         ).use { if (it.moveToFirst()) it.getLong(0) else null } ?: return null
         return db.rawQuery(
-            "SELECT COUNT(*) FROM media WHERE hidden=0 AND (t > ? OR (t = ? AND id > ?))",
+            "SELECT COUNT(*) FROM media WHERE hidden=0 AND excluded=0 AND bucket_id=? AND volume != ? " +
+                "AND (t > ? OR (t = ? AND id > ?))",
+            arrayOf(bucketId.toString(), LOCAL_VOLUME, t.toString(), t.toString(), id.toString())
+        ).use { if (it.moveToFirst()) it.getInt(0) else null }
+    }
+
+    /** 文件夹闭区间 [startPos, endPos] 全部可见项（R4-6） */
+    fun folderRangeItems(bucketId: Long, startPos: Int, endPos: Int, favorites: Set<String>): List<MediaItem> {
+        val lo = minOf(startPos, endPos).coerceAtLeast(0)
+        val hi = maxOf(startPos, endPos).coerceAtLeast(lo)
+        return folderPage(bucketId, lo, hi - lo + 1, favorites)
+    }
+
+    /** 某条在时间流里的位置（查看器从索引按位置翻页时用来校准）；不在表里返回 null */
+    fun positionOf(volume: String, id: Long, filter: TimelineFilter = TimelineFilter.ALL): Int? {
+        val db = readableDatabase
+        val clause = filterClause(filter)
+        val t = db.rawQuery(
+            "SELECT t FROM media WHERE volume=? AND id=? AND $clause", arrayOf(volume, id.toString())
+        ).use { if (it.moveToFirst()) it.getLong(0) else null } ?: return null
+        return db.rawQuery(
+            "SELECT COUNT(*) FROM media WHERE $clause AND (t > ? OR (t = ? AND id > ?))",
             arrayOf(t.toString(), t.toString(), id.toString())
         ).use { if (it.moveToFirst()) it.getInt(0) else null }
     }
 
+    /** 按 (volume, id) 批量查本地索引（支持 MediaStore 与 local 全盘扫描项，供自定义媒体库/书签快速反查） */
+    fun itemsByRefs(refs: List<Pair<String, Long>>, favorites: Set<String>): Map<String, MediaItem> {
+        if (refs.isEmpty()) return emptyMap()
+        val out = HashMap<String, MediaItem>(refs.size)
+        val byVol = refs.groupBy({ it.first }, { it.second })
+        byVol.forEach { (vol, ids) ->
+            ids.chunked(400).forEach { chunk ->
+                val ph = chunk.joinToString(",") { "?" }
+                val args = arrayOf(vol) + chunk.map { it.toString() }.toTypedArray()
+                readableDatabase.rawQuery(
+                    "SELECT $COLS FROM media WHERE volume=? AND id IN ($ph)",
+                    args
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val item = rowToItem(c, favorites)
+                        out[item.key] = item
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /** 按 Uri 字符串反查索引中的条目（先按 MediaStore 卷+id，再按 local uri 列） */
+    fun itemByUri(uriStr: String, favorites: Set<String>): MediaItem? {
+        val ref = refOf(uriStr)
+        if (ref != null) {
+            return readableDatabase.rawQuery(
+                "SELECT $COLS FROM media WHERE volume=? AND id=?",
+                arrayOf(ref.first, ref.second.toString())
+            ).use { if (it.moveToFirst()) rowToItem(it, favorites) else null }
+        }
+        return readableDatabase.rawQuery(
+            "SELECT $COLS FROM media WHERE volume=? AND uri=?",
+            arrayOf(LOCAL_VOLUME, uriStr)
+        ).use { if (it.moveToFirst()) rowToItem(it, favorites) else null }
+    }
+
     /**
-     * 文件夹聚合：GROUP BY bucket_id，封面取该组最新一条（SQLite 的 MAX() 裸列语义：
-     * 其余列取自 MAX(t) 所在行）。代替 loadFolders() 每次把整库从 MediaStore 流一遍。
+     * 文件夹聚合：GROUP BY bucket_id，封面取该组最新一条（SQLite 的 MAX() 裸列语义）。
+     * 自动排除 hidden=1 与 excluded=1 的条目。
      */
     fun folders(): List<FolderEntry> =
         readableDatabase.rawQuery(
             "SELECT bucket_id, bucket_name, rel_path, COUNT(*), MAX(t), volume, id, mime, media_type, name, date_modified " +
-                "FROM media WHERE hidden=0 AND volume != ? GROUP BY bucket_id ORDER BY COUNT(*) DESC",
+                "FROM media WHERE hidden=0 AND excluded=0 AND volume != ? GROUP BY bucket_id ORDER BY COUNT(*) DESC",
             arrayOf(LOCAL_VOLUME)
         ).use { c ->
             val out = ArrayList<FolderEntry>(c.count)
@@ -323,9 +530,9 @@ class TimelineIndexStore(context: Context) :
         private var upsertStmt: SQLiteStatement? = null
         private var deleteStmt: SQLiteStatement? = null
 
-        fun upsert(item: MediaItem, hidden: Boolean) {
+        fun upsert(item: MediaItem, hidden: Boolean, excluded: Boolean = false) {
             val st = upsertStmt ?: db.compileStatement(
-                "INSERT OR REPLACE INTO media($COLS,day,hidden) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                "INSERT OR REPLACE INTO media($COLS,day,hidden,excluded) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
             ).also { upsertStmt = it }
             val t = item.timelineTime
             st.clearBindings()
@@ -352,6 +559,7 @@ class TimelineIndexStore(context: Context) :
             if (item.volume == LOCAL_VOLUME) st.bindString(21, item.uri.toString()) else st.bindNull(21)
             st.bindLong(22, Fmt.dayKey(t))
             st.bindLong(23, if (hidden) 1 else 0)
+            st.bindLong(24, if (excluded) 1 else 0)
             st.executeInsert()
         }
 
@@ -395,12 +603,61 @@ class TimelineIndexStore(context: Context) :
                 if (ref != null) {
                     db.execSQL("UPDATE media SET hidden=1 WHERE volume=? AND id=?", arrayOf<Any>(ref.first, ref.second))
                 } else {
-                    // 全盘扫描补充项：uri 列存的就是 FileProvider 地址，按它匹配
                     db.execSQL("UPDATE media SET hidden=1 WHERE volume=? AND uri=?", arrayOf<Any>(LOCAL_VOLUME, s))
                 }
                 n++
             }
             return n
+        }
+
+        /**
+         * 把排除文件夹前缀整体落到 excluded 列（第二轮需求 #3）。
+         * 用 SUBSTR 精确前缀匹配（不用 LIKE，避免目录名里的 `_`/`%` 如 Trip_2026 被当通配符误匹配），
+         * 同时匹配 path 绝对路径与 MediaStore rel_path 相对路径。
+         */
+        fun applyExcluded(prefixes: Set<String>, extRoot: String = FullScanner.externalRootPath()): Int {
+            db.execSQL("UPDATE media SET excluded=0 WHERE excluded!=0")
+            if (prefixes.isEmpty()) return 0
+            val cleanRoot = extRoot.trimEnd('/')
+            var affected = 0
+            prefixes.forEach { raw ->
+                val p = raw.trimEnd('/')
+                if (p.isEmpty()) return@forEach
+                val withSlash = "$p/"
+                val stPath = db.compileStatement(
+                    "UPDATE media SET excluded=1 WHERE path = ? OR SUBSTR(path, 1, ?) = ?"
+                )
+                try {
+                    stPath.bindString(1, p)
+                    stPath.bindLong(2, withSlash.codePointCount(0, withSlash.length).toLong())
+                    stPath.bindString(3, withSlash)
+                    affected += stPath.executeUpdateDelete()
+                } finally {
+                    stPath.close()
+                }
+
+                val rel = when {
+                    p.startsWith("$cleanRoot/") -> p.removePrefix("$cleanRoot/")
+                    p.startsWith("/sdcard/") -> p.removePrefix("/sdcard/")
+                    else -> null
+                }?.trimEnd('/')
+                if (!rel.isNullOrEmpty()) {
+                    val relSlash = "$rel/"
+                    val stRel = db.compileStatement(
+                        "UPDATE media SET excluded=1 WHERE rel_path = ? OR rel_path = ? OR SUBSTR(rel_path, 1, ?) = ?"
+                    )
+                    try {
+                        stRel.bindString(1, rel)
+                        stRel.bindString(2, relSlash)
+                        stRel.bindLong(3, relSlash.codePointCount(0, relSlash.length).toLong())
+                        stRel.bindString(4, relSlash)
+                        affected += stRel.executeUpdateDelete()
+                    } finally {
+                        stRel.close()
+                    }
+                }
+            }
+            return affected
         }
     }
 

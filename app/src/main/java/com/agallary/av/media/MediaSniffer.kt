@@ -15,10 +15,15 @@ object MediaSniffer {
 
     private const val PEEK = 64 * 1024
 
-    /** 读文件头 64KB 判断类型（不解码、不整文件读入） */
+    /** 读文件头 64KB 判断类型（不解码、不整文件读入，同时支持 content:// 与 file://） */
     fun peek(context: Context, uri: Uri): SniffResult {
         val header = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            val stream = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+                java.io.File(uri.path!!).inputStream()
+            } else {
+                context.contentResolver.openInputStream(uri)
+            }
+            stream?.use { input ->
                 val buf = ByteArray(PEEK)
                 var off = 0
                 while (off < buf.size) {
@@ -30,7 +35,9 @@ object MediaSniffer {
             }
         }.getOrNull() ?: return SniffResult(MediaKind.UNKNOWN, "无法读取")
 
-        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        val mime = if (uri.scheme == "content") {
+            runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        } else null
         return sniff(header, mime)
     }
 
@@ -58,10 +65,23 @@ object MediaSniffer {
             }
         }
 
-        // ---- Matroska / WebM
+        // ---- Matroska / WebM / MKA
         if (u8(bytes, 0) == 0x1A && u8(bytes, 1) == 0x45 && u8(bytes, 2) == 0xDF && u8(bytes, 3) == 0xA3) {
+            if (hint.startsWith("audio/")) {
+                return SniffResult(MediaKind.AUDIO, "Matroska Audio")
+            }
             val webm = indexOf(bytes, "webm".toByteArray(), 0, minOf(bytes.size, 4096)) >= 0
             return SniffResult(MediaKind.VIDEO, if (webm) "WebM" else "Matroska")
+        }
+
+        // ---- RealMedia（RMVB / RM）：`.RMF`
+        if (u8(bytes, 0) == 0x2E && u8(bytes, 1) == 0x52 && u8(bytes, 2) == 0x4D && u8(bytes, 3) == 0x46) {
+            return SniffResult(MediaKind.VIDEO, "RealMedia")
+        }
+
+        // ---- MXF（SMPTE KLV Partition Pack）：06 0E 2B 34
+        if (u8(bytes, 0) == 0x06 && u8(bytes, 1) == 0x0E && u8(bytes, 2) == 0x2B && u8(bytes, 3) == 0x34) {
+            return SniffResult(MediaKind.VIDEO, "MXF")
         }
 
         // ---- RIFF 家族：AVI / WAVE
@@ -87,8 +107,10 @@ object MediaSniffer {
         // ---- FLV
         if (text(bytes, 0, 3) == "FLV") return SniffResult(MediaKind.VIDEO, "FLV")
 
-        // ---- MPEG-TS：0x47 每 188/192 字节出现一次
-        if (u8(bytes, 0) == 0x47 && (u8(bytes, 188) == 0x47 || u8(bytes, 192) == 0x47)) {
+        // ---- MPEG-TS / Blu-ray M2TS：0x47 每 188 字节，或偏移 4 处每 192 字节
+        if ((u8(bytes, 0) == 0x47 && (u8(bytes, 188) == 0x47 || u8(bytes, 192) == 0x47)) ||
+            (bytes.size >= 197 && u8(bytes, 4) == 0x47 && u8(bytes, 196) == 0x47)
+        ) {
             return SniffResult(MediaKind.VIDEO, "MPEG-TS")
         }
 
@@ -105,6 +127,32 @@ object MediaSniffer {
             return SniffResult(MediaKind.AUDIO, if (adts) "AAC" else "MP3")
         }
         if (text(bytes, 0, 4) == "fLaC") return SniffResult(MediaKind.AUDIO, "FLAC")
+        if (text(bytes, 0, 4) == "MAC ") return SniffResult(MediaKind.AUDIO, "APE")
+        if (text(bytes, 0, 4) == "wvpk") return SniffResult(MediaKind.AUDIO, "WavPack")
+        if (text(bytes, 0, 4) == "DSD ") return SniffResult(MediaKind.AUDIO, "DSD (DSF)")
+        if (text(bytes, 0, 4) == "FRM8") return SniffResult(MediaKind.AUDIO, "DSD (DFF)")
+        if (text(bytes, 0, 4) == "FORM" && (text(bytes, 8, 4) == "AIFF" || text(bytes, 8, 4) == "AIFC")) {
+            return SniffResult(MediaKind.AUDIO, "AIFF")
+        }
+        if (text(bytes, 0, 4) == "caff") return SniffResult(MediaKind.AUDIO, "CAF")
+        // AC-3 / E-AC-3 裸流同步字：0x0B 0x77
+        if (u8(bytes, 0) == 0x0B && u8(bytes, 1) == 0x77) {
+            return SniffResult(MediaKind.AUDIO, "AC-3 / E-AC-3")
+        }
+        // DTS / DTS-HD 裸流同步字
+        if ((u8(bytes, 0) == 0x7F && u8(bytes, 1) == 0xFE && u8(bytes, 2) == 0x80 && u8(bytes, 3) == 0x01) ||
+            (u8(bytes, 0) == 0xFE && u8(bytes, 1) == 0x7F && u8(bytes, 2) == 0x01 && u8(bytes, 3) == 0x80) ||
+            (u8(bytes, 0) == 0x1F && u8(bytes, 1) == 0xFF && u8(bytes, 2) == 0xE8 && u8(bytes, 3) == 0x00) ||
+            (u8(bytes, 0) == 0x64 && u8(bytes, 1) == 0x58 && u8(bytes, 2) == 0x20 && u8(bytes, 3) == 0x25)
+        ) {
+            return SniffResult(MediaKind.AUDIO, "DTS")
+        }
+        // Dolby TrueHD / MLP 同步字位于帧偏移 4 字节（F8 72 6F BA / BB）
+        if (u8(bytes, 4) == 0xF8 && u8(bytes, 5) == 0x72 && u8(bytes, 6) == 0x6F &&
+            (u8(bytes, 7) == 0xBA || u8(bytes, 7) == 0xBB)
+        ) {
+            return SniffResult(MediaKind.AUDIO, "TrueHD / MLP")
+        }
         if (text(bytes, 0, 4) == "OggS") {
             val head = minOf(bytes.size, 8192)
             val opus = indexOf(bytes, "OpusHead".toByteArray(), 0, head) >= 0
@@ -118,10 +166,17 @@ object MediaSniffer {
             }
         }
 
-        // 兜底：按系统给的 MIME 判
+        // 兜底：按系统给的 MIME 判（含常见非 media 前缀媒体容器）
         return when {
             hint.startsWith("video/") -> SniffResult(MediaKind.VIDEO, "未知容器")
             hint.startsWith("audio/") -> SniffResult(MediaKind.AUDIO, "未知容器")
+            hint == "application/x-matroska" ||
+                hint == "application/vnd.rn-realmedia" ||
+                hint == "application/vnd.rn-realmedia-vbr" ||
+                hint == "application/mxf" ||
+                hint == "application/vnd.ms-asf" -> SniffResult(MediaKind.VIDEO, hint)
+            hint == "application/ogg" || hint == "application/x-flac" -> SniffResult(MediaKind.AUDIO, hint)
+            hint == "image/jxr" || hint == "image/vnd.ms-photo" -> SniffResult(MediaKind.IMAGE, "JPEG XR")
             else -> SniffResult(MediaKind.UNKNOWN, "未知")
         }
     }

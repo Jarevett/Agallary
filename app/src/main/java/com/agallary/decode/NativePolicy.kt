@@ -74,11 +74,16 @@ object NativePolicy {
             // ImageDecoder 实际能解（340ms）；而 7678×4314 / 7844×4550 是真的解不了。
             // 声明值偏保守，逐维比会误杀能解的图。
             val hwEdge = CodecLimits.hwMaxEdge
-            if (hwEdge > 0 && edge > hwEdge && edge > good) {
+            val effectiveEdge = if (hwEdge > 0) hwEdge else CodecLimits.declaredMaxEdge
+            if (effectiveEdge > 0 && edge > effectiveEdge && edge > good) {
+                val label = if (hwEdge > 0) {
+                    "本机硬解边界 ${CodecLimits.hwMaxWidth}×${CodecLimits.hwMaxHeight}（单边上限 ${hwEdge}px）"
+                } else {
+                    "本机系统 AV1 解码器上限 ${CodecLimits.declaredMaxWidth}×${CodecLimits.declaredMaxHeight}（单边上限 ${effectiveEdge}px）"
+                }
                 return Verdict(
                     false,
-                    "本机硬解边界 ${CodecLimits.hwMaxWidth}×${CodecLimits.hwMaxHeight}（单边上限 ${hwEdge}px），" +
-                        "这张 ${info.width}×${info.height} 超出，直接软解（硬解零收益，别浪费一次尝试）"
+                    "${label}，这张 ${info.width}×${info.height} 超出，直接软解（零收益，免试探）"
                 )
             }
         }

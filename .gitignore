@@ -30,3 +30,20 @@ Thumbs.db
 .kotlin/
 .workbuddy/
 tools/env.sh
+
+# 测试样张与验证截图（体积较大，不入库）
+格式样张/
+Agallary-格式样张.zip
+tools/e2e/raw_samples/*
+!tools/e2e/raw_samples/manifest.json
+tools/e2e/motion_samples/*.jpg
+tools/e2e/motion_samples/*.heic
+tools/e2e/motion_samples/*.heif
+tools/e2e/motion_samples/*.avif
+tools/e2e/pano_samples/*.jpg
+tools/e2e/jxr_samples/*.jxr
+tools/e2e/jxr_samples/*.hdp
+tools/e2e/jxr_samples/*.wdp
+tools/e2e/verify_220/
+__pycache__/
+*.pyc

@@ -1,14 +1,26 @@
 package com.agallary.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -16,18 +28,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -35,11 +52,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.agallary.R
+import com.agallary.ui.LibrarySelectionController
+import com.agallary.ui.SelectionController
+import com.agallary.ui.theme.GalleryTokens
+import com.agallary.ui.theme.ImmutableList
 import com.agallary.ui.theme.LocalGlass
 import com.agallary.ui.theme.LocalHazeState
 import com.agallary.ui.theme.Motion
@@ -59,20 +91,24 @@ data class BarAction(
     val onClick: () -> Unit
 )
 
-private val PillShape = RoundedCornerShape(32.dp)
+private val DockShape = GalleryTokens.DockShape
+private val ActivePillShape = RoundedCornerShape(27.dp)
 
 /**
- * 底部导航。
- * 毛玻璃：悬浮的玻璃胶囊（左右 16dp、离手势条 10dp），选中指示器在各项之间弹簧滑动，图标实心/描边交叉淡入。
- * 纯色：保持今天的 M3 NavigationBar（不改变身份）。
+ * 底部导航栏。
+ * - 毛玻璃：旗舰悬浮液态玻璃胶囊（66dp 高、光学高光边缘 + 柔和环境投影），内置流光激活胶囊，
+ *   支持 HorizontalPager 1:1 实时跟手平移（零重组），图标与文字平滑渐变、轻盈按压缩放；
+ * - 纯色：简洁精致的 M3 NavigationBar（顶部发丝分割线 + 同色系青玉指示胶囊）。
  * 再次点当前页签 → [onReselect]（时间流回到顶部）。
  */
 @Composable
 fun GlassNavBar(
-    items: List<NavSpec>,
+    items: ImmutableList<NavSpec>,
     selected: Int,
     onSelect: (Int) -> Unit,
-    onReselect: (Int) -> Unit = {}
+    onReselect: (Int) -> Unit = {},
+    /** 连续页签偏移（如 HorizontalPager 的 currentPage + currentPageOffsetFraction），驱动指示胶囊 1:1 实时跟手（R4-2） */
+    pageOffsetProvider: (() -> Float)? = null
 ) {
     val spec = LocalGlass.current
     val scheme = MaterialTheme.colorScheme
@@ -84,15 +120,22 @@ fun GlassNavBar(
             unselectedIconColor = scheme.onSurfaceVariant,
             unselectedTextColor = scheme.onSurfaceVariant
         )
-        NavigationBar(containerColor = scheme.surface) {
-            items.forEachIndexed { i, item ->
-                NavigationBarItem(
-                    selected = selected == i,
-                    onClick = { if (selected == i) onReselect(i) else onSelect(i) },
-                    icon = { Icon(if (selected == i) item.selectedIcon else item.icon, null) },
-                    label = { Text(item.label) },
-                    colors = navColors
-                )
+        Column(Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = 0.75.dp, color = spec.solidBorder)
+            NavigationBar(containerColor = scheme.surface, tonalElevation = 0.dp) {
+                items.forEachIndexed { i, item ->
+                    NavigationBarItem(
+                        selected = selected == i,
+                        onClick = { if (selected == i) onReselect(i) else onSelect(i) },
+                        icon = {
+                            Crossfade(selected == i, animationSpec = Motion.standard(Motion.MICRO), label = "solidNavIcon") { s ->
+                                Icon(if (s) item.selectedIcon else item.icon, null)
+                            }
+                        },
+                        label = { Text(item.label, style = MaterialTheme.typography.labelMedium) },
+                        colors = navColors
+                    )
+                }
             }
         }
         return
@@ -102,35 +145,74 @@ fun GlassNavBar(
         Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
-            .height(64.dp)
-            .glassSurface(LocalHazeState.current, PillShape)
+            .padding(start = 18.dp, end = 18.dp, bottom = 12.dp),
+        contentAlignment = Alignment.Center
     ) {
-        BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
+        Box(
+            Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .height(66.dp)
+                .glassSurface(LocalHazeState.current, DockShape)
+        ) {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
             val itemW = maxWidth / items.size
-            val x by animateDpAsState(
-                itemW * selected,
-                if (spec.reduceMotion) Motion.standard(Motion.SHORT) else Motion.indicator,
+            val animatedX by animateDpAsState(
+                targetValue = itemW * selected,
+                animationSpec = if (spec.reduceMotion) Motion.standard(Motion.REDUCE) else Motion.indicator,
                 label = "navIndicator"
             )
-            // 滑动指示器：一块胶囊，只动 offset（不重组各项）
+            val pillBrush = remember(scheme, spec) {
+                Brush.verticalGradient(
+                    0f to scheme.primaryContainer.copy(alpha = if (spec.dark) 0.88f else 0.86f),
+                    1f to scheme.primaryContainer.copy(alpha = if (spec.dark) 0.62f else 0.68f)
+                )
+            }
+            val pillRim = remember(spec) {
+                Brush.verticalGradient(
+                    0f to spec.specularTop.copy(alpha = if (spec.dark) 0.42f else 0.90f),
+                    1f to spec.hairline.copy(alpha = 0.15f)
+                )
+            }
+            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            // 流光激活胶囊：传入 pageOffsetProvider 时在绘制阶段 1:1 跟手平移（零重组，支持 RTL 镜像）
             Box(
                 Modifier
-                    .offset(x = x + 4.dp)
+                    .graphicsLayer {
+                        val px = if (pageOffsetProvider != null) {
+                            val off = pageOffsetProvider().coerceIn(0f, (items.size - 1).coerceAtLeast(0).toFloat())
+                            (itemW * off + 3.dp).toPx()
+                        } else {
+                            (animatedX + 3.dp).toPx()
+                        }
+                        translationX = if (isRtl) -px else px
+                    }
                     .align(Alignment.CenterStart)
-                    .width(itemW - 8.dp)
-                    .height(52.dp)
-                    .background(scheme.primaryContainer.copy(alpha = if (spec.dark) 0.85f else 0.80f), RoundedCornerShape(26.dp))
+                    .width(itemW - 6.dp)
+                    .height(54.dp)
+                    .clip(ActivePillShape)
+                    .background(pillBrush, ActivePillShape)
+                    .border(0.75.dp, pillRim, ActivePillShape)
             )
             Row(Modifier.fillMaxSize()) {
                 items.forEachIndexed { i, item ->
                     val isSel = selected == i
                     val source = remember { MutableInteractionSource() }
+                    val contentColor by animateColorAsState(
+                        targetValue = if (isSel) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                        animationSpec = Motion.standard(if (spec.reduceMotion) Motion.REDUCE else Motion.MEDIUM),
+                        label = "navTint"
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (isSel) 1.06f else 1f,
+                        animationSpec = if (spec.reduceMotion) Motion.standard(Motion.REDUCE) else Motion.gentleSpring(),
+                        label = "navScale"
+                    )
                     Column(
                         Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .pressScale(source, 0.92f, enabled = !spec.reduceMotion)
+                            .pressScale(source, 0.91f, enabled = !spec.reduceMotion)
                             .clickable(
                                 interactionSource = source,
                                 indication = null,
@@ -139,41 +221,60 @@ fun GlassNavBar(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Crossfade(isSel, animationSpec = Motion.standard(Motion.SHORT), label = "navIcon") { s ->
-                            Icon(
-                                if (s) item.selectedIcon else item.icon,
-                                contentDescription = null,
-                                tint = if (s) scheme.onSurface else scheme.onSurfaceVariant,
-                                modifier = Modifier.size(24.dp)
-                            )
+                        Box(
+                            Modifier.graphicsLayer {
+                                scaleX = iconScale
+                                scaleY = iconScale
+                            }
+                        ) {
+                            Crossfade(
+                                targetState = isSel,
+                                animationSpec = Motion.standard(if (spec.reduceMotion) Motion.REDUCE else Motion.MICRO),
+                                label = "navIcon"
+                            ) { s ->
+                                Icon(
+                                    if (s) item.selectedIcon else item.icon,
+                                    contentDescription = null,
+                                    tint = contentColor,
+                                    modifier = Modifier.size(23.dp)
+                                )
+                            }
                         }
                         Spacer(Modifier.height(2.dp))
                         Text(
                             item.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isSel) scheme.onSurface else scheme.onSurfaceVariant,
-                            maxLines = 1
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = contentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
         }
+        }
     }
 }
 
 /**
- * 多选操作条（时间流、相簿、文件夹、搜索、回收站、隐藏相册共用一个实现）。
- * 毛玻璃：与导航同款的悬浮胶囊；纯色：今天的贴底 surface 条。触控目标 ≥ 48dp。
+ * 多选操作条（时间流、媒体库、文件夹、搜索、回收站、隐藏媒体共用）。
+ * - 毛玻璃：与导航完全统一的 66dp 悬浮光学玻璃胶囊；
+ * - 纯色：简洁贴底表面 + 顶部微分割线。触控目标 ≥ 48dp。
  */
 @Composable
-fun GlassActionBar(actions: List<BarAction>) {
+fun GlassActionBar(actions: ImmutableList<BarAction>) {
     val spec = LocalGlass.current
     val scheme = MaterialTheme.colorScheme
+    val compactActions = actions.size >= 6
     if (!spec.isGlass) {
-        // 与 NavigationBar(containerColor = surface) 同色：不加色调抬升（之前 3dp 会染成青绿，进多选时底栏变色）
-        Surface(color = scheme.surface, tonalElevation = 0.dp) {
-            Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 4.dp)) {
-                actions.forEach { ActionItem(it, Modifier.weight(1f).height(56.dp), pressable = false) }
+        Column(Modifier.fillMaxWidth()) {
+            HorizontalDivider(thickness = 0.75.dp, color = spec.solidBorder)
+            Surface(color = scheme.surface, tonalElevation = 0.dp) {
+                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 4.dp)) {
+                    actions.forEach { ActionItem(it, Modifier.weight(1f).height(58.dp), pressable = !spec.reduceMotion, compact = compactActions) }
+                }
             }
         }
         return
@@ -182,24 +283,34 @@ fun GlassActionBar(actions: List<BarAction>) {
         Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
-            .height(64.dp)
-            .glassSurface(LocalHazeState.current, PillShape)
+            .padding(start = if (compactActions) 10.dp else 18.dp, end = if (compactActions) 10.dp else 18.dp, bottom = 12.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Row(Modifier.fillMaxSize().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            actions.forEach { ActionItem(it, Modifier.weight(1f).fillMaxHeight(), pressable = !spec.reduceMotion) }
+        Box(
+            Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .height(66.dp)
+                .glassSurface(LocalHazeState.current, DockShape)
+        ) {
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = if (compactActions) 4.dp else 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                actions.forEach { ActionItem(it, Modifier.weight(1f).fillMaxHeight(), pressable = !spec.reduceMotion, compact = compactActions) }
+            }
         }
     }
 }
 
 @Composable
-private fun ActionItem(action: BarAction, modifier: Modifier, pressable: Boolean) {
+private fun ActionItem(action: BarAction, modifier: Modifier, pressable: Boolean, compact: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
     val tint = if (action.destructive) scheme.error else scheme.onSurface
     Column(
         modifier
-            .pressScale(source, 0.9f, enabled = pressable)
+            .pressScale(source, 0.89f, enabled = pressable)
             .clickable(
                 interactionSource = source,
                 indication = ripple(bounded = false, radius = 28.dp),
@@ -209,11 +320,12 @@ private fun ActionItem(action: BarAction, modifier: Modifier, pressable: Boolean
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(22.dp))
+        Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(if (compact) 20.dp else 22.dp))
         Spacer(Modifier.height(3.dp))
         Text(
             action.label,
-            fontSize = 11.sp,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = if (compact) 10.sp else 11.sp,
             color = if (action.destructive) scheme.error else scheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -221,15 +333,105 @@ private fun ActionItem(action: BarAction, modifier: Modifier, pressable: Boolean
     }
 }
 
-/** 详情页的多选操作条：进入多选时从底部滑入，退出时滑出 */
+/** 详情页的多选操作条：优雅缓慢地从底部浮起并轻微放大显影 */
 @Composable
 fun SelectionBottomBar(visible: Boolean, content: @Composable () -> Unit) {
-    androidx.compose.animation.AnimatedVisibility(
+    val reduce = LocalGlass.current.reduceMotion
+    AnimatedVisibility(
         visible = visible,
-        enter = androidx.compose.animation.slideInVertically(Motion.enter()) { it } +
-            androidx.compose.animation.fadeIn(Motion.enter()),
-        exit = androidx.compose.animation.slideOutVertically(Motion.exit()) { it } +
-            androidx.compose.animation.fadeOut(Motion.exit()),
+        enter = if (reduce) {
+            fadeIn(Motion.standard(Motion.REDUCE))
+        } else {
+            slideInVertically(Motion.smooth<IntOffset>(Motion.MEDIUM)) { (it * 0.75f).toInt() } +
+                scaleIn(Motion.smooth(Motion.MEDIUM), initialScale = 0.94f) +
+                fadeIn(Motion.smooth(Motion.MEDIUM))
+        },
+        exit = if (reduce) {
+            fadeOut(Motion.exit(Motion.REDUCE))
+        } else {
+            slideOutVertically(Motion.exit<IntOffset>(Motion.SHORT)) { (it * 0.7f).toInt() } +
+                scaleOut(Motion.exit(Motion.SHORT), targetScale = 0.95f) +
+                fadeOut(Motion.exit(Motion.SHORT - 30))
+        },
         label = "selectionBar"
     ) { content() }
+}
+
+/**
+ * 顶栏「多选」范围连选按钮（R4-6）：置于「全选」按钮左侧。
+ * 已选 ≥ 1 项时显示；激活后高亮流光胶囊并带平滑色阶与按压缩放动画。
+ */
+@Composable
+fun RangeSelectButton(selection: SelectionController) {
+    if (!selection.active || selection.count < 1) return
+    RangeSelectTogglePill(active = selection.rangeMode, onClick = { selection.toggleRangeMode() })
+}
+
+/** 媒体库多选顶栏右上角「多选」范围连选按钮（2.4.0：替代「全选」） */
+@Composable
+fun LibraryRangeSelectButton(librarySelection: LibrarySelectionController) {
+    if (!librarySelection.active || librarySelection.count < 1) return
+    RangeSelectTogglePill(active = librarySelection.rangeMode, onClick = { librarySelection.toggleRangeMode() })
+}
+
+@Composable
+private fun RangeSelectTogglePill(active: Boolean, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val spec = LocalGlass.current
+    val source = remember { MutableInteractionSource() }
+    val containerColor by animateColorAsState(
+        targetValue = if (active) scheme.primaryContainer else Color.Transparent,
+        animationSpec = Motion.standard(if (spec.reduceMotion) Motion.REDUCE else Motion.MICRO),
+        label = "rangeBg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (active) scheme.onPrimaryContainer else scheme.primary,
+        animationSpec = Motion.standard(if (spec.reduceMotion) Motion.REDUCE else Motion.MICRO),
+        label = "rangeFg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (active) scheme.primary.copy(alpha = 0.55f) else Color.Transparent,
+        animationSpec = Motion.standard(if (spec.reduceMotion) Motion.REDUCE else Motion.MICRO),
+        label = "rangeBorder"
+    )
+    TextButton(
+        onClick = onClick,
+        interactionSource = source,
+        shape = CircleShape,
+        colors = ButtonDefaults.textButtonColors(
+            containerColor = containerColor,
+            contentColor = contentColor
+        ),
+        border = if (borderColor.alpha > 0.01f) BorderStroke(1.dp, borderColor) else null,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+        modifier = Modifier
+            .padding(end = 4.dp)
+            .pressScale(source, 0.93f, enabled = !spec.reduceMotion)
+    ) {
+        Text(
+            stringResource(R.string.action_range_select),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+/** 带丝滑按压缩放反馈的通用图标按钮（用于顶栏与轻交互区域） */
+@Composable
+fun TactileIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    val source = remember { MutableInteractionSource() }
+    val reduce = LocalGlass.current.reduceMotion
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = source,
+        modifier = modifier.pressScale(source, 0.88f, enabled = enabled && !reduce),
+        content = content
+    )
 }

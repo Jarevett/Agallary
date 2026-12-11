@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_undo">تراجع</string>
+    <string name="editor_redo">إعادة</string>
+    <string name="editor_compare">مقارنة الأصل</string>
+    <string name="editor_zoom_reset">إعادة التكبير</string>
+    <string name="editor_original_badge">الأصل</string>
+
+    <string name="editor_tool_color">الألوان</string>
+    <string name="editor_tool_curves">المنحنيات</string>
+    <string name="editor_tool_levels">المستويات</string>
+    <string name="editor_tool_effects">التأثيرات</string>
+    <string name="editor_tool_crop">القص</string>
+    <string name="editor_tool_perspective">المنظور</string>
+    <string name="editor_tool_resize">الحجم</string>
+    <string name="editor_tool_draw">الرسم</string>
+    <string name="editor_tool_overlays">الطبقات</string>
+    <string name="editor_tool_frame">الإطار</string>
+    <string name="editor_tool_exif">EXIF</string>
+
+    <string name="editor_auto_levels">مستويات تلقائية</string>
+    <string name="editor_auto_contrast">تباين تلقائي</string>
+    <string name="editor_color_exposure">التعريض</string>
+    <string name="editor_color_brightness">السطوع</string>
+    <string name="editor_color_contrast">التباين</string>
+    <string name="editor_color_saturation">التشبع</string>
+    <string name="editor_color_vibrance">الحيوية</string>
+    <string name="editor_color_temperature">الحرارة</string>
+    <string name="editor_color_tint">الصبغة</string>
+    <string name="editor_color_hue">تدرج اللون</string>
+    <string name="editor_color_highlights">الإضاءة الساطعة</string>
+    <string name="editor_color_shadows">الظلال</string>
+    <string name="editor_color_gamma">غاما</string>
+
+    <string name="editor_curves_hint">انقر لإضافة نقطة، اسحب للضبط، وانقر مرتين لحذفها.</string>
+    <string name="editor_levels_in_black">نقطة الأسود</string>
+    <string name="editor_levels_midtones">الدرجات الوسطى</string>
+    <string name="editor_levels_in_white">نقطة الأبيض</string>
+    <string name="editor_levels_out_black">مخرج الأسود</string>
+    <string name="editor_levels_out_white">مخرج الأبيض</string>
+
+    <string name="editor_effects_tab_presets">الفلاتر</string>
+    <string name="editor_effects_tab_pro">التأثيرات</string>
+    <string name="editor_preset_original">أصلي</string>
+    <string name="editor_preset_vivid">زاهٍ</string>
+    <string name="editor_preset_soft">ناعم</string>
+    <string name="editor_preset_film">فيلم</string>
+    <string name="editor_preset_vintage">عتيق</string>
+    <string name="editor_preset_bw">أبيض وأسود</string>
+    <string name="editor_preset_japanese">ياباني</string>
+    <string name="editor_preset_cool">بارد</string>
+    <string name="editor_preset_warm">دافئ</string>
+    <string name="editor_preset_cinema">سينمائي</string>
+    <string name="editor_preset_intensity">الشدة</string>
+
+    <string name="editor_fx_blur">تمويه غاوسي</string>
+    <string name="editor_fx_sharpen">الحدة</string>
+    <string name="editor_fx_vignette">التظليل</string>
+    <string name="editor_fx_grain">تحبيب</string>
+    <string name="editor_fx_sketch">رسم تخطيطي</string>
+    <string name="editor_fx_oil">رسم زيتي</string>
+    <string name="editor_fx_posterize">تقليص الألوان</string>
+    <string name="editor_fx_pixelate">فسيفساء</string>
+    <string name="editor_fx_invert">عكس الألوان</string>
+
+    <string name="editor_crop_free">حر</string>
+    <string name="editor_crop_original">أصلي</string>
+    <string name="editor_crop_straighten">تعديل الميل</string>
+    <string name="editor_flip_h">قلب أفقي</string>
+    <string name="editor_flip_v">قلب عمودي</string>
+
+    <string name="editor_perspective_hint">اسحب الزوايا الأربع أو اضبط الميل</string>
+    <string name="editor_perspective_vertical">ميل عمودي</string>
+    <string name="editor_perspective_horizontal">ميل أفقي</string>
+
+    <string name="editor_resize_width">العرض (px)</string>
+    <string name="editor_resize_height">الارتفاع (px)</string>
+    <string name="editor_resize_lock_aspect">قفل نسبة الأبعاد</string>
+    <string name="editor_resize_summary">%1$d × %2$d → %3$d × %4$d px</string>
+
+    <string name="editor_brush_pen">فرشاة</string>
+    <string name="editor_brush_eraser">ممحاة</string>
+    <string name="editor_brush_clone">ختم النسخ</string>
+    <string name="editor_brush_mosaic">فسيفساء</string>
+    <string name="editor_brush_blur">فرشاة تمويه</string>
+    <string name="editor_brush_size">الحجم</string>
+    <string name="editor_brush_opacity">الشفافية</string>
+    <string name="editor_brush_softness">النعومة</string>
+    <string name="editor_clone_hint">اسحب المؤشر لتحديد مصدر النسخ ثم ارسم للإصلاح.</string>
+
+    <string name="editor_add_text">نص</string>
+    <string name="editor_add_watermark">علامة مائية</string>
+    <string name="editor_default_text">المعرض</string>
+    <string name="editor_shape_rect">مستطيل</string>
+    <string name="editor_shape_oval">بيضاوي</string>
+    <string name="editor_shape_line">خط</string>
+    <string name="editor_shape_arrow">سهم</string>
+    <string name="editor_shape_star">نجمة</string>
+    <string name="editor_shape_polygon">مضلع</string>
+    <string name="editor_overlay_hint">انقر على طبقة لتحديدها وتحريكها أو تكبيرها وتدويرها بإصبعين.</string>
+    <string name="editor_layer_selected">الطبقة المحددة</string>
+    <string name="editor_text_content">محتوى النص</string>
+    <string name="editor_text_shadow">ظل</string>
+    <string name="editor_text_stroke">إطار النص</string>
+    <string name="editor_text_bubble">خلفية</string>
+    <string name="editor_shape_fill">تعبئة</string>
+    <string name="editor_shape_stroke_width">سمك الخط</string>
+
+    <string name="editor_frame_none">بدون</string>
+    <string name="editor_frame_solid">لون ثابت</string>
+    <string name="editor_frame_rounded">دائري</string>
+    <string name="editor_frame_polaroid">بولارويد</string>
+    <string name="editor_frame_film">فيلم</string>
+    <string name="editor_frame_width">عرض الإطار</string>
+    <string name="editor_frame_radius">استدارة الزوايا</string>
+    <string name="editor_frame_caption">تعليق</string>
+
+    <string name="editor_exif_keep">الاحتفاظ بـ EXIF</string>
+    <string name="editor_exif_strip">حذف EXIF</string>
+    <string name="editor_exif_edit">تعديل EXIF</string>
+    <string name="editor_exif_strip_gps">إزالة موقع GPS</string>
+    <string name="editor_exif_make">الشركة المصنعة</string>
+    <string name="editor_exif_model">الطراز</string>
+    <string name="editor_exif_datetime">تاريخ الالتقاط</string>
+    <string name="editor_exif_artist">المصور</string>
+    <string name="editor_exif_desc">الوصف</string>
+    <string name="editor_exif_empty">لا توجد بيانات EXIF في الصورة الأصلية.</string>
+
+    <string name="editor_export_title">تصدير الصورة</string>
+    <string name="editor_export_format">التنسيق</string>
+    <string name="editor_export_quality">الجودة</string>
+    <string name="editor_export_png_lossless">يُصدَّر PNG بدون فقدان للجودة.</string>
+    <string name="editor_export_save_mode">مكان الحفظ</string>
+    <string name="editor_save_source_folder">المجلد الأصلي</string>
+    <string name="editor_save_copy">Gallary</string>
+    <string name="editor_save_overwrite">استبدال الأصل</string>
+    <string name="editor_save_source_folder_hint">يحفظ ملفاً جديداً في المجلد الأصلي (%1$s).</string>
+    <string name="editor_save_copy_hint">يحفظ ملفاً جديداً في Pictures/Gallary.</string>
+    <string name="editor_save_overwrite_hint">يستبدل الملف الأصلي (قد يطلب تأكيد النظام).</string>
+    <string name="editor_export_timestamp">وقت الملف</string>
+    <string name="editor_time_original">الوقت الأصلي</string>
+    <string name="editor_time_current">الوقت الحالي</string>
+    <string name="editor_avif_unavailable">يتطلب تصدير AVIF مُرمِّز AV1 مدمجاً (Android 14+). اختر JPEG أو PNG أو WebP.</string>
+    <string name="editor_warn_hdr">صورة HDR: الحفظ سيحولها إلى SDR ويفقد تأثير HDR.</string>
+    <string name="editor_warn_motion">صورة حية: الحفظ سيحتفظ بالصورة الثابتة فقط ويفقد الفيديو المتحرك.</string>
+    <string name="editor_warn_hdr_motion">صورة حية HDR: الحفظ سيفقد تأثير HDR والفيديو المتحرك.</string>
+    <string name="editor_warn_overwrite_title">تأكيد استبدال الملف الأصلي؟</string>
+    <string name="editor_warn_overwrite_hdr">استبدال الأصل سيزيل بيانات HDR نهائياً. يُنصح بحفظ نسخة بدلاً من ذلك.</string>
+    <string name="editor_warn_overwrite_motion">استبدال الأصل سيزيل الفيديو المتحرك نهائياً. يُنصح بحفظ نسخة بدلاً من ذلك.</string>
+    <string name="editor_warn_overwrite_hdr_motion">استبدال الأصل سيزيل بيانات HDR والفيديو المتحرك نهائياً. يُنصح بحفظ نسخة.</string>
+    <string name="editor_export_action">تصدير %1$s</string>
+    <string name="editor_exporting">جارٍ التصدير…</string>
+    <string name="editor_export_success">تم حفظ الصورة</string>
+    <string name="editor_export_perm_denied">لم يتم منح إذن الكتابة.</string>
+
+    <string name="editor_discard_title">تجاهل التعديلات؟</string>
+    <string name="editor_discard_message">لم يتم حفظ تعديلاتك بعد.</string>
+    <string name="editor_discard_confirm">تجاهل</string>
+    <string name="editor_reset_title">إعادة ضبط كل التعديلات؟</string>
+    <string name="editor_reset_message">سيتم مسح جميع تعديلات الألوان والقص والرسم والطبقات والإطار.</string>
+</resources>

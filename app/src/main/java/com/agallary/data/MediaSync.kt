@@ -33,7 +33,9 @@ class MediaSync(
     private val repo: MediaStoreRepo,
     private val index: TimelineIndexStore,
     /** 当前隐藏集合（files Uri 字符串），每次写事务内现取 */
-    private val hiddenUris: () -> Set<String>
+    private val hiddenUris: () -> Set<String>,
+    /** 当前排除文件夹展开前缀集合，每次写事务内现取（第二轮需求 #3） */
+    private val excludedPrefixes: () -> Set<String> = { emptySet() }
 ) {
 
     data class Result(
@@ -53,19 +55,27 @@ class MediaSync(
      */
     suspend fun run(reason: String, skipReconcileIfUnchanged: Boolean = false): Result = mutex.withLock {
         withContext(Dispatchers.IO) {
-            val started = SystemClock.elapsedRealtime()
-            val r = runCatching { syncLocked(skipReconcileIfUnchanged) }
-                .onFailure { AppLog.e("[Index] 同步失败（$reason）：${it.message}") }
-                .getOrElse { Stats("ERROR") }
-            val took = SystemClock.elapsedRealtime() - started
-            val result = Result(r.added + r.removed + r.updated > 0 || r.full, r.mode, r.added, r.removed, took)
-            // total/range 要再扫两遍索引：只在有变化或调试包时算（性能脚本只读 mode/took）
-            val detail = if (result.changed || AppLog.verbose) " total=${index.count()} range=${index.rangeLabel()}" else ""
-            AppLog.i(
-                "[Index] sync reason=$reason mode=${r.mode} ${r.genInfo} +${r.added}/-${r.removed} ~${r.updated}" +
-                    "$detail took=${took}ms changed=${result.changed}"
-            )
-            result
+            val tid = android.os.Process.myTid()
+            val prevPrio = runCatching { android.os.Process.getThreadPriority(tid) }
+                .getOrDefault(android.os.Process.THREAD_PRIORITY_DEFAULT)
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+            try {
+                val started = SystemClock.elapsedRealtime()
+                val r = runCatching { syncLocked(skipReconcileIfUnchanged) }
+                    .onFailure { AppLog.e("[Index] 同步失败（$reason）：${it.message}") }
+                    .getOrElse { Stats("ERROR") }
+                val took = SystemClock.elapsedRealtime() - started
+                val result = Result(r.added + r.removed + r.updated > 0 || r.full, r.mode, r.added, r.removed, took)
+                // total/range 要再扫两遍索引：只在有变化或调试包时算（性能脚本只读 mode/took）
+                val detail = if (result.changed || AppLog.verbose) " total=${index.count()} range=${index.rangeLabel()}" else ""
+                AppLog.i(
+                    "[Index] sync reason=$reason mode=${r.mode} ${r.genInfo} +${r.added}/-${r.removed} ~${r.updated}" +
+                        "$detail took=${took}ms changed=${result.changed}"
+                )
+                result
+            } finally {
+                runCatching { android.os.Process.setThreadPriority(prevPrio) }
+            }
         }
     }
 
@@ -157,12 +167,18 @@ class MediaSync(
         val t0 = SystemClock.elapsedRealtime()
         val before = index.countVolume(vol)
         var n = -1
+        var written = 0
         index.write {
             clearVolume(vol)
-            n = repo.streamTimeline(vol) { item -> upsert(stored(item), hidden = false) }
+            n = repo.streamTimeline(vol) { item ->
+                upsert(stored(item), hidden = false)
+                written++
+                if (written % 256 == 0) Thread.yield()
+            }
             if (n < 0) throw IllegalStateException("MediaStore 查询失败，保留旧索引")
-            // 隐藏是本地标记，MediaStore 不知道：按 卷+id 整体回写（几十条 UPDATE，事务内）
+            // 隐藏与排除目录是本地标记，MediaStore 不知道：在同一事务内整体回写
             applyHidden(hiddenUris())
+            applyExcluded(excludedPrefixes())
             setMeta("schema", TimelineIndexStore.SCHEMA.toString())
             setMeta("tz", tz)
             version?.let { setMeta("ver:$vol", it) }
@@ -181,9 +197,14 @@ class MediaSync(
         var rows = 0
         index.write {
             val hidden = hiddenUris()
+            val excluded = excludedPrefixes()
             rows = repo.streamChangedSince(vol, since) { item, visible ->
                 if (visible) {
-                    upsert(stored(item), hidden = item.uri.toString() in hidden)
+                    upsert(
+                        stored(item),
+                        hidden = item.uri.toString() in hidden,
+                        excluded = FullScanner.isMediaExcluded(item.path, item.relativePath, excluded)
+                    )
                     s.updated++
                 } else if (delete(item.volume, item.id)) {
                     s.removed++
@@ -220,9 +241,14 @@ class MediaSync(
         }
         index.write {
             val hidden = hiddenUris()
+            val excluded = excludedPrefixes()
             extra.forEach { if (delete(vol, it)) s.removed++ }
             repo.itemsByIds(vol, missing) { item ->
-                upsert(stored(item), hidden = item.uri.toString() in hidden)
+                upsert(
+                    stored(item),
+                    hidden = item.uri.toString() in hidden,
+                    excluded = FullScanner.isMediaExcluded(item.path, item.relativePath, excluded)
+                )
                 s.added++
             }
         }
@@ -236,16 +262,33 @@ class MediaSync(
     private fun stored(item: MediaItem): MediaItem =
         if (Build.VERSION.SDK_INT < 30 && item.isFavorite) item.copy(isFavorite = false) else item
 
-    /** 全盘扫描补充项（volume=local）整体替换；关掉扫描时传空列表 */
+    /** 全盘扫描补充项（volume=local）整体替换（含图片/视频/音频，需求 #10）；关掉扫描时传空列表 */
     suspend fun replaceLocal(items: List<MediaItem>): Int = mutex.withLock {
         withContext(Dispatchers.IO) {
-            index.write {
-                val hidden = hiddenUris()
-                val removed = clearVolume(TimelineIndexStore.LOCAL_VOLUME)
-                items.forEach { if (!it.isAudio) upsert(it, hidden = it.uri.toString() in hidden) }
-                setMeta("local_key_ver", "2")
-                AppLog.i("[Index] 本地补充项替换：-$removed +${items.count { !it.isAudio }}")
-                removed + items.size
+            val tid = android.os.Process.myTid()
+            val prevPrio = runCatching { android.os.Process.getThreadPriority(tid) }
+                .getOrDefault(android.os.Process.THREAD_PRIORITY_DEFAULT)
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+            try {
+                index.write {
+                    val hidden = hiddenUris()
+                    val excluded = excludedPrefixes()
+                    val removed = clearVolume(TimelineIndexStore.LOCAL_VOLUME)
+                    items.forEachIndexed { idx, it ->
+                        upsert(
+                            it,
+                            hidden = it.uri.toString() in hidden,
+                            excluded = FullScanner.isMediaExcluded(it.path, it.relativePath, excluded)
+                        )
+                        if ((idx + 1) % 256 == 0) Thread.yield()
+                    }
+                    setMeta("local_key_ver", "3")
+                    val audioN = items.count { it.isAudio }
+                    AppLog.i("[Index] 本地补充项替换：-$removed +${items.size}（含音频 $audioN）")
+                    removed + items.size
+                }
+            } finally {
+                runCatching { android.os.Process.setThreadPriority(prevPrio) }
             }
         }
     }
@@ -256,5 +299,22 @@ class MediaSync(
      */
     suspend fun applyHidden(): Int = mutex.withLock {
         withContext(Dispatchers.IO) { index.write { applyHidden(hiddenUris()) } }
+    }
+
+    /** 排除文件夹变化后把当前前缀落到 excluded 列（第二轮需求 #3），与同步共用 Mutex */
+    suspend fun applyExcluded(): Int = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val tid = android.os.Process.myTid()
+            val prevPrio = runCatching { android.os.Process.getThreadPriority(tid) }
+                .getOrDefault(android.os.Process.THREAD_PRIORITY_DEFAULT)
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+            try {
+                val n = index.write { applyExcluded(excludedPrefixes()) }
+                AppLog.i("[Index] 应用排除文件夹规则：excluded=$n prefixes=${excludedPrefixes().size}")
+                n
+            } finally {
+                runCatching { android.os.Process.setThreadPriority(prevPrio) }
+            }
+        }
     }
 }

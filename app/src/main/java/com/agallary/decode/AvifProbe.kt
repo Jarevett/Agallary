@@ -15,9 +15,27 @@ object AvifProbe {
     private val PIXI = byteArrayOf(0x70, 0x69, 0x78, 0x69) // 'pixi'
     private val AV1C = byteArrayOf(0x61, 0x76, 0x31, 0x43) // 'av1C'
     private val AUXL = byteArrayOf(0x61, 0x75, 0x78, 0x6C) // 'auxl'
+    private val COLR = byteArrayOf(0x63, 0x6F, 0x6C, 0x72) // 'colr'
+    private val CLLI = byteArrayOf(0x63, 0x6C, 0x6C, 0x69) // 'clli'
 
     /** 优先扫描的头部长度 */
     private const val HEAD_SCAN = 128 * 1024
+
+    data class ColorInfo(
+        val primaries: Int = 2,
+        val transfer: Int = 2,
+        val matrix: Int = 2,
+        val fullRange: Boolean = true,
+        val maxCll: Int = 0,
+        val maxFall: Int = 0,
+        val hasIcc: Boolean = false,
+        val hasNclx: Boolean = false
+    ) {
+        val isPq: Boolean get() = transfer == 16
+        val isHlg: Boolean get() = transfer == 18
+        val isHdr: Boolean get() = isPq || isHlg
+        val isWideGamut: Boolean get() = primaries == 9 || primaries == 11 || primaries == 12 || isPq || isHlg
+    }
 
     /** 容器层面的关键信息（全部只读头部，几毫秒） */
     data class ContainerInfo(
@@ -25,7 +43,10 @@ object AvifProbe {
         val height: Int,
         val av1: Av1Config?,
         /** 是否为分块（grid）派生图：平台解码器普遍不支持 */
-        val grid: Boolean
+        val grid: Boolean,
+        val color: ColorInfo? = null,
+        /** 复用已解析的 av01 单帧结构，避免解码前二次解析 meta 盒 */
+        val parsedItem: AvifItemExtractor.Result? = null
     ) {
         val pixels: Long get() = width.toLong() * height.toLong()
         val maxEdge: Int get() = maxOf(width, height)
@@ -43,7 +64,8 @@ object AvifProbe {
             width = spatialMaxArea(bytes).first,
             height = spatialMaxArea(bytes).second,
             av1 = av1,
-            grid = find(bytes, GRID) != null
+            grid = find(bytes, GRID) != null,
+            color = colorInfo(bytes)
         )
     }
 
@@ -63,7 +85,7 @@ object AvifProbe {
             val item = parsed.primary
             val av1 = item.av1c?.let { av1ConfigFromRecord(it, parsed.alpha != null) }
                 ?: av1Config(bytes)
-            return ContainerInfo(item.width, item.height, av1, grid = false)
+            return ContainerInfo(item.width, item.height, av1, grid = false, color = colorInfo(bytes), parsedItem = parsed)
         }
         return inspect(bytes)
     }
@@ -191,10 +213,10 @@ object AvifProbe {
                 if (bytes[i] == PIXI[0] && bytes[i + 1] == PIXI[1] &&
                     bytes[i + 2] == PIXI[2] && bytes[i + 3] == PIXI[3]
                 ) {
-                    val boxSize = readU32(bytes, i - 4)
-                    if (boxSize in 13..bytes.size) {
+                    val boxSize = readU32Long(bytes, i - 4)
+                    if (boxSize in 13L..(bytes.size - (i - 4)).toLong()) {
                         val channels = bytes[i + 8].toInt() and 0xFF
-                        if (channels in 1..8) {
+                        if (channels in 1..8 && i + 8 + channels < bytes.size) {
                             var bits = 0
                             for (c in 0 until channels) {
                                 val b = bytes[i + 9 + c].toInt() and 0xFF
@@ -231,11 +253,91 @@ object AvifProbe {
         return null
     }
 
+    fun colorInfo(bytes: ByteArray): ColorInfo? {
+        if (bytes.size < 20) return null
+        val headLimit = minOf(bytes.size, HEAD_SCAN)
+        return scanColorRange(bytes, 4, headLimit)
+            ?: if (headLimit < bytes.size) scanColorRange(bytes, headLimit, bytes.size) else null
+    }
+
+    private fun scanColorRange(bytes: ByteArray, from: Int, to: Int): ColorInfo? {
+        // CICP 规范：2 表示 Unspecified（0 是 MC_IDENTITY/GBR，绝不能当未初始化默认值！）
+        var primaries = 2
+        var transfer = 2
+        var matrix = 2
+        var fullRange = true
+        var maxCll = 0
+        var maxFall = 0
+        var hasIcc = false
+        var hasNclx = false
+        var foundAny = false
+
+        var p = maxOf(4, from)
+        val end = minOf(to, bytes.size)
+        while (p + 8 <= end) {
+            if (bytes[p] == COLR[0] && bytes[p + 1] == COLR[1] &&
+                bytes[p + 2] == COLR[2] && bytes[p + 3] == COLR[3]
+            ) {
+                val boxSize = readU32Long(bytes, p - 4)
+                val maxBox = (bytes.size - (p - 4)).toLong()
+                if (boxSize in 12L..maxBox) {
+                    val boxEnd = (p - 4) + boxSize.toInt()
+                    val ctype = String(bytes, p + 4, 4, Charsets.US_ASCII)
+                    if ((ctype == "nclx" || ctype == "nclc") && p + 14 <= boxEnd) {
+                        val pr = readU16(bytes, p + 8)
+                        val tr = readU16(bytes, p + 10)
+                        val mx = readU16(bytes, p + 12)
+                        val fr = p + 14 < boxEnd && (bytes[p + 14].toInt() and 0x80) != 0
+                        if (pr in 0..255 && tr in 0..255 && mx in 0..255) {
+                            if (!hasNclx || tr == 16 || tr == 18) {
+                                primaries = pr
+                                transfer = tr
+                                matrix = mx
+                                fullRange = fr
+                                hasNclx = true
+                            }
+                            foundAny = true
+                        }
+                    } else if (ctype == "prof" || ctype == "rICC") {
+                        hasIcc = true
+                        foundAny = true
+                    }
+                }
+            } else if (bytes[p] == CLLI[0] && bytes[p + 1] == CLLI[1] &&
+                bytes[p + 2] == CLLI[2] && bytes[p + 3] == CLLI[3]
+            ) {
+                val boxSize = readU32Long(bytes, p - 4)
+                if (boxSize == 12L && p + 8 <= bytes.size) {
+                    maxCll = readU16(bytes, p + 4)
+                    maxFall = readU16(bytes, p + 6)
+                    foundAny = true
+                }
+            }
+            p++
+        }
+        return if (foundAny) {
+            ColorInfo(primaries, transfer, matrix, fullRange, maxCll, maxFall, hasIcc, hasNclx)
+        } else null
+    }
+
+    private fun readU16(b: ByteArray, off: Int): Int {
+        if (off < 0 || off + 2 > b.size) return 0
+        return ((b[off].toInt() and 0xFF) shl 8) or (b[off + 1].toInt() and 0xFF)
+    }
+
     private fun readU32(b: ByteArray, off: Int): Int {
         if (off < 0 || off + 4 > b.size) return -1
         return ((b[off].toInt() and 0xFF) shl 24) or
             ((b[off + 1].toInt() and 0xFF) shl 16) or
             ((b[off + 2].toInt() and 0xFF) shl 8) or
             (b[off + 3].toInt() and 0xFF)
+    }
+
+    private fun readU32Long(b: ByteArray, off: Int): Long {
+        if (off < 0 || off + 4 > b.size) return -1L
+        return ((b[off].toLong() and 0xFF) shl 24) or
+            ((b[off + 1].toLong() and 0xFF) shl 16) or
+            ((b[off + 2].toLong() and 0xFF) shl 8) or
+            (b[off + 3].toLong() and 0xFF)
     }
 }

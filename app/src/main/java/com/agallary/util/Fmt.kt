@@ -1,23 +1,90 @@
 package com.agallary.util
 
-import java.text.SimpleDateFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
-import java.util.Date
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 object Fmt {
 
-    private val dayFormat = SimpleDateFormat("yyyy年M月d日 · EEEE", Locale.CHINA)
-    private val monthFormat = SimpleDateFormat("yyyy年M月", Locale.CHINA)
-    private val fullFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
-    private val clockFormat = SimpleDateFormat("mm:ss", Locale.CHINA)
+    private val dayFormatters = ConcurrentHashMap<String, DateTimeFormatter>()
+    private val monthFormatters = ConcurrentHashMap<String, DateTimeFormatter>()
+    private val fullFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
     private val zone: ZoneId = ZoneId.systemDefault()
 
-    fun day(ms: Long): String = dayFormat.format(Date(ms))
-    fun month(ms: Long): String = monthFormat.format(Date(ms))
-    fun full(ms: Long): String = fullFormat.format(Date(ms))
+    private fun dayPatternFor(locale: Locale): String = when (locale.language.lowercase(Locale.ROOT)) {
+        "zh", "ja" -> "yyyy年M月d日 · EEEE"
+        "ko" -> "yyyy년 M월 d일 · EEEE"
+        "ar" -> "d MMMM yyyy · EEEE"
+        "de" -> "d. MMM yyyy · EEEE"
+        "en" -> "MMM d, yyyy · EEEE"
+        else -> "d MMM yyyy · EEEE"
+    }
+
+    private fun monthPatternFor(locale: Locale): String = when (locale.language.lowercase(Locale.ROOT)) {
+        "zh", "ja" -> "yyyy年M月"
+        "ko" -> "yyyy년 M월"
+        "ar" -> "MMMM yyyy"
+        else -> "MMM yyyy"
+    }
+
+    private fun dayFormatter(locale: Locale): DateTimeFormatter =
+        dayFormatters.getOrPut(locale.toLanguageTag()) {
+            DateTimeFormatter.ofPattern(dayPatternFor(locale), locale)
+        }
+
+    private fun monthFormatter(locale: Locale): DateTimeFormatter =
+        monthFormatters.getOrPut(locale.toLanguageTag()) {
+            DateTimeFormatter.ofPattern(monthPatternFor(locale), locale)
+        }
+
+    fun day(ms: Long, locale: Locale = Locale.getDefault()): String {
+        val date = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+        return dayFormatter(locale).format(date)
+    }
+
+    fun formatLocalDate(date: LocalDate, locale: Locale = Locale.getDefault()): String =
+        dayFormatter(locale).format(date)
+
+    fun month(ms: Long, locale: Locale = Locale.getDefault()): String {
+        val date = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+        return monthFormatter(locale).format(date)
+    }
+
+    fun formatYearMonth(date: LocalDate, locale: Locale = Locale.getDefault()): String =
+        monthFormatter(locale).format(date)
+
+    fun unknownDate(locale: Locale = Locale.getDefault()): String = when (locale.language.lowercase(Locale.ROOT)) {
+        "zh" -> "未知日期"
+        "ja" -> "日付不明"
+        "ko" -> "날짜 알 수 없음"
+        "ar" -> "تاريخ غير معروف"
+        "fr" -> "Date inconnue"
+        "ru" -> "Неизвестная дата"
+        "es" -> "Fecha desconocida"
+        "de" -> "Unbekanntes Datum"
+        "pt" -> "Data desconhecida"
+        else -> "Unknown date"
+    }
+
+    fun unknownShort(locale: Locale = Locale.getDefault()): String = when (locale.language.lowercase(Locale.ROOT)) {
+        "zh" -> "未知"
+        "ja" -> "不明"
+        "ko" -> "알 수 없음"
+        "ar" -> "غير معروف"
+        "fr" -> "Inconnu"
+        "ru" -> "Неизв."
+        "es" -> "Desconocido"
+        "de" -> "Unbekannt"
+        "pt" -> "Desconhecido"
+        else -> "Unknown"
+    }
+
+    fun full(ms: Long): String =
+        fullFormatter.format(Instant.ofEpochMilli(ms).atZone(zone))
 
     fun duration(ms: Long): String {
         if (ms < 0) return ""
@@ -54,8 +121,15 @@ object Fmt {
     }
 
     /** 年份文案，滚动条提示用 */
-    fun year(ms: Long): String =
-        if (ms <= 0) "未知" else "${Instant.ofEpochMilli(ms).atZone(zone).year}年"
+    fun year(ms: Long, locale: Locale = Locale.getDefault()): String {
+        if (ms <= 0) return unknownShort(locale)
+        val y = Instant.ofEpochMilli(ms).atZone(zone).year
+        return when (locale.language.lowercase(Locale.ROOT)) {
+            "zh", "ja" -> "${y}年"
+            "ko" -> "${y}년"
+            else -> y.toString()
+        }
+    }
 
     /** 年份数值，用来画分界线 */
     fun yearOf(ms: Long): Int =
@@ -67,17 +141,42 @@ object Fmt {
         return Instant.ofEpochMilli(ms).atZone(zone).toLocalDate().toEpochDay()
     }
 
-    fun relative(ms: Long): String {
+    fun relative(ms: Long, locale: Locale = Locale.getDefault()): String {
         val diff = System.currentTimeMillis() - ms
         if (diff < 0) return full(ms)
         val minutes = TimeUnit.MILLISECONDS.toMinutes(diff)
         val hours = TimeUnit.MILLISECONDS.toHours(diff)
         val days = TimeUnit.MILLISECONDS.toDays(diff)
+        val lang = locale.language.lowercase(Locale.ROOT)
         return when {
-            minutes < 1 -> "刚刚"
-            minutes < 60 -> "${minutes} 分钟前"
-            hours < 24 -> "${hours} 小时前"
-            days < 30 -> "${days} 天前"
+            minutes < 1 -> when (lang) {
+                "zh" -> "刚刚"
+                "ja" -> "たった今"
+                "ko" -> "방금"
+                "ar" -> "الآن"
+                else -> "Just now"
+            }
+            minutes < 60 -> when (lang) {
+                "zh" -> "${minutes} 分钟前"
+                "ja" -> "${minutes}分前"
+                "ko" -> "${minutes}분 전"
+                "ar" -> "قبل $minutes د"
+                else -> "${minutes}m ago"
+            }
+            hours < 24 -> when (lang) {
+                "zh" -> "${hours} 小时前"
+                "ja" -> "${hours}時間前"
+                "ko" -> "${hours}시간 전"
+                "ar" -> "قبل $hours س"
+                else -> "${hours}h ago"
+            }
+            days < 30 -> when (lang) {
+                "zh" -> "${days} 天前"
+                "ja" -> "${days}日前"
+                "ko" -> "${days}일 전"
+                "ar" -> "قبل $days ي"
+                else -> "${days}d ago"
+            }
             else -> full(ms)
         }
     }

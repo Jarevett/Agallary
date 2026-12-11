@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_undo">撤销</string>
+    <string name="editor_redo">重做</string>
+    <string name="editor_compare">对比原图</string>
+    <string name="editor_zoom_reset">重置缩放</string>
+    <string name="editor_original_badge">原图</string>
+
+    <string name="editor_tool_color">色彩</string>
+    <string name="editor_tool_curves">曲线</string>
+    <string name="editor_tool_levels">色阶</string>
+    <string name="editor_tool_effects">特效</string>
+    <string name="editor_tool_crop">裁剪</string>
+    <string name="editor_tool_perspective">透视</string>
+    <string name="editor_tool_resize">尺寸</string>
+    <string name="editor_tool_draw">画笔</string>
+    <string name="editor_tool_overlays">图层</string>
+    <string name="editor_tool_frame">边框</string>
+    <string name="editor_tool_exif">EXIF</string>
+
+    <string name="editor_auto_levels">自动色阶</string>
+    <string name="editor_auto_contrast">自动对比度</string>
+    <string name="editor_color_exposure">曝光</string>
+    <string name="editor_color_brightness">亮度</string>
+    <string name="editor_color_contrast">对比度</string>
+    <string name="editor_color_saturation">饱和度</string>
+    <string name="editor_color_vibrance">自然饱和度</string>
+    <string name="editor_color_temperature">色温</string>
+    <string name="editor_color_tint">色调</string>
+    <string name="editor_color_hue">色相</string>
+    <string name="editor_color_highlights">高光</string>
+    <string name="editor_color_shadows">阴影</string>
+    <string name="editor_color_gamma">Gamma</string>
+
+    <string name="editor_curves_hint">点击添加控制点，拖动塑形，双击节点删除。</string>
+    <string name="editor_levels_in_black">黑场</string>
+    <string name="editor_levels_midtones">灰场 (中间调)</string>
+    <string name="editor_levels_in_white">白场</string>
+    <string name="editor_levels_out_black">输出黑场</string>
+    <string name="editor_levels_out_white">输出白场</string>
+
+    <string name="editor_effects_tab_presets">滤镜预设</string>
+    <string name="editor_effects_tab_pro">专业特效</string>
+    <string name="editor_preset_original">原图</string>
+    <string name="editor_preset_vivid">鲜明</string>
+    <string name="editor_preset_soft">柔和</string>
+    <string name="editor_preset_film">胶片</string>
+    <string name="editor_preset_vintage">复古</string>
+    <string name="editor_preset_bw">黑白高对比</string>
+    <string name="editor_preset_japanese">日系</string>
+    <string name="editor_preset_cool">冷调</string>
+    <string name="editor_preset_warm">暖阳</string>
+    <string name="editor_preset_cinema">电影</string>
+    <string name="editor_preset_intensity">滤镜强度</string>
+
+    <string name="editor_fx_blur">高斯模糊</string>
+    <string name="editor_fx_sharpen">锐化</string>
+    <string name="editor_fx_vignette">暗角</string>
+    <string name="editor_fx_grain">颗粒噪点</string>
+    <string name="editor_fx_sketch">素描</string>
+    <string name="editor_fx_oil">油画感</string>
+    <string name="editor_fx_posterize">色调分离</string>
+    <string name="editor_fx_pixelate">全局马赛克</string>
+    <string name="editor_fx_invert">反色</string>
+
+    <string name="editor_crop_free">自由</string>
+    <string name="editor_crop_original">原比例</string>
+    <string name="editor_crop_straighten">拉直角度</string>
+    <string name="editor_flip_h">水平翻转</string>
+    <string name="editor_flip_v">垂直翻转</string>
+
+    <string name="editor_perspective_hint">拖拽画布四角校正透视，或调节梯形倾斜</string>
+    <string name="editor_perspective_vertical">垂直透视</string>
+    <string name="editor_perspective_horizontal">水平透视</string>
+
+    <string name="editor_resize_width">宽度 (px)</string>
+    <string name="editor_resize_height">高度 (px)</string>
+    <string name="editor_resize_lock_aspect">锁定纵横比</string>
+    <string name="editor_resize_summary">%1$d × %2$d → %3$d × %4$d px</string>
+
+    <string name="editor_brush_pen">画笔</string>
+    <string name="editor_brush_eraser">橡皮擦</string>
+    <string name="editor_brush_clone">仿制图章</string>
+    <string name="editor_brush_mosaic">局部马赛克</string>
+    <string name="editor_brush_blur">局部模糊</string>
+    <string name="editor_brush_size">大小</string>
+    <string name="editor_brush_opacity">不透明度</string>
+    <string name="editor_brush_softness">羽化柔边</string>
+    <string name="editor_clone_hint">拖动准星选取源采样点，随后在瑕疵处涂抹复制修补。</string>
+
+    <string name="editor_add_text">添加文字</string>
+    <string name="editor_add_watermark">水印贴图</string>
+    <string name="editor_default_text">画廊</string>
+    <string name="editor_shape_rect">矩形</string>
+    <string name="editor_shape_oval">椭圆</string>
+    <string name="editor_shape_line">直线</string>
+    <string name="editor_shape_arrow">箭头</string>
+    <string name="editor_shape_star">星形</string>
+    <string name="editor_shape_polygon">多边形</string>
+    <string name="editor_overlay_hint">点选画布图层可移动，双指捏合可缩放与旋转。</string>
+    <string name="editor_layer_selected">已选图层</string>
+    <string name="editor_text_content">文字内容</string>
+    <string name="editor_text_shadow">阴影</string>
+    <string name="editor_text_stroke">描边</string>
+    <string name="editor_text_bubble">背景气泡</string>
+    <string name="editor_shape_fill">填充</string>
+    <string name="editor_shape_stroke_width">线条粗细</string>
+
+    <string name="editor_frame_none">无边框</string>
+    <string name="editor_frame_solid">纯色留白</string>
+    <string name="editor_frame_rounded">圆角边框</string>
+    <string name="editor_frame_polaroid">拍立得</string>
+    <string name="editor_frame_film">胶片画框</string>
+    <string name="editor_frame_width">边框宽度</string>
+    <string name="editor_frame_radius">圆角大小</string>
+    <string name="editor_frame_caption">底部配文</string>
+
+    <string name="editor_exif_keep">保留 EXIF</string>
+    <string name="editor_exif_strip">清除 EXIF</string>
+    <string name="editor_exif_edit">编辑 EXIF</string>
+    <string name="editor_exif_strip_gps">移除 GPS 位置信息</string>
+    <string name="editor_exif_make">相机品牌</string>
+    <string name="editor_exif_model">相机型号</string>
+    <string name="editor_exif_datetime">拍摄时间</string>
+    <string name="editor_exif_artist">作者</string>
+    <string name="editor_exif_desc">描述</string>
+    <string name="editor_exif_empty">原图未检测到 EXIF 元数据。</string>
+
+    <string name="editor_export_title">导出图片</string>
+    <string name="editor_export_format">导出格式</string>
+    <string name="editor_export_quality">画质</string>
+    <string name="editor_export_png_lossless">PNG 为无损导出，不进行有损画质压缩。</string>
+    <string name="editor_export_save_mode">保存位置</string>
+    <string name="editor_save_source_folder">源目录</string>
+    <string name="editor_save_copy">Gallary</string>
+    <string name="editor_save_overwrite">覆盖原图</string>
+    <string name="editor_save_source_folder_hint">将保存为新文件至原图所在目录（%1$s）。</string>
+    <string name="editor_save_copy_hint">将保存为新文件至 Pictures/Gallary 目录。</string>
+    <string name="editor_save_overwrite_hint">直接替换原图片文件（可能需要系统授权确认）。</string>
+    <string name="editor_export_timestamp">保存时间</string>
+    <string name="editor_time_original">保留原时间</string>
+    <string name="editor_time_current">当前时间</string>
+    <string name="editor_avif_unavailable">当前系统缺少内置 AV1 编码器（需 Android 14+ 或支持 AV1 硬件编码的机型），请改选 JPEG、PNG 或 WebP 导出。</string>
+    <string name="editor_warn_hdr">当前为 HDR 图片：保存后将转为 SDR，丢失 HDR 效果。</string>
+    <string name="editor_warn_motion">当前为实况照片：保存后仅保留静态画面，丢失实况动态效果。</string>
+    <string name="editor_warn_hdr_motion">当前为 HDR 实况照片：保存后将丢失 HDR 与实况动态效果。</string>
+    <string name="editor_warn_overwrite_title">确认覆盖原图？</string>
+    <string name="editor_warn_overwrite_hdr">覆盖原图将永久丢失原文件的 HDR 效果，建议改为保存到源目录或另存副本。</string>
+    <string name="editor_warn_overwrite_motion">覆盖原图将永久丢失原文件的实况动态视频，建议改为保存到源目录或另存副本。</string>
+    <string name="editor_warn_overwrite_hdr_motion">覆盖原图将永久丢失原文件的 HDR 与实况动态效果，建议改为保存到源目录或另存副本。</string>
+    <string name="editor_export_action">导出 %1$s</string>
+    <string name="editor_exporting">正在导出…</string>
+    <string name="editor_export_success">图片已保存</string>
+    <string name="editor_export_perm_denied">未授予覆盖原图权限。</string>
+
+    <string name="editor_discard_title">放弃编辑？</string>
+    <string name="editor_discard_message">当前修改尚未保存，退出将丢失这些更改。</string>
+    <string name="editor_discard_confirm">放弃</string>
+    <string name="editor_reset_title">重置全部编辑？</string>
+    <string name="editor_reset_message">将清除全部色彩、几何、涂鸦、图层与边框修改。</string>
+</resources>

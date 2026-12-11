@@ -62,7 +62,7 @@ class SettingsStore(private val context: Context) {
                 fullResolution = prefs[Keys.FULL_RES] ?: false,
                 historyEnabled = prefs[Keys.HISTORY] ?: false,
                 bookmarksEnabled = prefs[Keys.BOOKMARKS] ?: true,
-                motionPhotoLoop = prefs[Keys.MOTION_LOOP] ?: true,
+                motionPhotoLoop = prefs[Keys.MOTION_LOOP] ?: false,
                 resumePlayback = prefs[Keys.RESUME] ?: true,
                 debugLogging = prefs[Keys.DEBUG] ?: com.agallary.BuildConfig.LOG_DEFAULT
             )

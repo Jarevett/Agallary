@@ -2,157 +2,233 @@ package com.agallary.av.media
 
 import android.content.Context
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.core.content.FileProvider
+import com.agallary.av.media.motion.ByteArrayMotionSource
+import com.agallary.av.media.motion.FileChannelMotionSource
+import com.agallary.av.media.motion.MotionPhotoPipeline
+import com.agallary.format.ImageFormat
 import com.agallary.util.AppLog
+import com.agallary.util.UriIo
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 
 /**
- * 实况照片 / Motion Photo：**一张 JPEG，末尾追加了一段 MP4**。
+ * 单文件实况照片 / Motion Photo 检测与抽取门面：
  *
- * 安卓生态里有两代写法：
- * · 一代（Google Camera / 三星 / 小米早期）：XMP 里写 `GCamera:MicroVideoOffset`，
- *   值表示"从文件末尾倒数多少字节是视频"；
- * · 二代（Motion Photo v2）：XMP 的 `Container:Directory` 里列出 item，视频同样在文件末尾。
- *
- * 不依赖 XMP 也能认出来：MP4 一定以 `ftyp` 盒开头，而 JPEG 的熵编码数据里
- * 出现 `ftyp` + 合法 box 长度 + 合法 brand 三件事同时成立的概率可以忽略。
- * 所以这里以"扫 ftyp"为主、XMP 只做加速与校准。
+ * 完整覆盖 7 大手机品牌（Google Pixel、OPPO/OnePlus/Realme、vivo/iQOO、三星 Galaxy、
+ * 小米/Redmi/POCO、华为、荣耀）的单文件嵌入式实况封装（JPEG / HEIC / AVIF），
+ * 底层采用完全解耦的有序策略管线（见 [com.agallary.av.media.motion.MotionPhotoPipeline]）：
+ * · 自动强校验内嵌 MP4（`ftyp` + `moov`/`moof` + `mdat`）并精准裁切 SEF / LIVE_ / vivo uuid 尾部；
+ * · `ByteArray` / `File` / `Uri` 三入口共享同一套流式 [com.agallary.av.media.motion.MotionSource]，
+ *   大文件（含 8K / >100MB 实况照片）零全文件进堆。
  */
 object MotionPhoto {
 
-    data class Segment(val offset: Int, val length: Int) {
-        val end: Int get() = offset + length
+    data class Segment(
+        val offset: Long,
+        val length: Long,
+        val brand: MotionPhotoBrand = MotionPhotoBrand.GENERIC,
+        val protocol: MotionPhotoProtocol = MotionPhotoProtocol.GENERIC_TAIL_SCAN,
+        val presentationTimestampUs: Long = 0L,
+        val trailingBytesTrimmed: Long = 0L
+    ) {
+        val end: Long get() = offset + length
     }
 
-    /** 视频最多支持到 64MB（超过这个体积的实况照片极罕见，也不必为它多扫内存） */
-    private const val MAX_SCAN = 64 * 1024 * 1024
+    private const val NON_SEEKABLE_CAP = 24 * 1024 * 1024
+    private const val EXTRACT_BUF_BYTES = 64 * 1024
 
-    private val MP4_BRANDS = setOf("isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "hev1", "hvc1", "qt  ", "M4V ")
+    /** 单文件实况照片可能寄生的图片容器格式（JPEG / HEIC / AVIF） */
+    fun isCandidateFormat(format: ImageFormat?): Boolean =
+        format == ImageFormat.JPEG || format == ImageFormat.HEIF || format == ImageFormat.AVIF
+
+    /** 从堆内字节数组检测单文件实况照片。 */
+    fun detect(bytes: ByteArray): Segment? =
+        MotionPhotoPipeline.detect(ByteArrayMotionSource(bytes))
+
+    /** 从本地文件通过 `FileChannel` 零全文件进堆流式检测（同样用于 JVM 单元测试双通道验证）。 */
+    fun detect(file: File): Segment? = runCatching {
+        if (!file.isFile || file.length() < 256L) return null
+        RandomAccessFile(file, "r").use { raf ->
+            raf.channel.use { ch ->
+                MotionPhotoPipeline.detect(FileChannelMotionSource(ch, ch.size()))
+            }
+        }
+    }.getOrNull()
 
     /**
-     * 判断是不是实况照片，并给出内嵌视频在文件里的位置。
-     * @return null 表示不是实况照片（普通 JPEG / 其它格式）
+     * 从 Android Uri 流式检测单文件实况照片：
+     * 优先走 `ParcelFileDescriptor` -> `FileChannel` 精准随机读，避免 >24MB 超大图整文件进堆；
+     * 仅对不可 seek 的虚拟流回退到 ≤24MB 缓冲。
      */
-    fun detect(bytes: ByteArray): Segment? {
-        if (bytes.size < 4096) return null
-        // 必须是 JPEG（FFD8）
-        if ((bytes[0].toInt() and 0xFF) != 0xFF || (bytes[1].toInt() and 0xFF) != 0xD8) return null
-
-        // ① XMP 里的精确偏移（读到就信它，能省掉整段扫描）
-        xmpSegment(bytes)?.let { return it }
-
-        // ② 兜底：从文件尾部向前找 ftyp
-        val scanStart = maxOf(2, bytes.size - MAX_SCAN)
-        var i = bytes.size - 8
-        while (i >= scanStart) {
-            if (bytes[i] == 'f'.code.toByte() && bytes[i + 1] == 't'.code.toByte() &&
-                bytes[i + 2] == 'y'.code.toByte() && bytes[i + 3] == 'p'.code.toByte()
-            ) {
-                segmentAt(bytes, i)?.let { return it }
+    fun detect(context: Context, uri: Uri): Segment? {
+        val pfd = openReadPfd(context, uri)
+        if (pfd != null) {
+            val channelResult = runCatching {
+                pfd.use { descriptor ->
+                    FileInputStream(descriptor.fileDescriptor).channel.use { ch ->
+                        val fileSize = ch.size()
+                        if (fileSize <= 0L) return@use DetectChannelOutcome.NonSeekable
+                        DetectChannelOutcome.Result(
+                            MotionPhotoPipeline.detect(FileChannelMotionSource(ch, fileSize))
+                        )
+                    }
+                }
+            }.getOrNull()
+            when (channelResult) {
+                is DetectChannelOutcome.Result -> return channelResult.segment
+                DetectChannelOutcome.NonSeekable, null -> Unit
             }
-            i--
         }
-        return null
+
+        // 非 seekable 流兜底（限 24MB 以内防止 OOM）
+        return runCatching {
+            val bytes = UriIo.openForRead(context, uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(EXTRACT_BUF_BYTES)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (total + n > NON_SEEKABLE_CAP) return@use null
+                    out.write(buf, 0, n)
+                    total += n
+                }
+                out.toByteArray()
+            } ?: return@runCatching null
+            detect(bytes)
+        }.getOrNull()
     }
 
-    /** 校验 ftyp 所在位置：box 长度合理、brand 合法、且前面紧接着 JPEG 的 EOI（FFD9） */
-    private fun segmentAt(bytes: ByteArray, ftypPos: Int): Segment? {
-        val boxStart = ftypPos - 4
-        if (boxStart < 2) return null
-        val size = readInt(bytes, boxStart)
-        if (size < 16) return null
-        // box 允许比文件短（个别机型会截断尾部 padding），但不能超出太多
-        if (boxStart.toLong() + size > bytes.size + 8L) return null
-        val brand = String(bytes, ftypPos + 4, 4, Charsets.US_ASCII)
-        if (brand !in MP4_BRANDS) return null
-        // 视频必须紧接在 JPEG 之后：box 前 0~8 字节内应有 FFD9
-        val near = (boxStart downTo maxOf(0, boxStart - 64)).any { p ->
-            p >= 1 && (bytes[p - 1].toInt() and 0xFF) == 0xFF && (bytes[p].toInt() and 0xFF) == 0xD9
-        }
-        if (!near) return null
-        return Segment(boxStart, bytes.size - boxStart)
+    private sealed class DetectChannelOutcome {
+        data class Result(val segment: Segment?) : DetectChannelOutcome()
+        data object NonSeekable : DetectChannelOutcome()
     }
 
     /**
-     * 从 XMP 里取内嵌视频位置。两代规范都支持：
-     * · 一代 `GCamera:MicroVideoOffset="N"`（距文件末尾的字节数）
-     * · 二代 `Container:Directory` 里 `Item:Semantic="MotionPhoto"` 的 `Item:Length="N"`，
-     *   同样是"从文件末尾倒数 N 字节"。小米/Google 相机的 MVIMG 多用二代，只带 Directory、
-     *   没有 MicroVideoOffset —— 只认一代就会漏判（这是 1.4.8 漏掉 MVIMG 的原因）。
-     */
-    private fun xmpSegment(bytes: ByteArray): Segment? {
-        val head = minOf(bytes.size, 512 * 1024)
-        val text = String(bytes, 0, head, Charsets.ISO_8859_1)
-        if (!text.contains("MotionPhoto", ignoreCase = true) &&
-            !text.contains("MicroVideo", ignoreCase = true)
-        ) {
-            return null
-        }
-
-        // 一代
-        Regex("MicroVideoOffset\\s*=\\s*\"(\\d+)\"").find(text)?.let { m ->
-            val length = m.groupValues[1].toIntOrNull() ?: return@let
-            if (length > 0 && length < bytes.size) {
-                val offset = bytes.size - length
-                return segmentAt(bytes, findFtypNear(bytes, offset)) ?: Segment(offset, length)
-            }
-        }
-
-        // 二代：逐个 Container:Item 标签找 Semantic="MotionPhoto"
-        for (item in Regex("""<Container:Item\b[^>]*>""").findAll(text)) {
-            val tag = item.value
-            if (!tag.contains("MotionPhoto", ignoreCase = true)) continue
-            val length = Regex("""Item:Length\s*=\s*"(\d+)"""").find(tag)
-                ?.groupValues?.get(1)?.toIntOrNull() ?: continue
-            if (length <= 0 || length >= bytes.size) continue
-            val offset = bytes.size - length
-            return segmentAt(bytes, findFtypNear(bytes, offset)) ?: Segment(offset, length)
-        }
-        return null
-    }
-
-    /** 在给定位置附近（±4KB）定位真正的 ftyp，避免 XMP 偏移与实际差几个字节 */
-    private fun findFtypNear(bytes: ByteArray, guess: Int): Int {
-        val from = maxOf(0, guess - 4096)
-        val to = minOf(bytes.size - 8, guess + 4096)
-        var i = from
-        while (i <= to) {
-            if (bytes[i] == 'f'.code.toByte() && bytes[i + 1] == 't'.code.toByte() &&
-                bytes[i + 2] == 'y'.code.toByte() && bytes[i + 3] == 'p'.code.toByte()
-            ) {
-                return i
-            }
-            i++
-        }
-        return guess
-    }
-
-    /**
-     * 把内嵌视频抽成临时文件，返回可直接交给播放器/FileProvider 的 Uri。
-     * 放在 cacheDir 下，系统空间紧张时会自己回收。
+     * 把纯净裁剪后的内嵌 MP4 抽成临时文件（仅用于非 seekable 来源或 MediaProbe 兜底）。
+     * 严格只拷贝 `[segment.offset, segment.offset + segment.length)`，不包含已被裁切的厂商尾标。
      */
     fun extract(context: Context, bytes: ByteArray, segment: Segment): Uri? = runCatching {
-        val dir = File(context.cacheDir, "motion").apply { mkdirs() }
-        // 只保留最近 3 条：之前是"删光再写"，如果上一遍 ExoPlayer 还没彻底释放，
-        // 正在读的文件被删掉就会表现成"点了没反应/画面黑掉"。留几条更稳。
-        dir.listFiles()?.filter { it.isFile }
-            ?.sortedByDescending { it.lastModified() }
-            ?.drop(3)
-            ?.forEach { runCatching { it.delete() } }
-
-        val file = File(dir, "motion_${System.currentTimeMillis()}.mp4")
-        file.outputStream().use { out -> out.write(bytes, segment.offset, segment.length) }
+        if (segment.offset < 0L || segment.length <= 0L || segment.offset + segment.length > bytes.size) {
+            AppLog.e("实况照片：抽取参数越界 offset=${segment.offset} length=${segment.length} size=${bytes.size}")
+            return null
+        }
+        val file = createMotionTempFile(context)
+        file.outputStream().use { out ->
+            out.write(bytes, segment.offset.toInt(), segment.length.toInt())
+        }
         AppLog.i(
-            "实况照片：抽出视频 写入=${file.length()} 期望=${segment.length} " +
-                "offset=${segment.offset} 总长=${bytes.size} → ${file.name}"
+            "实况照片：抽出视频 brand=${segment.brand.name} protocol=${segment.protocol.name} " +
+                "写入=${file.length()} 期望=${segment.length} offset=${segment.offset} " +
+                "trimmed=${segment.trailingBytesTrimmed} → ${file.name}"
         )
-        if (file.length() != segment.length.toLong()) {
+        if (file.length() != segment.length) {
             AppLog.e("实况照片：写入长度与期望不一致，可能被截断")
         }
         FileProvider.getUriForFile(context, "${context.packageName}.files", file)
     }.onFailure { AppLog.e("实况照片：抽出视频失败 ${it.message}") }.getOrNull()
 
-    private fun readInt(b: ByteArray, at: Int): Int =
-        ((b[at].toInt() and 0xFF) shl 24) or ((b[at + 1].toInt() and 0xFF) shl 16) or
-            ((b[at + 2].toInt() and 0xFF) shl 8) or (b[at + 3].toInt() and 0xFF)
+    /**
+     * 流式从 Uri 抽取纯净裁剪后的内嵌 MP4 到临时文件（64KB 分块拷贝，零全文件进堆）。
+     */
+    fun extract(context: Context, uri: Uri, segment: Segment): Uri? = runCatching {
+        if (segment.offset < 0L || segment.length <= 0L) {
+            AppLog.e("实况照片：流式抽取参数非法 offset=${segment.offset} length=${segment.length}")
+            return null
+        }
+        val file = createMotionTempFile(context)
+        var copied = 0L
+        val pfd = openReadPfd(context, uri)
+        var doneViaChannel = false
+        if (pfd != null) {
+            doneViaChannel = runCatching {
+                pfd.use { descriptor ->
+                    FileInputStream(descriptor.fileDescriptor).channel.use { ch ->
+                        val fileSize = ch.size()
+                        if (fileSize <= 0L || segment.offset + segment.length > fileSize) return@use false
+                        ch.position(segment.offset)
+                        file.outputStream().use { out ->
+                            val buf = ByteArray(EXTRACT_BUF_BYTES)
+                            val bb = ByteBuffer.wrap(buf)
+                            var remaining = segment.length
+                            while (remaining > 0L) {
+                                bb.clear()
+                                val limit = minOf(remaining, buf.size.toLong()).toInt()
+                                bb.limit(limit)
+                                val n = ch.read(bb)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                copied += n
+                                remaining -= n
+                            }
+                        }
+                        copied == segment.length
+                    }
+                }
+            }.getOrDefault(false)
+        }
+        if (!doneViaChannel) {
+            copied = 0L
+            UriIo.openForRead(context, uri)?.use { input ->
+                var toSkip = segment.offset
+                while (toSkip > 0L) {
+                    val skipped = input.skip(toSkip)
+                    if (skipped > 0L) {
+                        toSkip -= skipped
+                    } else {
+                        if (input.read() < 0) break
+                        toSkip--
+                    }
+                }
+                if (toSkip == 0L) {
+                    file.outputStream().use { out ->
+                        val buf = ByteArray(EXTRACT_BUF_BYTES)
+                        var remaining = segment.length
+                        while (remaining > 0L) {
+                            val toRead = minOf(remaining, buf.size.toLong()).toInt()
+                            val n = input.read(buf, 0, toRead)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            copied += n
+                            remaining -= n
+                        }
+                    }
+                }
+            }
+        }
+        AppLog.i(
+            "实况照片：流式抽出视频 brand=${segment.brand.name} protocol=${segment.protocol.name} " +
+                "写入=${file.length()} 期望=${segment.length} offset=${segment.offset} " +
+                "trimmed=${segment.trailingBytesTrimmed} → ${file.name}"
+        )
+        if (copied != segment.length || file.length() != segment.length) {
+            AppLog.e("实况照片：流式写入长度与期望不一致（copied=$copied file=${file.length()} expect=${segment.length}）")
+            runCatching { file.delete() }
+            return null
+        }
+        FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    }.onFailure { AppLog.e("实况照片：流式抽出视频失败 ${it.message}") }.getOrNull()
+
+    private fun createMotionTempFile(context: Context): File {
+        val dir = File(context.cacheDir, "motion").apply { mkdirs() }
+        // 只保留最近 3 条：避免上一遍 ExoPlayer 还没彻底释放时文件被删掉
+        dir.listFiles()?.filter { it.isFile }
+            ?.sortedByDescending { it.lastModified() }
+            ?.drop(3)
+            ?.forEach { runCatching { it.delete() } }
+        return File(dir, "motion_${System.currentTimeMillis()}.mp4")
+    }
+
+    internal fun openReadPfd(context: Context, uri: Uri): ParcelFileDescriptor? = runCatching {
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            ParcelFileDescriptor.open(File(uri.path!!), ParcelFileDescriptor.MODE_READ_ONLY)
+        } else {
+            context.contentResolver.openFileDescriptor(uri, "r")
+        }
+    }.getOrNull()
 }

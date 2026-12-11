@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_undo">Rückgängig</string>
+    <string name="editor_redo">Wiederholen</string>
+    <string name="editor_compare">Original vergleichen</string>
+    <string name="editor_zoom_reset">Zoom zurücksetzen</string>
+    <string name="editor_original_badge">Original</string>
+
+    <string name="editor_tool_color">Farbe</string>
+    <string name="editor_tool_curves">Kurven</string>
+    <string name="editor_tool_levels">Tonwerte</string>
+    <string name="editor_tool_effects">Effekte</string>
+    <string name="editor_tool_crop">Zuschnitt</string>
+    <string name="editor_tool_perspective">Perspektive</string>
+    <string name="editor_tool_resize">Größe</string>
+    <string name="editor_tool_draw">Zeichnen</string>
+    <string name="editor_tool_overlays">Ebenen</string>
+    <string name="editor_tool_frame">Rahmen</string>
+    <string name="editor_tool_exif">EXIF</string>
+
+    <string name="editor_auto_levels">Auto-Tonwert</string>
+    <string name="editor_auto_contrast">Auto-Kontrast</string>
+    <string name="editor_color_exposure">Belichtung</string>
+    <string name="editor_color_brightness">Helligkeit</string>
+    <string name="editor_color_contrast">Kontrast</string>
+    <string name="editor_color_saturation">Sättigung</string>
+    <string name="editor_color_vibrance">Dynamik</string>
+    <string name="editor_color_temperature">Temperatur</string>
+    <string name="editor_color_tint">Farbton</string>
+    <string name="editor_color_hue">Farbwert</string>
+    <string name="editor_color_highlights">Lichter</string>
+    <string name="editor_color_shadows">Schatten</string>
+    <string name="editor_color_gamma">Gamma</string>
+
+    <string name="editor_curves_hint">Tippen zum Hinzufügen, ziehen zum Formen, doppeltippen zum Löschen.</string>
+    <string name="editor_levels_in_black">Schwarzpunkt</string>
+    <string name="editor_levels_midtones">Mitteltöne</string>
+    <string name="editor_levels_in_white">Weißpunkt</string>
+    <string name="editor_levels_out_black">Ausgang Schwarz</string>
+    <string name="editor_levels_out_white">Ausgang Weiß</string>
+
+    <string name="editor_effects_tab_presets">Filter</string>
+    <string name="editor_effects_tab_pro">Effekte</string>
+    <string name="editor_preset_original">Original</string>
+    <string name="editor_preset_vivid">Lebhaft</string>
+    <string name="editor_preset_soft">Weich</string>
+    <string name="editor_preset_film">Film</string>
+    <string name="editor_preset_vintage">Vintage</string>
+    <string name="editor_preset_bw">S/W Stark</string>
+    <string name="editor_preset_japanese">Japanisch</string>
+    <string name="editor_preset_cool">Kühl</string>
+    <string name="editor_preset_warm">Sonne</string>
+    <string name="editor_preset_cinema">Kino</string>
+    <string name="editor_preset_intensity">Stärke</string>
+
+    <string name="editor_fx_blur">Weichzeichner</string>
+    <string name="editor_fx_sharpen">Schärfen</string>
+    <string name="editor_fx_vignette">Vignette</string>
+    <string name="editor_fx_grain">Körnung</string>
+    <string name="editor_fx_sketch">Skizze</string>
+    <string name="editor_fx_oil">Ölgemälde</string>
+    <string name="editor_fx_posterize">Tontrennung</string>
+    <string name="editor_fx_pixelate">Verpixeln</string>
+    <string name="editor_fx_invert">Invertieren</string>
+
+    <string name="editor_crop_free">Frei</string>
+    <string name="editor_crop_original">Original</string>
+    <string name="editor_crop_straighten">Begradigen</string>
+    <string name="editor_flip_h">Spiegeln H</string>
+    <string name="editor_flip_v">Spiegeln V</string>
+
+    <string name="editor_perspective_hint">4 Ecken ziehen oder Neigung anpassen</string>
+    <string name="editor_perspective_vertical">Vertikal</string>
+    <string name="editor_perspective_horizontal">Horizontal</string>
+
+    <string name="editor_resize_width">Breite (px)</string>
+    <string name="editor_resize_height">Höhe (px)</string>
+    <string name="editor_resize_lock_aspect">Seitenverhältnis sperren</string>
+    <string name="editor_resize_summary">%1$d × %2$d → %3$d × %4$d px</string>
+
+    <string name="editor_brush_pen">Pinsel</string>
+    <string name="editor_brush_eraser">Radierer</string>
+    <string name="editor_brush_clone">Kopierstempel</string>
+    <string name="editor_brush_mosaic">Mosaik</string>
+    <string name="editor_brush_blur">Weichpinsel</string>
+    <string name="editor_brush_size">Größe</string>
+    <string name="editor_brush_opacity">Deckkraft</string>
+    <string name="editor_brush_softness">Weichheit</string>
+    <string name="editor_clone_hint">Zielkreuz auf Quelle ziehen und über den Bereich malen.</string>
+
+    <string name="editor_add_text">Text</string>
+    <string name="editor_add_watermark">Wasserzeichen</string>
+    <string name="editor_default_text">Gallary</string>
+    <string name="editor_shape_rect">Rechteck</string>
+    <string name="editor_shape_oval">Oval</string>
+    <string name="editor_shape_line">Linie</string>
+    <string name="editor_shape_arrow">Pfeil</string>
+    <string name="editor_shape_star">Stern</string>
+    <string name="editor_shape_polygon">Polygon</string>
+    <string name="editor_overlay_hint">Ebene antippen zum Auswählen, ziehen, skalieren &amp; drehen.</string>
+    <string name="editor_layer_selected">Ausgewählte Ebene</string>
+    <string name="editor_text_content">Textinhalt</string>
+    <string name="editor_text_shadow">Schatten</string>
+    <string name="editor_text_stroke">Kontur</string>
+    <string name="editor_text_bubble">Hintergrund</string>
+    <string name="editor_shape_fill">Füllen</string>
+    <string name="editor_shape_stroke_width">Strichstärke</string>
+
+    <string name="editor_frame_none">Kein</string>
+    <string name="editor_frame_solid">Farbe</string>
+    <string name="editor_frame_rounded">Abgerundet</string>
+    <string name="editor_frame_polaroid">Polaroid</string>
+    <string name="editor_frame_film">Film</string>
+    <string name="editor_frame_width">Rahmenbreite</string>
+    <string name="editor_frame_radius">Eckenradius</string>
+    <string name="editor_frame_caption">Bildtext</string>
+
+    <string name="editor_exif_keep">EXIF behalten</string>
+    <string name="editor_exif_strip">EXIF entfernen</string>
+    <string name="editor_exif_edit">EXIF bearbeiten</string>
+    <string name="editor_exif_strip_gps">GPS-Standort entfernen</string>
+    <string name="editor_exif_make">Hersteller</string>
+    <string name="editor_exif_model">Modell</string>
+    <string name="editor_exif_datetime">Aufnahmedatum</string>
+    <string name="editor_exif_artist">Fotograf</string>
+    <string name="editor_exif_desc">Beschreibung</string>
+    <string name="editor_exif_empty">Keine EXIF-Daten im Originalbild gefunden.</string>
+
+    <string name="editor_export_title">Bild exportieren</string>
+    <string name="editor_export_format">Format</string>
+    <string name="editor_export_quality">Qualität</string>
+    <string name="editor_export_png_lossless">PNG wird verlustfrei exportiert.</string>
+    <string name="editor_export_save_mode">Speicherort</string>
+    <string name="editor_save_source_folder">Quellordner</string>
+    <string name="editor_save_copy">Gallary</string>
+    <string name="editor_save_overwrite">Überschreiben</string>
+    <string name="editor_save_source_folder_hint">Speichert eine neue Datei im Quellordner (%1$s).</string>
+    <string name="editor_save_copy_hint">Speichert eine neue Datei in Pictures/Gallary.</string>
+    <string name="editor_save_overwrite_hint">Ersetzt die Originaldatei (Systembestätigung möglich).</string>
+    <string name="editor_export_timestamp">Zeitstempel</string>
+    <string name="editor_time_original">Originalzeit</string>
+    <string name="editor_time_current">Aktuelle Zeit</string>
+    <string name="editor_avif_unavailable">AVIF erfordert einen System-AV1-Encoder (Android 14+). Wähle JPEG, PNG oder WebP.</string>
+    <string name="editor_warn_hdr">HDR-Bild: Beim Speichern wird in SDR konvertiert (HDR-Effekt geht verloren).</string>
+    <string name="editor_warn_motion">Bewegtfoto: Beim Speichern bleibt nur das Standbild erhalten.</string>
+    <string name="editor_warn_hdr_motion">HDR-Bewegtfoto: Beim Speichern gehen HDR- und Bewegtfoto-Effekt verloren.</string>
+    <string name="editor_warn_overwrite_title">Originaldatei überschreiben?</string>
+    <string name="editor_warn_overwrite_hdr">Überschreiben entfernt HDR-Daten dauerhaft. Besser als Kopie speichern.</string>
+    <string name="editor_warn_overwrite_motion">Überschreiben entfernt das Bewegtvideo dauerhaft. Besser als Kopie speichern.</string>
+    <string name="editor_warn_overwrite_hdr_motion">Überschreiben entfernt HDR und Bewegtvideo dauerhaft. Besser als Kopie speichern.</string>
+    <string name="editor_export_action">%1$s exportieren</string>
+    <string name="editor_exporting">Exportiere…</string>
+    <string name="editor_export_success">Bild gespeichert</string>
+    <string name="editor_export_perm_denied">Schreibberechtigung nicht erteilt.</string>
+
+    <string name="editor_discard_title">Änderungen verwerfen?</string>
+    <string name="editor_discard_message">Deine Bearbeitungen wurden noch nicht gespeichert.</string>
+    <string name="editor_discard_confirm">Verwerfen</string>
+    <string name="editor_reset_title">Alles zurücksetzen?</string>
+    <string name="editor_reset_message">Alle Anpassungen werden gelöscht.</string>
+</resources>

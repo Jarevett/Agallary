@@ -26,17 +26,41 @@ object BitmapBudget {
     /** 画布能画的位图上限 */
     fun drawLimitBytes(): Long {
         if (drawLimitCache > 0) return drawLimitCache
-        val value = runCatching {
-            val cls = Class.forName("android.os.SystemProperties")
-            val getInt = cls.getMethod("getInt", String::class.java, Int::class.javaPrimitiveType)
-            (getInt.invoke(null, "ro.hwui.max_texture_allocation_size", 100 * 1024 * 1024) as Int).toLong()
-        }.getOrDefault(100L * 1024 * 1024)
+        // Android 12+ (API 31+) 收紧隐藏 API 反射限制：直接基于公开内存接口估算安全画布上限，避免触发 HiddenApi 警告
+        val value = if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) {
+            runCatching {
+                val cls = Class.forName("android.os.SystemProperties")
+                val getInt = cls.getMethod("getInt", String::class.java, Int::class.javaPrimitiveType)
+                (getInt.invoke(null, "ro.hwui.max_texture_allocation_size", 100 * 1024 * 1024) as Int).toLong()
+            }.getOrDefault(100L * 1024 * 1024)
+        } else {
+            val totalMb = totalMemoryMb()
+            if (totalMb >= 6144L) 150L * 1024 * 1024 else 100L * 1024 * 1024
+        }
         drawLimitCache = value.coerceAtLeast(100L * 1024 * 1024)
         AppLog.i("画布位图上限：${drawLimitCache / 1024 / 1024}MB")
         return drawLimitCache
     }
 
+    @Volatile
     private var drawLimitCache = 0L
+
+    @Volatile
+    private var totalMemMbCache = 0L
+
+    private fun totalMemoryMb(): Long {
+        val cached = totalMemMbCache
+        if (cached > 0L) return cached
+        val totalMb = runCatching {
+            val am = AgallaryApp.context
+                .getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            (info.totalMem / 1024 / 1024).coerceAtLeast(512L)
+        }.getOrDefault(4096L)
+        totalMemMbCache = totalMb
+        return totalMb
+    }
 
     private fun byCanvas(ratio: Double): Long {
         val byCanvas = (drawLimitBytes() * ratio).toLong()
@@ -45,13 +69,7 @@ object BitmapBudget {
     }
 
     private fun deviceRamBudgetMb(): Long {
-        val totalMb = runCatching {
-            val am = AgallaryApp.context
-                .getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-            val info = ActivityManager.MemoryInfo()
-            am.getMemoryInfo(info)
-            info.totalMem / 1024 / 1024
-        }.getOrDefault(4096L)
+        val totalMb = totalMemoryMb()
         return (totalMb / 48).coerceIn(48L, 256L)
     }
 

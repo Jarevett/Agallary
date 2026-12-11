@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 
@@ -18,16 +20,48 @@ data class FilePayload(
 /** 文件读写小工具：全部走 ContentResolver，不需要任何存储权限 */
 object UriIo {
 
-    /** 读文件内容（包含文件名与大小，避免重复查询 ContentProvider） */
-    fun read(context: Context, uri: Uri, meta: Meta = queryMeta(context, uri)): FilePayload {
+    /** 读文件内容（包含文件名与大小，优先本地可读文件直读零 IPC，回退 ContentResolver） */
+    fun read(
+        context: Context,
+        uri: Uri,
+        meta: Meta? = null,
+        localPath: String? = null
+    ): FilePayload {
+        // 2.2.5：本地文件路径直接可读时绕过 MediaProvider Binder IPC 与 FUSE 代理，一次顺序读取到位
+        val directFile = resolveReadableFile(uri, localPath)
+        if (directFile != null) {
+            val len = directFile.length()
+            if (len in 1L..Int.MAX_VALUE.toLong()) {
+                val bytes = runCatching {
+                    FileInputStream(directFile).use { input -> readExactly(input, len) }
+                }.getOrNull()
+                if (bytes != null) {
+                    val resolvedName = meta?.name?.takeIf { it.isNotBlank() } ?: directFile.name
+                    return FilePayload(
+                        bytes = bytes,
+                        name = resolvedName,
+                        sizeBytes = bytes.size.toLong()
+                    )
+                }
+            }
+        }
+        val resolvedMeta = meta ?: queryMeta(context, uri)
         val bytes = openForRead(context, uri)?.use { input ->
-            readExactly(input, meta.sizeBytes)
+            readExactly(input, resolvedMeta.sizeBytes)
         } ?: throw IOException("无法打开文件")
         return FilePayload(
             bytes = bytes,
-            name = meta.name,
-            sizeBytes = if (meta.sizeBytes > 0) meta.sizeBytes else bytes.size.toLong()
+            name = resolvedMeta.name,
+            sizeBytes = if (resolvedMeta.sizeBytes > 0) resolvedMeta.sizeBytes else bytes.size.toLong()
         )
+    }
+
+    private fun resolveReadableFile(uri: Uri, localPath: String?): File? {
+        val candidate = localPath?.takeIf { it.isNotBlank() }
+            ?: (if (uri.scheme == "file") uri.path?.takeIf { it.isNotBlank() } else null)
+            ?: return null
+        val f = File(candidate)
+        return if (f.isFile && f.canRead()) f else null
     }
 
     fun readBytes(context: Context, uri: Uri): ByteArray = read(context, uri).bytes

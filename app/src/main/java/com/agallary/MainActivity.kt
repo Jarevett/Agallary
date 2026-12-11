@@ -19,9 +19,41 @@ class MainActivity : ComponentActivity() {
 
     private val vm: GalleryViewModel by viewModels()
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        val localeOverride = com.agallary.util.LocaleHelper.prepareOverrideConfiguration(newBase)
+        super.attachBaseContext(newBase)
+        if (localeOverride != null) {
+            applyOverrideConfiguration(localeOverride)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            window.colorMode = android.content.pm.ActivityInfo.COLOR_MODE_DEFAULT
+            if (android.os.Build.VERSION.SDK_INT >= 35) {
+                window.desiredHdrHeadroom = 1f
+            }
+            val hdrCap = com.agallary.util.DisplayHdrCapability.current(this)
+            com.agallary.util.AppLog.i(
+                "[HDR] startup displayIsHdr=${hdrCap.isDisplayHdr} hdrSdrRatio=${"%.2f".format(hdrCap.hdrSdrRatio)} " +
+                    "canRenderTrueHdr=${hdrCap.canRenderTrueHdr} wideGamut=${hdrCap.isWideColorGamut} " +
+                    "windowColorMode=${window.colorMode}"
+            )
+        }
+        // 允许窗口内容延伸到刘海/挖孔区（视频横屏或旋转播放时铺满整个物理屏幕），
+        // 并启用原生旋转弧动画 ROTATION_ANIMATION_ROTATE（2.2.0：彻底解决横竖屏与 SurfaceView 切换硬切无动画）
+        window.attributes = window.attributes.apply {
+            rotationAnimation = android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_ROTATE
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode =
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         // 重建（多窗口改尺寸、进程被杀后恢复）时 intent 还是当初那个：再处理一次会把用户早已关掉的外部文件又打开
         if (savedInstanceState == null) vm.finishOnIncomingBack = vm.openIncoming(intent)
         // 前后台状态交给 ViewModel：后台时媒体库变化只记一笔，回前台再同步一次
@@ -47,7 +79,12 @@ class MainActivity : ComponentActivity() {
                 }
                 value = true
             }
+            val timelineState by vm.timelineState.collectAsStateWithLifecycle()
+            val firstFrameDrawn by vm.firstFrameDrawn.collectAsStateWithLifecycle()
             val loaded = prefsReady && layoutReady
+            androidx.activity.compose.ReportDrawnWhen {
+                loaded && (firstFrameDrawn || timelineState !is com.agallary.ui.TimelineState.Ready)
+            }
             AgallaryTheme(
                 themeMode = prefs.themeMode,
                 themeStyle = prefs.themeStyle,

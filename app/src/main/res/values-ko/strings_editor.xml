@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_undo">실행 취소</string>
+    <string name="editor_redo">다시 실행</string>
+    <string name="editor_compare">원본 비교</string>
+    <string name="editor_zoom_reset">확대 초기화</string>
+    <string name="editor_original_badge">원본</string>
+
+    <string name="editor_tool_color">색상</string>
+    <string name="editor_tool_curves">곡선</string>
+    <string name="editor_tool_levels">레벨</string>
+    <string name="editor_tool_effects">효과</string>
+    <string name="editor_tool_crop">자르기</string>
+    <string name="editor_tool_perspective">원근</string>
+    <string name="editor_tool_resize">크기</string>
+    <string name="editor_tool_draw">그리기</string>
+    <string name="editor_tool_overlays">레이어</string>
+    <string name="editor_tool_frame">프레임</string>
+    <string name="editor_tool_exif">EXIF</string>
+
+    <string name="editor_auto_levels">자동 레벨</string>
+    <string name="editor_auto_contrast">자동 대비</string>
+    <string name="editor_color_exposure">노출</string>
+    <string name="editor_color_brightness">밝기</string>
+    <string name="editor_color_contrast">대비</string>
+    <string name="editor_color_saturation">채도</string>
+    <string name="editor_color_vibrance">생동감</string>
+    <string name="editor_color_temperature">색온도</string>
+    <string name="editor_color_tint">색조</string>
+    <string name="editor_color_hue">색상환</string>
+    <string name="editor_color_highlights">하이라이트</string>
+    <string name="editor_color_shadows">그림자</string>
+    <string name="editor_color_gamma">감마</string>
+
+    <string name="editor_curves_hint">탭하여 점 추가, 드래그로 조절, 두 번 탭하여 삭제.</string>
+    <string name="editor_levels_in_black">블랙 포인트</string>
+    <string name="editor_levels_midtones">미드톤</string>
+    <string name="editor_levels_in_white">화이트 포인트</string>
+    <string name="editor_levels_out_black">출력 블랙</string>
+    <string name="editor_levels_out_white">출력 화이트</string>
+
+    <string name="editor_effects_tab_presets">필터</string>
+    <string name="editor_effects_tab_pro">효과</string>
+    <string name="editor_preset_original">원본</string>
+    <string name="editor_preset_vivid">선명</string>
+    <string name="editor_preset_soft">부드러움</string>
+    <string name="editor_preset_film">필름</string>
+    <string name="editor_preset_vintage">빈티지</string>
+    <string name="editor_preset_bw">흑백 고대비</string>
+    <string name="editor_preset_japanese">일본 감성</string>
+    <string name="editor_preset_cool">쿨톤</string>
+    <string name="editor_preset_warm">따뜻한 햇살</string>
+    <string name="editor_preset_cinema">시네마</string>
+    <string name="editor_preset_intensity">강도</string>
+
+    <string name="editor_fx_blur">가우시안 블러</string>
+    <string name="editor_fx_sharpen">선명하게</string>
+    <string name="editor_fx_vignette">비네팅</string>
+    <string name="editor_fx_grain">필름 그레인</string>
+    <string name="editor_fx_sketch">스케치</string>
+    <string name="editor_fx_oil">유화</string>
+    <string name="editor_fx_posterize">포스터화</string>
+    <string name="editor_fx_pixelate">모자이크</string>
+    <string name="editor_fx_invert">색상 반전</string>
+
+    <string name="editor_crop_free">자유</string>
+    <string name="editor_crop_original">원본 비율</string>
+    <string name="editor_crop_straighten">수평 보정</string>
+    <string name="editor_flip_h">좌우 반전</string>
+    <string name="editor_flip_v">상하 반전</string>
+
+    <string name="editor_perspective_hint">네 모서리를 드래그하거나 기울기를 조절하세요</string>
+    <string name="editor_perspective_vertical">수직 원근</string>
+    <string name="editor_perspective_horizontal">수평 원근</string>
+
+    <string name="editor_resize_width">너비 (px)</string>
+    <string name="editor_resize_height">높이 (px)</string>
+    <string name="editor_resize_lock_aspect">비율 고정</string>
+    <string name="editor_resize_summary">%1$d × %2$d → %3$d × %4$d px</string>
+
+    <string name="editor_brush_pen">브러시</string>
+    <string name="editor_brush_eraser">지우개</string>
+    <string name="editor_brush_clone">복제 도장</string>
+    <string name="editor_brush_mosaic">부분 모자이크</string>
+    <string name="editor_brush_blur">부분 블러</string>
+    <string name="editor_brush_size">크기</string>
+    <string name="editor_brush_opacity">불투명도</string>
+    <string name="editor_brush_softness">부드러움</string>
+    <string name="editor_clone_hint">조준점을 원본 위치로 드래그한 뒤 칠해서 복제하세요.</string>
+
+    <string name="editor_add_text">텍스트</string>
+    <string name="editor_add_watermark">워터마크</string>
+    <string name="editor_default_text">Gallary</string>
+    <string name="editor_shape_rect">사각형</string>
+    <string name="editor_shape_oval">타원</string>
+    <string name="editor_shape_line">직선</string>
+    <string name="editor_shape_arrow">화살표</string>
+    <string name="editor_shape_star">별</string>
+    <string name="editor_shape_polygon">다각형</string>
+    <string name="editor_overlay_hint">레이어를 탭하여 선택하고 드래그/핀치로 이동·크기·회전하세요.</string>
+    <string name="editor_layer_selected">선택된 레이어</string>
+    <string name="editor_text_content">텍스트 내용</string>
+    <string name="editor_text_shadow">그림자</string>
+    <string name="editor_text_stroke">외곽선</string>
+    <string name="editor_text_bubble">배경</string>
+    <string name="editor_shape_fill">채우기</string>
+    <string name="editor_shape_stroke_width">선 두께</string>
+
+    <string name="editor_frame_none">없음</string>
+    <string name="editor_frame_solid">단색 여백</string>
+    <string name="editor_frame_rounded">둥근 모서리</string>
+    <string name="editor_frame_polaroid">폴라로이드</string>
+    <string name="editor_frame_film">필름</string>
+    <string name="editor_frame_width">테두리 두께</string>
+    <string name="editor_frame_radius">모서리 반경</string>
+    <string name="editor_frame_caption">캡션</string>
+
+    <string name="editor_exif_keep">EXIF 유지</string>
+    <string name="editor_exif_strip">EXIF 제거</string>
+    <string name="editor_exif_edit">EXIF 편집</string>
+    <string name="editor_exif_strip_gps">GPS 위치 제거</string>
+    <string name="editor_exif_make">제조사</string>
+    <string name="editor_exif_model">모델명</string>
+    <string name="editor_exif_datetime">촬영 일시</string>
+    <string name="editor_exif_artist">작성자</string>
+    <string name="editor_exif_desc">설명</string>
+    <string name="editor_exif_empty">원본 이미지에 EXIF 정보가 없습니다.</string>
+
+    <string name="editor_export_title">이미지 내보내기</string>
+    <string name="editor_export_format">형식</string>
+    <string name="editor_export_quality">품질</string>
+    <string name="editor_export_png_lossless">PNG는 무손실로 저장됩니다.</string>
+    <string name="editor_export_save_mode">저장 위치</string>
+    <string name="editor_save_source_folder">원본 폴더</string>
+    <string name="editor_save_copy">Gallary</string>
+    <string name="editor_save_overwrite">덮어쓰기</string>
+    <string name="editor_save_source_folder_hint">원본 폴더(%1$s)에 새 파일로 저장합니다.</string>
+    <string name="editor_save_copy_hint">Pictures/Gallary에 새 파일로 저장합니다.</string>
+    <string name="editor_save_overwrite_hint">원본 파일을 교체합니다(시스템 확인이 필요할 수 있음).</string>
+    <string name="editor_export_timestamp">저장 시간</string>
+    <string name="editor_time_original">원본 시간 유지</string>
+    <string name="editor_time_current">현재 시간</string>
+    <string name="editor_avif_unavailable">AVIF 내보내기에는 시스템 AV1 인코더(Android 14+)가 필요합니다. JPEG, PNG 또는 WebP를 선택하세요.</string>
+    <string name="editor_warn_hdr">HDR 이미지: 저장 시 SDR로 변환되어 HDR 효과가 손실됩니다.</string>
+    <string name="editor_warn_motion">모션 포토: 저장 시 정지 이미지만 남고 모션 영상은 손실됩니다.</string>
+    <string name="editor_warn_hdr_motion">HDR 모션 포토: 저장 시 HDR 효과와 모션 영상이 모두 손실됩니다.</string>
+    <string name="editor_warn_overwrite_title">원본 파일을 덮어쓸까요?</string>
+    <string name="editor_warn_overwrite_hdr">원본을 덮어쓰면 HDR 데이터가 영구 손실됩니다. 사본 저장을 권장합니다.</string>
+    <string name="editor_warn_overwrite_motion">원본을 덮어쓰면 모션 영상이 영구 손실됩니다. 사본 저장을 권장합니다.</string>
+    <string name="editor_warn_overwrite_hdr_motion">원본을 덮어쓰면 HDR과 모션 영상이 영구 손실됩니다. 사본 저장을 권장합니다.</string>
+    <string name="editor_export_action">%1$s 내보내기</string>
+    <string name="editor_exporting">내보내는 중…</string>
+    <string name="editor_export_success">이미지가 저장되었습니다</string>
+    <string name="editor_export_perm_denied">쓰기 권한이 거부되었습니다.</string>
+
+    <string name="editor_discard_title">변경 사항을 버릴까요?</string>
+    <string name="editor_discard_message">편집 내용이 아직 저장되지 않았습니다.</string>
+    <string name="editor_discard_confirm">버리기</string>
+    <string name="editor_reset_title">모든 편집을 초기화할까요?</string>
+    <string name="editor_reset_message">모든 색상, 변형, 그리기, 레이어 및 프레임 편집이 삭제됩니다.</string>
+</resources>

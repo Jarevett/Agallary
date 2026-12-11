@@ -1,38 +1,38 @@
 package com.agallary.ui.screens
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
+import com.agallary.R
+import com.agallary.data.FullScanner
 import com.agallary.data.MediaItem
 import com.agallary.ui.GalleryViewModel
 import com.agallary.ui.SelectionController
 import com.agallary.ui.components.EmptyState
 import com.agallary.ui.components.MediaGrid
+import com.agallary.ui.components.TactileIconButton
+import com.agallary.ui.icons.AppIcons
 import com.agallary.ui.theme.GlassScaffold
 import com.agallary.ui.theme.glassBarColors
 import com.agallary.ui.theme.plus
+import com.agallary.ui.theme.tabular
+import com.agallary.util.AppLog
 
 /**
  * 扫描补充：全盘扫描发现、但 MediaStore 里没有的文件。
- *
- * 单独成页而不是硬塞进时间流：几十万条的库做内存归并会把首屏拖垮，
- * 这里按文件时间倒序展示，点开仍然是 AvifViewer 的查看器。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,13 +48,36 @@ fun ScanExtrasScreen(
     val flow = com.agallary.ui.rememberPagingFlow(Unit) { vm.scanExtrasFlow() }
     val items = flow.collectAsLazyPagingItems()
     val list = items.itemSnapshotList.items
+    val hasAllFiles = FullScanner.hasAllFilesAccess()
+
+    LaunchedEffect(Unit) {
+        AppLog.i("[ScanExtras] 进入扫描补充页 hasAllFilesAccess=$hasAllFiles")
+    }
+    LaunchedEffect(items.itemCount, items.loadState.refresh) {
+        if (items.loadState.refresh is LoadState.NotLoading) {
+            AppLog.i("[ScanExtras] 加载结果 count=${items.itemCount} hasAllFilesAccess=$hasAllFiles")
+        }
+    }
 
     GlassScaffold(
         topBar = {
             TopAppBar(
                 colors = glassBarColors(),
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "返回") } },
-                title = { Text("扫描补充") }
+                navigationIcon = {
+                    TactileIconButton(onClick = onBack) { Icon(AppIcons.ArrowBack, stringResource(R.string.cd_back)) }
+                },
+                title = {
+                    Column {
+                        Text(stringResource(R.string.scan_extras_title), style = MaterialTheme.typography.titleLarge)
+                        if (items.itemCount > 0) {
+                            Text(
+                                stringResource(R.string.scan_extras_count, items.itemCount),
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             )
         }
     ) { padding ->
@@ -68,8 +91,12 @@ fun ScanExtrasScreen(
                 onOpen = { onOpen(list, it) },
                 emptyContent = {
                     EmptyState(
-                        title = "没有补充项",
-                        subtitle = "全盘扫描没有发现 MediaStore 之外的新媒体。"
+                        title = stringResource(R.string.empty_scan_extras_title),
+                        subtitle = if (hasAllFiles) {
+                            stringResource(R.string.empty_scan_extras_none_subtitle)
+                        } else {
+                            stringResource(R.string.empty_scan_extras_perm_subtitle)
+                        }
                     )
                 }
             )

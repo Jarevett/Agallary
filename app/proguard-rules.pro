@@ -12,13 +12,11 @@
     native <methods>;
 }
 
-# avif-coder：libcoder.so 按名字构造 com/radzivon/bartoshyk/avif/coder/GetPixelsException 等
--keep class com.radzivon.bartoshyk.avif.coder.** { *; }
-# jxl-coder：libjxlcoder.so 按名字构造 com/awxkee/jxlcoder/*Exception
-# （旧规则写的是 io.github.awxkee.**，实际什么都没匹配到）
--keep class com.awxkee.jxlcoder.** { *; }
-# LibRaw 的 JNI 入口
+# LibRaw / HDR / JXL / JXR 的 JNI 入口
 -keep class com.agallary.decode.RawDecoderNative { *; }
+-keep class com.agallary.decode.HdrNativeDecoder { *; }
+-keep class com.agallary.decode.JxlNativeDecoder { *; }
+-keep class com.agallary.decode.JxrNativeDecoder { *; }
 
 # NextLib（libmedia3ext.so）的 JNI 按名字访问：FfmpegAudioDecoder.growOutputBuffer(SimpleDecoderOutputBuffer, int)、
 # VideoDecoderOutputBuffer 的 data / decoderPrivate / init / initForYuvFrame / initForPrivateFrame
@@ -28,9 +26,18 @@
 -keep class androidx.media3.decoder.VideoDecoderOutputBuffer { *; }
 # FfmpegProgressiveMediaExtractor 自带 @Keep（libffdemux.so 回调它的方法）
 
+# 2.4.0 端侧 AI（ONNX Runtime，仅 full 风味存在；lite 风味无警告）
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+
 -dontwarn androidx.media3.**
 -dontwarn coil.**
+-dontwarn coil3.**
 -dontwarn kotlinx.coroutines.**
+
+# R8 极致瘦身：类包扁平化 + 放宽访问修饰符促进内联与死代码消除
+-repackageclasses ''
+-allowaccessmodification
 
 # 保留行号，崩溃栈可读
 -keepattributes SourceFile,LineNumberTable

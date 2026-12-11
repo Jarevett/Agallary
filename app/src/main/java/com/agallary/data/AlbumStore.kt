@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
  *
  * 关键安全约束：**删除相簿只删关联行，绝不动媒体文件**；隐藏同理，只记录 Uri。
  */
-class AlbumStore(context: Context) : SQLiteOpenHelper(context, "agallary.db", null, 1) {
+class AlbumStore(context: Context) : SQLiteOpenHelper(context, "agallary.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -60,11 +60,31 @@ class AlbumStore(context: Context) : SQLiteOpenHelper(context, "agallary.db", nu
             )
             """.trimIndent()
         )
+        createNestedTable(db)
         AppLog.i("[DB] 数据库已创建")
     }
 
+    private fun createNestedTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS album_nested(
+              parent_album_id INTEGER NOT NULL,
+              target_type TEXT NOT NULL,
+              target_id INTEGER NOT NULL,
+              target_name TEXT NOT NULL DEFAULT '',
+              added_at INTEGER NOT NULL,
+              PRIMARY KEY(parent_album_id, target_type, target_id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_album_nested_target ON album_nested(target_type, target_id)")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // V1 只有版本 1；后续升级在这里写迁移，不 drop 用户数据
+        if (oldVersion < 2) {
+            createNestedTable(db)
+            AppLog.i("[DB] 数据库已升级：$oldVersion -> $newVersion（新增 album_nested 嵌套表）")
+        }
     }
 
     // ---------------- 相簿 ----------------
@@ -118,16 +138,150 @@ class AlbumStore(context: Context) : SQLiteOpenHelper(context, "agallary.db", nu
     }
 
     suspend fun deleteAlbum(id: Long) = withContext(Dispatchers.IO) {
+        dissolveAlbumsInternal(listOf(id))
+    }
+
+    /** 批量解散组合：仅删除组合记录、组合媒体关联及嵌套关联，绝不删除原媒体文件 */
+    suspend fun dissolveAlbums(ids: Collection<Long>): Int = withContext(Dispatchers.IO) {
+        dissolveAlbumsInternal(ids)
+    }
+
+    private fun dissolveAlbumsInternal(ids: Collection<Long>): Int {
+        val plan = AlbumNestingGraph.planDissolve(ids)
+        if (plan.albumIdsToDelete.isEmpty()) return 0
         val db = writableDatabase
+        var removed = 0
         db.beginTransaction()
         try {
-            db.delete("album_item", "album_id=?", arrayOf(id.toString()))
-            db.delete("album", "id=?", arrayOf(id.toString()))
+            plan.albumIdsToDelete.forEach { id ->
+                val idArg = arrayOf(id.toString())
+                db.delete("album_item", "album_id=?", idArg)
+                db.delete("album_nested", "parent_album_id=?", idArg)
+                db.delete("album_nested", "target_type=? AND target_id=?", arrayOf(NestedLibraryType.ALBUM.name, id.toString()))
+                if (db.delete("album", "id=?", idArg) > 0) removed++
+            }
             db.setTransactionSuccessful()
-            AppLog.i("[Album] 删除：id=$id（只删关联，不动文件）")
+            AppLog.i("[Album] 解散组合：请求=${plan.albumIdsToDelete.size} 实际=$removed（只删关联，不动文件）")
         } finally {
             db.endTransaction()
         }
+        return removed
+    }
+
+    // ---------------- 嵌套媒体库（2.3.0） ----------------
+
+    suspend fun listNested(parentAlbumId: Long): List<NestedLibraryRef> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<NestedLibraryRef>()
+        readableDatabase.rawQuery(
+            "SELECT parent_album_id, target_type, target_id, target_name, added_at " +
+                "FROM album_nested WHERE parent_album_id=? ORDER BY added_at DESC",
+            arrayOf(parentAlbumId.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                val type = runCatching { NestedLibraryType.valueOf(c.getString(1)) }.getOrNull() ?: continue
+                out += NestedLibraryRef(
+                    parentAlbumId = c.getLong(0),
+                    targetType = type,
+                    targetId = c.getLong(2),
+                    targetName = c.getString(3) ?: "",
+                    addedAt = c.getLong(4)
+                )
+            }
+        }
+        out
+    }
+
+    suspend fun allNested(): List<NestedLibraryRef> = withContext(Dispatchers.IO) {
+        allNestedSync(readableDatabase)
+    }
+
+    private fun allNestedSync(db: SQLiteDatabase): List<NestedLibraryRef> {
+        val out = mutableListOf<NestedLibraryRef>()
+        db.rawQuery(
+            "SELECT parent_album_id, target_type, target_id, target_name, added_at " +
+                "FROM album_nested ORDER BY added_at DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val type = runCatching { NestedLibraryType.valueOf(c.getString(1)) }.getOrNull() ?: continue
+                out += NestedLibraryRef(
+                    parentAlbumId = c.getLong(0),
+                    targetType = type,
+                    targetId = c.getLong(2),
+                    targetName = c.getString(3) ?: "",
+                    addedAt = c.getLong(4)
+                )
+            }
+        }
+        return out
+    }
+
+    suspend fun albumNestedEdges(): Pair<Map<Long, Set<Long>>, Map<Long, Set<Long>>> = withContext(Dispatchers.IO) {
+        buildEdgeMaps(allNestedSync(readableDatabase))
+    }
+
+    private fun buildEdgeMaps(refs: List<NestedLibraryRef>): Pair<Map<Long, Set<Long>>, Map<Long, Set<Long>>> {
+        val albumEdges = HashMap<Long, MutableSet<Long>>()
+        val folderEdges = HashMap<Long, MutableSet<Long>>()
+        for (ref in refs) {
+            when (ref.targetType) {
+                NestedLibraryType.ALBUM -> albumEdges.getOrPut(ref.parentAlbumId) { LinkedHashSet() }.add(ref.targetId)
+                NestedLibraryType.FOLDER -> folderEdges.getOrPut(ref.parentAlbumId) { LinkedHashSet() }.add(ref.targetId)
+            }
+        }
+        return albumEdges to folderEdges
+    }
+
+    /**
+     * 将另一个「我的组合」嵌套进 [parentAlbumId]。
+     * 事务内强制做防循环嵌套检测：若 [parentAlbumId] == [childAlbumId] 或 [parentAlbumId] 是 [childAlbumId] 的后代，拒绝写入并返回 false。
+     */
+    suspend fun addNestedAlbum(parentAlbumId: Long, childAlbumId: Long, childName: String): Boolean = withContext(Dispatchers.IO) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val (albumEdges, _) = buildEdgeMaps(allNestedSync(db))
+            if (AlbumNestingGraph.wouldCreateCycle(parentAlbumId, childAlbumId, albumEdges)) {
+                AppLog.w("[Album] 拦截循环嵌套：parent=$parentAlbumId child=$childAlbumId")
+                return@withContext false
+            }
+            val values = ContentValues().apply {
+                put("parent_album_id", parentAlbumId)
+                put("target_type", NestedLibraryType.ALBUM.name)
+                put("target_id", childAlbumId)
+                put("target_name", childName)
+                put("added_at", System.currentTimeMillis())
+            }
+            db.insertWithOnConflict("album_nested", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+            AppLog.i("[Album] 嵌套组合：parent=$parentAlbumId <- childAlbum=$childAlbumId ($childName)")
+            true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** 将一个「文件夹」嵌套进 [parentAlbumId] */
+    suspend fun addNestedFolder(parentAlbumId: Long, bucketId: Long, folderName: String): Boolean = withContext(Dispatchers.IO) {
+        val values = ContentValues().apply {
+            put("parent_album_id", parentAlbumId)
+            put("target_type", NestedLibraryType.FOLDER.name)
+            put("target_id", bucketId)
+            put("target_name", folderName)
+            put("added_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("album_nested", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        AppLog.i("[Album] 嵌套文件夹：parent=$parentAlbumId <- folder=$bucketId ($folderName)")
+        true
+    }
+
+    suspend fun removeNested(parentAlbumId: Long, targetType: NestedLibraryType, targetId: Long) = withContext(Dispatchers.IO) {
+        writableDatabase.delete(
+            "album_nested",
+            "parent_album_id=? AND target_type=? AND target_id=?",
+            arrayOf(parentAlbumId.toString(), targetType.name, targetId.toString())
+        )
+        AppLog.i("[Album] 移除嵌套：parent=$parentAlbumId type=$targetType target=$targetId")
     }
 
     suspend fun setCover(id: Long, uri: String?) = withContext(Dispatchers.IO) {
@@ -265,5 +419,108 @@ class AlbumStore(context: Context) : SQLiteOpenHelper(context, "agallary.db", nu
         } else {
             writableDatabase.delete("favorite_item", "media_uri=?", arrayOf(uri.toString()))
         }
+    }
+}
+
+/**
+ * 纯 Kotlin 嵌套组合图算法（2.3.0，纯 JVM 可单测）：
+ * 1. 防循环嵌套检测（自嵌套、直连互嵌、多级祖先成环）；
+ * 2. 筛选合法的目标父组合（排除已选组合及其所有后代）；
+ * 3. 安全递归收集可达组合与文件夹（带 visited 防御，即使异常数据也不会死循环）；
+ * 4. 解散计划与分享上限判定。
+ */
+object AlbumNestingGraph {
+    const val SHARE_MAX_LIMIT = 500
+
+    data class ReachableLibraries(
+        val albumIds: Set<Long>,
+        val folderBucketIds: Set<Long>
+    )
+
+    data class DissolvePlan(
+        val albumIdsToDelete: Set<Long>,
+        val deletesMediaFiles: Boolean = false
+    )
+
+    /** 判断将 [childAlbumId] 嵌套到 [parentAlbumId] 下是否会产生环（含自嵌套） */
+    fun wouldCreateCycle(
+        parentAlbumId: Long,
+        childAlbumId: Long,
+        albumEdges: Map<Long, Set<Long>>
+    ): Boolean {
+        if (parentAlbumId == childAlbumId) return true
+        val visited = HashSet<Long>()
+        val queue = ArrayDeque<Long>()
+        queue.add(childAlbumId)
+        visited.add(childAlbumId)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            val children = albumEdges[cur].orEmpty()
+            for (next in children) {
+                if (next == parentAlbumId) return true
+                if (visited.add(next)) {
+                    queue.add(next)
+                }
+            }
+        }
+        return false
+    }
+
+    /** 选中的 [selectedAlbumIds] 可以合法嵌套进哪些目标父组合（绝不包含自身或任何会成环的后代） */
+    fun eligibleParentAlbums(
+        selectedAlbumIds: Set<Long>,
+        allAlbumIds: Collection<Long>,
+        albumEdges: Map<Long, Set<Long>>
+    ): Set<Long> {
+        val out = LinkedHashSet<Long>()
+        for (candidate in allAlbumIds) {
+            val safe = selectedAlbumIds.none { child ->
+                wouldCreateCycle(candidate, child, albumEdges)
+            }
+            if (safe) out.add(candidate)
+        }
+        return out
+    }
+
+    /** 从若干根组合出发，安全递归收集全部可达组合（含根自身）与可达文件夹 bucketId */
+    fun collectReachable(
+        rootAlbumIds: Collection<Long>,
+        albumEdges: Map<Long, Set<Long>>,
+        folderEdges: Map<Long, Set<Long>>
+    ): ReachableLibraries {
+        val visitedAlbums = LinkedHashSet<Long>()
+        val folders = LinkedHashSet<Long>()
+        val queue = ArrayDeque<Long>()
+        for (root in rootAlbumIds) {
+            if (visitedAlbums.add(root)) queue.add(root)
+        }
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            folderEdges[cur]?.let { folders.addAll(it) }
+            albumEdges[cur]?.forEach { child ->
+                if (visitedAlbums.add(child)) queue.add(child)
+            }
+        }
+        return ReachableLibraries(albumIds = visitedAlbums, folderBucketIds = folders)
+    }
+
+    /** 解散所选组合：仅解散组合自身及其关联行，绝不删除任何原媒体文件 */
+    fun planDissolve(selectedAlbumIds: Collection<Long>): DissolvePlan =
+        DissolvePlan(albumIdsToDelete = selectedAlbumIds.toCollection(LinkedHashSet()), deletesMediaFiles = false)
+
+    /** 媒体库多选分享按钮显隐判定：媒体总数超过上限时不显示分享按钮 */
+    fun canShowShareAction(totalMediaCount: Int, limit: Int = SHARE_MAX_LIMIT): Boolean =
+        totalMediaCount <= limit
+
+    /** 合并多个来源的媒体条目并按稳定 key 去重 */
+    fun <T> mergeUniqueByKey(sources: Iterable<Iterable<T>>, keyOf: (T) -> String): List<T> {
+        val seen = HashSet<String>()
+        val out = ArrayList<T>()
+        for (src in sources) {
+            for (item in src) {
+                if (seen.add(keyOf(item))) out.add(item)
+            }
+        }
+        return out
     }
 }

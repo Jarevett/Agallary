@@ -1,83 +1,145 @@
 package com.agallary.ui
 
+import android.os.Build
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FloatExponentialDecaySpec
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateDecay
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import com.agallary.ui.theme.LocalGlass
+import com.agallary.ui.theme.Motion
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
- * 可缩放图片：双指捏合缩放、拖动、双击在 1× 与原尺寸（1:1 像素）间切换。
+ * 可缩放图片：双指捏合橡皮筋缩放 + 弹簧归位、放大平滑惯性拖移、双击缓慢非线性精准缩放、
+ * 可选下拉橡皮筋关闭手势。
  *
- * 放大上限不再是写死的 6×，而是按"这张图在全屏铺满时的比例"算出来：
- * 上限 = 1:1 像素 × 2，并夹在 6×~20× 之间。大图（6000px 宽）在全屏比例约 0.18，
- * 于是能放到 ~11×，正好看清原始像素；小图不会因为上限过大而拖出屏幕。
- * 缩放边界做了夹取，避免把图拖出屏幕后再也找不回来。
- *
- * 【为什么用 Canvas 直接画，而不是 Image + graphicsLayer(scale)】
- * 1. 少一层离屏缓冲：graphicsLayer 会把整张位图先渲染进一个离屏层再缩放合成，
- *    6000×3400 的图就要多占一份几十 MB 的纹理；
- * 2. 放大更清晰：直接按 src→dst 矩形绘制时，采样源是原始位图，
- *    而"渲染成 1× 再放大"相当于放大一张已经缩过的图，放到 6× 会明显发糊。
+ * 性能零分配架构：
+ * - 活跃手势（捏合/拖移/下拉）直接同步写原始 `mutableFloatStateOf`（零协程创建、零 Animatable/Mutex 锁）；
+ * - 仅在双击缩放、松手弹簧归位、放大甩动惯性衰减时启动可随时打断的轻量 `animate()` 协程；
+ * - 所有状态仅在 Canvas 绘制期读取，且 `onTransform == null` 时不启动 `snapshotFlow`，热路径零对象分配、零父级重组。
  */
 @Composable
 fun ZoomableImage(
     image: ImageBitmap?,
     modifier: Modifier = Modifier,
-    /** 动图（HEIC 序列）：非空时逐帧绘制它，忽略 [image] */
+    /** 首帧模糊占位缩略图：主图尚未解码完成时先柔和模糊显示，就绪后无缝由模糊变清晰（零加载菊花） */
+    previewImage: ImageBitmap? = null,
+    /** 同一张媒体从缩略图→高清→原图原地无缝替换时保持不变的 key（不重置缩放与手势） */
+    contentKey: android.net.Uri? = null,
+    /** 动图（HEIC/JXL/WebP/GIF 序列）：非空时逐帧绘制它，忽略 [image] */
     drawable: android.graphics.drawable.Drawable? = null,
     /** 显示旋转角度（0/90/180/270），只影响显示 */
     rotation: Int = 0,
     /** 把当前的缩放倍数与平移量抛出去，好让实况视频层套用同一套变换 */
-    onTransform: ((Float, androidx.compose.ui.geometry.Offset) -> Unit)? = null,
-    /** 未放大时左滑 / 右滑（查看器翻页用） */
+    onTransform: ((Float, Offset) -> Unit)? = null,
+    /** 未放大时左滑 / 右滑（查看器翻页用）；放大后移到边缘继续横滑也会触发 */
     onSwipeLeft: (() -> Unit)? = null,
     onSwipeRight: (() -> Unit)? = null,
+    canSwipeLeft: Boolean = true,
+    canSwipeRight: Boolean = true,
     onSingleTap: () -> Unit = {},
-    /** 捏合/拖动进行中置 true、松手置 false（查看器拿它在手势期间暂停栏位的实时模糊） */
-    transforming: androidx.compose.runtime.MutableState<Boolean>? = null
+    /** 动图每刷新一帧回调一次（查看器按需统计实时帧率） */
+    onAnimFrame: (() -> Unit)? = null,
+    /** 捏合/拖动进行中置 true、松手置 false（查看器拿它在手势期间暂停/降采样栏位实时模糊） */
+    transforming: androidx.compose.runtime.MutableState<Boolean>? = null,
+    /** 是否处于外层 HorizontalPager 管理：true 时未放大单指横滑不消费事件，由 Pager 1:1 跟手平滑切页 */
+    pagerManaged: Boolean = false,
+    /** 当前页是否为活跃页：划离视口后自动复位缩放到 1×，切回时干净整洁 */
+    isActivePage: Boolean = true,
+    /** 2 亿像素级超大图金字塔区域切块解码器（平台 BitmapRegionDecoder 与 AVIF 切块共用，需求 R6-4 & R6-5） */
+    tiledDecoder: com.agallary.decode.TileDecoder? = null,
+    /** 可选：未放大状态下向下拖动超过阈值触发关闭查看器（橡皮筋缩放 + 回调通知背景淡出） */
+    onSwipeDownDismiss: (() -> Unit)? = null,
+    /** 可选：下拉关闭进度 0f..1f，供外层同步淡出背景幕布与工具栏 */
+    onDismissProgress: ((Float) -> Unit)? = null
 ) {
-    // 动图每画一帧都会调 invalidateDrawable，这里用一个计数触发重组
+    val scope = rememberCoroutineScope()
+    val reduceMotion = LocalGlass.current.reduceMotion
+    val density = LocalDensity.current
+    val resetKey: Any? = contentKey ?: image ?: previewImage
+    val hasPrimaryContent = image != null || drawable != null
+
+    // 2.3.0 缩略图「由模糊变清晰」平滑过渡：
+    // 命中缓存首帧即有主图时 revealAnim 直接为 1f（零额外层与动画）；
+    // 首帧仅缩略图时 revealAnim 从 0f 开始，主图解码完成即平滑淡入覆盖柔和模糊底图。
+    val revealAnim = remember(resetKey) { Animatable(if (hasPrimaryContent) 1f else 0f) }
+    LaunchedEffect(resetKey, hasPrimaryContent) {
+        if (hasPrimaryContent && revealAnim.value < 0.999f) {
+            revealAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = Motion.standard(if (reduceMotion) Motion.REDUCE else Motion.MICRO)
+            )
+        } else if (!hasPrimaryContent && revealAnim.value > 0f) {
+            revealAnim.snapTo(0f)
+        }
+    }
+
+    val latestOnAnimFrame by rememberUpdatedState(onAnimFrame)
+    val latestSwipeLeft by rememberUpdatedState(onSwipeLeft)
+    val latestSwipeRight by rememberUpdatedState(onSwipeRight)
+    val latestCanSwipeLeft by rememberUpdatedState(canSwipeLeft)
+    val latestCanSwipeRight by rememberUpdatedState(canSwipeRight)
+    val latestSingleTap by rememberUpdatedState(onSingleTap)
+    val latestPagerManaged by rememberUpdatedState(pagerManaged)
+    val latestSwipeDownDismiss by rememberUpdatedState(onSwipeDownDismiss)
+    val latestDismissProgress by rememberUpdatedState(onDismissProgress)
+    val latestReduceMotion by rememberUpdatedState(reduceMotion)
+
+    // 动图每画一帧都会调 invalidateDrawable，这里用一个计数触发 Canvas 重绘
     var frameTick by remember(drawable) { mutableIntStateOf(0) }
     if (drawable != null) {
-        // 自绘型动图（JXL 帧序列）靠 callback 的 scheduleSelf 推进帧，
-        // 早期实现把 schedule/unschedule 写成空函数，结果画面永远停在第 1 帧
         val uiHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
-        // 回调必须由组合强引用：Drawable.setCallback 内部只存 WeakReference，
-        // 以前回调是 DisposableEffect 里的局部对象，任何一次 GC 之后动图就停在当前帧
         val callback = remember(drawable) {
             object : android.graphics.drawable.Drawable.Callback {
                 override fun invalidateDrawable(who: android.graphics.drawable.Drawable) {
                     frameTick++
+                    latestOnAnimFrame?.invoke()
                 }
                 override fun scheduleDrawable(
                     who: android.graphics.drawable.Drawable,
@@ -91,133 +153,551 @@ fun ZoomableImage(
                 }
             }
         }
-        DisposableEffect(drawable, callback) {
+        DisposableEffect(drawable, callback, isActivePage) {
             drawable.callback = callback
-            // 帧序列 Drawable（AnimationDrawable / JXL 自绘）靠 callback.scheduleDrawable 推进。
-            // 如果 start() 在 callback 挂上之前就被调用过，第一次的帧调度会丢，
-            // 表现就是"永远停在第 1 帧"（系统原生的 AnimatedImageDrawable 不受影响）。
-            // 这里挂好 callback 后重启一次，确保调度链建立起来。
             if (drawable is android.graphics.drawable.Animatable) {
                 runCatching {
-                    drawable.stop()
-                    drawable.start()
+                    if (isActivePage) {
+                        drawable.stop()
+                        drawable.start()
+                    } else if (drawable.isRunning) {
+                        drawable.stop()
+                    }
                 }
             }
-            onDispose { if (drawable.callback === callback) drawable.callback = null }
+            onDispose {
+                if (drawable is android.graphics.drawable.Animatable && drawable.isRunning) {
+                    runCatching { drawable.stop() }
+                }
+                if (drawable.callback === callback) drawable.callback = null
+            }
         }
     }
 
-    val contentWidth = drawable?.intrinsicWidth ?: image?.width ?: 0
-    val contentHeight = drawable?.intrinsicHeight ?: image?.height ?: 0
-    // 旋转 90/270 时宽高互换 —— 缩放/居中都要按"转过之后"的尺寸算
-    val swapped = rotation % 180 != 0
+    val activeImage = image ?: previewImage
+    val contentWidth = drawable?.intrinsicWidth ?: activeImage?.width ?: 0
+    val contentHeight = drawable?.intrinsicHeight ?: activeImage?.height ?: 0
+    val normRotation = ((rotation % 360) + 360) % 360
+    val swapped = normRotation % 180 != 0
     val displayWidth = if (swapped) contentHeight else contentWidth
     val displayHeight = if (swapped) contentWidth else contentHeight
-    var scale by remember(image) { mutableFloatStateOf(1f) }
-    var offset by remember(image) { mutableStateOf(Offset.Zero) }
-    var boxSize by remember { mutableStateOf(IntSize.Zero) }
 
-    // 把变换状态同步出去：实况视频层要跟图片用完全一致的 scale/offset。
-    // 用 snapshotFlow 在协程里读，不在组合里读：捏合时每个事件不再让整个 ZoomableImage 重组、重启协程
-    val latestOnTransform by androidx.compose.runtime.rememberUpdatedState(onTransform)
-    androidx.compose.runtime.LaunchedEffect(image) {
-        androidx.compose.runtime.snapshotFlow { scale to offset }
-            .collect { (s, o) -> latestOnTransform?.invoke(s, o) }
+    // Req #4：照片 90° 旋转平滑非线性动画（换图立即对齐，同图旋转丝滑过渡角度与适配缩放）
+    val rotationAnim = remember(resetKey, drawable) { Animatable(rotation.toFloat()) }
+    LaunchedEffect(resetKey, drawable, rotation) {
+        val target = rotation.toFloat()
+        if (abs(rotationAnim.value - target) > 0.1f) {
+            rotationAnim.animateTo(
+                targetValue = target,
+                animationSpec = if (latestReduceMotion) Motion.standard(Motion.REDUCE) else Motion.smooth(Motion.MEDIUM)
+            )
+        }
     }
 
-    // 全屏铺满时的比例（fit）：用来算"1:1 像素"对应多少倍缩放
+    // 原始浮点状态（活跃手势同步直写零分配，仅在 Canvas 绘制期读取，零父级重组）
+    var scale by remember(resetKey, drawable) { mutableFloatStateOf(1f) }
+    var offsetX by remember(resetKey, drawable) { mutableFloatStateOf(0f) }
+    var offsetY by remember(resetKey, drawable) { mutableFloatStateOf(0f) }
+    var dismissY by remember(resetKey, drawable) { mutableFloatStateOf(0f) }
+    var swipeOffsetX by remember(resetKey, drawable) { mutableFloatStateOf(0f) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    val animJobHolder = remember(resetKey, drawable) { arrayOf<Job?>(null) }
+
+    fun cancelActiveAnim() {
+        animJobHolder[0]?.cancel()
+        animJobHolder[0] = null
+    }
+
+    DisposableEffect(resetKey, drawable) {
+        onDispose {
+            cancelActiveAnim()
+            transforming?.value = false
+        }
+    }
+
+    // 划离当前页后自动复位缩放与平移
+    LaunchedEffect(isActivePage) {
+        if (!isActivePage) {
+            cancelActiveAnim()
+            if (scale != 1f || offsetX != 0f || offsetY != 0f || dismissY != 0f) {
+                scale = 1f
+                offsetX = 0f
+                offsetY = 0f
+                dismissY = 0f
+                swipeOffsetX = 0f
+                transforming?.value = false
+                latestDismissProgress?.invoke(0f)
+            }
+        }
+    }
+
+    // 仅当存在实况视频等变换监听方时才订阅 snapshotFlow（普通 50MP 大图零分配、零额外帧监听）
+    if (onTransform != null) {
+        val latestOnTransform by rememberUpdatedState(onTransform)
+        LaunchedEffect(resetKey, drawable) {
+            snapshotFlow {
+                scale to Offset(offsetX, offsetY)
+            }.collect { (s, off) ->
+                latestOnTransform(s, off)
+            }
+        }
+    }
+
     val fitScale = if (boxSize.width > 0 && boxSize.height > 0 && displayWidth > 0 && displayHeight > 0) {
         min(boxSize.width / displayWidth.toFloat(), boxSize.height / displayHeight.toFloat())
     } else {
         0f
     }
-    val maxScale = if (fitScale > 0f) ((1f / fitScale) * 2f).coerceIn(6f, 20f) else 8f
-    val oneToOne = if (fitScale > 0f) (1f / fitScale).coerceIn(1f, maxScale) else 1f
+    val sourceW = tiledDecoder?.displayWidth ?: contentWidth
+    val sourceH = tiledDecoder?.displayHeight ?: contentHeight
+    val fullDisplayW = if (swapped) sourceH else sourceW
+    val fullDisplayH = if (swapped) sourceW else sourceH
+    val fullFitScale = if (boxSize.width > 0 && boxSize.height > 0 && fullDisplayW > 0 && fullDisplayH > 0) {
+        min(boxSize.width / fullDisplayW.toFloat(), boxSize.height / fullDisplayH.toFloat())
+    } else {
+        fitScale
+    }
+    val maxScale = if (tiledDecoder != null && boxSize.width > 0 && boxSize.height > 0) {
+        val srcMaxDim = max(sourceW, sourceH).toFloat()
+        val viewMinDim = min(boxSize.width, boxSize.height).toFloat().coerceAtLeast(1f)
+        max(6f, (srcMaxDim / viewMinDim) * 1.5f).coerceAtMost(32f)
+    } else if (fitScale > 0f) {
+        ((1f / fitScale) * 2f).coerceIn(6f, 20f)
+    } else {
+        8f
+    }
+    val oneToOne = if (fullFitScale > 0f) (1f / fullFitScale).coerceIn(1f, maxScale) else 1f
 
-    fun clampOffset(candidate: Offset, s: Float): Offset {
-        if (boxSize.width == 0 || boxSize.height == 0) return Offset.Zero
+    fun maxPanX(s: Float): Float {
+        if (boxSize.width == 0 || boxSize.height == 0) return 0f
         val w = boxSize.width.toFloat()
+        val imgW = if (fitScale > 0f && displayWidth > 0) displayWidth * fitScale * s else w * s
+        return max(0f, (imgW - w) / 2f)
+    }
+
+    fun maxPanY(s: Float): Float {
+        if (boxSize.width == 0 || boxSize.height == 0) return 0f
         val h = boxSize.height.toFloat()
-        val maxX = max(0f, (w * s - w) / 2f)
-        val maxY = max(0f, (h * s - h) / 2f)
-        return Offset(
-            candidate.x.coerceIn(-maxX, maxX),
-            candidate.y.coerceIn(-maxY, maxY)
-        )
+        val imgH = if (fitScale > 0f && displayHeight > 0) displayHeight * fitScale * s else h * s
+        return max(0f, (imgH - h) / 2f)
     }
 
     Box(
         modifier = modifier
             .onSizeChanged { boxSize = it }
             .clipToBounds()
-            .pointerInput(image, drawable) {
-                // 用 Final pass 只"观察"手势，不消费：缩放/拖动仍由下面的 detectTransformGestures 处理。
-                // 未放大时横向拖动超过阈值就翻页 —— 这样不用 HorizontalPager，
-                // 也就不存在「放大后拖不动 / 未放大时误翻页」的冲突。
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    var dx = 0f
-                    var dy = 0f
-                    var maxPointers = 1
-                    var pressed: Boolean
-                    do {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        maxPointers = max(maxPointers, event.changes.size)
-                        event.changes.firstOrNull()?.let {
-                            val delta = it.positionChange()
-                            dx += delta.x
-                            dy += delta.y
-                        }
-                        pressed = event.changes.any { it.pressed }
-                    } while (pressed)
-                    transforming?.value = false
-                    if (maxPointers == 1 && scale <= 1.02f) {
-                        val threshold = 72.dp.toPx()
-                        if (abs(dx) > threshold && abs(dx) > abs(dy) * 1.4f) {
-                            if (dx < 0) onSwipeLeft?.invoke() else onSwipeRight?.invoke()
-                        }
-                    }
-                }
-            }
-            .pointerInput(image, maxScale, rotation) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    if (transforming != null && !transforming.value && (zoom != 1f || scale > 1.02f)) transforming.value = true
-                    val nextScale = (scale * zoom).coerceIn(1f, maxScale)
-                    scale = nextScale
-                    offset = clampOffset(offset + pan, nextScale)
-                    if (nextScale <= 1f) offset = Offset.Zero
-                }
-            }
-            .pointerInput(image, oneToOne) {
+            .pointerInput(resetKey, drawable, oneToOne, maxScale, tiledDecoder) {
                 detectTapGestures(
-                    onTap = { onSingleTap() },
-                    onDoubleTap = {
-                        if (scale > 1.2f) {
-                            scale = 1f
-                            offset = Offset.Zero
+                    onTap = { latestSingleTap() },
+                    onDoubleTap = { tapPos ->
+                        cancelActiveAnim()
+                        val startScale = scale
+                        val startOx = offsetX
+                        val startOy = offsetY
+                        val nextScale = if (tiledDecoder != null && oneToOne > 5f) {
+                            when {
+                                startScale < 2.2f -> min(4f, oneToOne)
+                                startScale < oneToOne * 0.85f -> oneToOne
+                                else -> 1f
+                            }
                         } else {
-                            // 双击直接到 1:1 像素（小图则回到 2.5× 这种可感知的放大）
-                            scale = oneToOne.coerceAtLeast(2.5f).coerceAtMost(maxScale)
+                            if (startScale > 1.2f) 1f else oneToOne.coerceAtLeast(2.5f).coerceAtMost(maxScale)
                         }
+                        val targetOx: Float
+                        val targetOy: Float
+                        if (nextScale <= 1.01f) {
+                            targetOx = 0f
+                            targetOy = 0f
+                        } else {
+                            val cx = boxSize.width / 2f
+                            val cy = boxSize.height / 2f
+                            val ratio = nextScale / startScale.coerceAtLeast(1f)
+                            val mx = maxPanX(nextScale)
+                            val my = maxPanY(nextScale)
+                            targetOx = ((tapPos.x - cx) * (1f - ratio) + startOx * ratio).coerceIn(-mx, mx)
+                            targetOy = ((tapPos.y - cy) * (1f - ratio) + startOy * ratio).coerceIn(-my, my)
+                        }
+                        val spec = if (latestReduceMotion) {
+                            Motion.standard<Float>(Motion.REDUCE)
+                        } else {
+                            Motion.smooth(Motion.MEDIUM)
+                        }
+                        if (transforming != null && !transforming.value) transforming.value = true
+                        val job = scope.launch {
+                            try {
+                                animate(0f, 1f, animationSpec = spec) { frac, _ ->
+                                    scale = startScale + (nextScale - startScale) * frac
+                                    offsetX = startOx + (targetOx - startOx) * frac
+                                    offsetY = startOy + (targetOy - startOy) * frac
+                                }
+                            } finally {
+                                if (animJobHolder[0] === coroutineContext[Job]) {
+                                    animJobHolder[0] = null
+                                    transforming?.value = false
+                                }
+                            }
+                        }
+                        animJobHolder[0] = job
                     }
                 )
             }
+            .pointerInput(resetKey, drawable, maxScale, rotation, fitScale) {
+                val decaySpec = FloatExponentialDecaySpec(frictionMultiplier = 2.4f)
+                val dismissThresholdPx = 128.dp.toPx()
+
+                awaitEachGesture {
+                    val firstDown = awaitFirstDown(requireUnconsumed = false)
+                    cancelActiveAnim()
+                    val downTime = android.os.SystemClock.uptimeMillis()
+                    val touchSlop = viewConfiguration.touchSlop
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(firstDown.uptimeMillis, firstDown.position)
+
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var maxPointers = 1
+                    var pastSlop = false
+                    var panningImage = false
+                    var pullingDismiss = false
+                    var handedOffToPager = false
+                    var horizontalLocked = false
+                    var overscrollLeft = 0f
+                    var overscrollRight = 0f
+                    var pressed: Boolean
+
+                    do {
+                        val event = awaitPointerEvent()
+                        val canceled = event.changes.any { it.isConsumed }
+                        if (canceled && !panningImage && !pullingDismiss && maxPointers == 1) {
+                            handedOffToPager = true
+                        }
+                        val activePointers = event.changes.count { it.pressed }
+                        maxPointers = max(maxPointers, event.changes.size)
+
+                        if (activePointers >= 2) {
+                            handedOffToPager = false
+                            horizontalLocked = false
+                            pullingDismiss = false
+                            swipeOffsetX = 0f
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            if (zoomChange != 1f || panChange != Offset.Zero) {
+                                if (transforming != null && !transforming.value) transforming.value = true
+                                val nextScale = (scale * zoomChange).coerceIn(0.82f, maxScale * 1.12f)
+                                scale = nextScale
+                                if (nextScale <= 1f) {
+                                    offsetX = 0f
+                                    offsetY = 0f
+                                } else {
+                                    val mx = maxPanX(nextScale)
+                                    val my = maxPanY(nextScale)
+                                    offsetX = (offsetX + panChange.x).coerceIn(-mx, mx)
+                                    offsetY = (offsetY + panChange.y).coerceIn(-my, my)
+                                }
+                                if (dismissY != 0f) {
+                                    dismissY = 0f
+                                    latestDismissProgress?.invoke(0f)
+                                }
+                            }
+                            event.changes.forEach { it.consume() }
+                        } else if (activePointers == 1 && !handedOffToPager) {
+                            val change = event.changes.firstOrNull { it.pressed } ?: event.changes.first()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            val panChange = change.positionChange()
+                            if (panChange != Offset.Zero) {
+                                totalDx += panChange.x
+                                totalDy += panChange.y
+                                val curScale = scale
+                                val mx = maxPanX(curScale)
+                                val my = maxPanY(curScale)
+
+                                if (curScale > 1.02f) {
+                                    if (!pastSlop) {
+                                        if (abs(totalDx) > touchSlop || abs(totalDy) > touchSlop) {
+                                            pastSlop = true
+                                            val atLeftEdge = offsetX >= mx - 2f
+                                            val atRightEdge = offsetX <= -mx + 2f
+                                            val pushPrev = atLeftEdge && totalDx > 0f && abs(totalDx) > abs(totalDy) * 1.2f && latestCanSwipeRight
+                                            val pushNext = atRightEdge && totalDx < 0f && abs(totalDx) > abs(totalDy) * 1.2f && latestCanSwipeLeft
+                                            if (latestPagerManaged && (pushPrev || pushNext)) {
+                                                handedOffToPager = true
+                                            } else {
+                                                panningImage = true
+                                                if (transforming != null && !transforming.value) transforming.value = true
+                                                offsetX = (offsetX + totalDx).coerceIn(-mx, mx)
+                                                offsetY = (offsetY + totalDy).coerceIn(-my, my)
+                                                change.consume()
+                                            }
+                                        }
+                                    } else if (panningImage) {
+                                        if (transforming != null && !transforming.value) transforming.value = true
+                                        val nextX = (offsetX + panChange.x).coerceIn(-mx, mx)
+                                        val nextY = (offsetY + panChange.y).coerceIn(-my, my)
+                                        offsetX = nextX
+                                        offsetY = nextY
+                                        if (!latestPagerManaged) {
+                                            if (panChange.x < 0f && nextX <= -mx + 2f) overscrollLeft += -panChange.x
+                                            else if (panChange.x > 0f && nextX >= mx - 2f) overscrollRight += panChange.x
+                                            else {
+                                                if (panChange.x > 0f) overscrollLeft = 0f
+                                                if (panChange.x < 0f) overscrollRight = 0f
+                                            }
+                                        }
+                                        change.consume()
+                                    }
+                                } else if (latestSwipeDownDismiss != null &&
+                                    !horizontalLocked &&
+                                    (pullingDismiss || (totalDy > touchSlop * 1.4f && totalDy > abs(totalDx) * 1.5f))
+                                ) {
+                                    pullingDismiss = true
+                                    if (transforming != null && !transforming.value) transforming.value = true
+                                    val nextDy = (dismissY + panChange.y).coerceAtLeast(0f)
+                                    dismissY = nextDy
+                                    latestDismissProgress?.invoke((nextDy / (dismissThresholdPx * 2.2f)).coerceIn(0f, 1f))
+                                    change.consume()
+                                } else if (!latestPagerManaged) {
+                                    if (!horizontalLocked && abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.2f) {
+                                        horizontalLocked = true
+                                    }
+                                    if (horizontalLocked && (latestSwipeLeft != null || latestSwipeRight != null)) {
+                                        swipeOffsetX = when {
+                                            totalDx < 0f && !latestCanSwipeLeft -> totalDx * 0.22f
+                                            totalDx > 0f && !latestCanSwipeRight -> totalDx * 0.22f
+                                            else -> totalDx
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        pressed = event.changes.any { it.pressed }
+                    } while (pressed)
+
+                    swipeOffsetX = 0f
+                    var startedPostAnim = false
+
+                    if (pullingDismiss) {
+                        val velY = velocityTracker.calculateVelocity().y
+                        val startDy = dismissY
+                        if (startDy > dismissThresholdPx || (startDy > dismissThresholdPx * 0.45f && velY > 750f)) {
+                            latestSwipeDownDismiss?.invoke()
+                        } else {
+                            startedPostAnim = true
+                            val job = scope.launch {
+                                try {
+                                    animate(startDy, 0f, animationSpec = Motion.gentleSpring()) { v, _ ->
+                                        dismissY = v
+                                        latestDismissProgress?.invoke((v / (dismissThresholdPx * 2.2f)).coerceIn(0f, 1f))
+                                    }
+                                    latestDismissProgress?.invoke(0f)
+                                } finally {
+                                    if (animJobHolder[0] === coroutineContext[Job]) {
+                                        animJobHolder[0] = null
+                                        transforming?.value = false
+                                    }
+                                }
+                            }
+                            animJobHolder[0] = job
+                        }
+                    } else if (maxPointers >= 2) {
+                        val startS = scale
+                        val clampedS = startS.coerceIn(1f, maxScale)
+                        val startOx = offsetX
+                        val startOy = offsetY
+                        val targetOx: Float
+                        val targetOy: Float
+                        if (clampedS <= 1.005f) {
+                            targetOx = 0f
+                            targetOy = 0f
+                        } else {
+                            val mx = maxPanX(clampedS)
+                            val my = maxPanY(clampedS)
+                            targetOx = startOx.coerceIn(-mx, mx)
+                            targetOy = startOy.coerceIn(-my, my)
+                        }
+                        if (abs(startS - clampedS) > 0.002f ||
+                            abs(startOx - targetOx) > 0.5f ||
+                            abs(startOy - targetOy) > 0.5f
+                        ) {
+                            startedPostAnim = true
+                            val settle = if (latestReduceMotion) Motion.standard<Float>(Motion.REDUCE) else Motion.gentleSpring()
+                            val job = scope.launch {
+                                try {
+                                    animate(0f, 1f, animationSpec = settle) { frac, _ ->
+                                        scale = startS + (clampedS - startS) * frac
+                                        offsetX = startOx + (targetOx - startOx) * frac
+                                        offsetY = startOy + (targetOy - startOy) * frac
+                                    }
+                                } finally {
+                                    if (animJobHolder[0] === coroutineContext[Job]) {
+                                        animJobHolder[0] = null
+                                        transforming?.value = false
+                                    }
+                                }
+                            }
+                            animJobHolder[0] = job
+                        }
+                    } else if (panningImage && scale > 1.02f && !latestReduceMotion) {
+                        val vel = velocityTracker.calculateVelocity()
+                        val curS = scale
+                        val mx = maxPanX(curS)
+                        val my = maxPanY(curS)
+                        if ((mx > 0f && abs(vel.x) > 140f) || (my > 0f && abs(vel.y) > 140f)) {
+                            startedPostAnim = true
+                            val startOx = offsetX
+                            val startOy = offsetY
+                            val job = scope.launch {
+                                try {
+                                    kotlinx.coroutines.coroutineScope {
+                                        if (mx > 0f && abs(vel.x) > 140f) {
+                                            launch {
+                                                animateDecay(startOx, vel.x, decaySpec) { v, _ ->
+                                                    offsetX = v.coerceIn(-mx, mx)
+                                                }
+                                            }
+                                        }
+                                        if (my > 0f && abs(vel.y) > 140f) {
+                                            launch {
+                                                animateDecay(startOy, vel.y, decaySpec) { v, _ ->
+                                                    offsetY = v.coerceIn(-my, my)
+                                                }
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    if (animJobHolder[0] === coroutineContext[Job]) {
+                                        animJobHolder[0] = null
+                                        transforming?.value = false
+                                    }
+                                }
+                            }
+                            animJobHolder[0] = job
+                        }
+                    }
+
+                    if (!startedPostAnim) {
+                        transforming?.value = false
+                    }
+
+                    if (!latestPagerManaged && maxPointers == 1 && !pullingDismiss) {
+                        val elapsedMs = (android.os.SystemClock.uptimeMillis() - downTime).coerceAtLeast(1L)
+                        val velocityX = abs(totalDx) * 1000f / elapsedMs
+                        if (scale <= 1.02f) {
+                            val distThreshold = 56.dp.toPx()
+                            val flingDist = 28.dp.toPx()
+                            val flingVelocity = 360.dp.toPx()
+                            val isSwipe = (abs(totalDx) > distThreshold && abs(totalDx) > abs(totalDy) * 1.2f) ||
+                                (velocityX > flingVelocity && abs(totalDx) > flingDist && abs(totalDx) > abs(totalDy) * 1.25f)
+                            if (isSwipe) {
+                                if (totalDx < 0f && latestCanSwipeLeft) latestSwipeLeft?.invoke()
+                                else if (totalDx > 0f && latestCanSwipeRight) latestSwipeRight?.invoke()
+                            }
+                        } else {
+                            val edgeThreshold = 76.dp.toPx()
+                            if (abs(totalDx) > abs(totalDy) * 1.45f) {
+                                if (totalDx < 0f && overscrollLeft > edgeThreshold && latestCanSwipeLeft) {
+                                    latestSwipeLeft?.invoke()
+                                } else if (totalDx > 0f && overscrollRight > edgeThreshold && latestCanSwipeRight) {
+                                    latestSwipeRight?.invoke()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
     ) {
+        val showPreviewLayer = previewImage != null && drawable == null && (!hasPrimaryContent || revealAnim.value < 0.999f)
+        if (showPreviewLayer && previewImage != null) {
+            val previewBlurPx = with(density) { 6.dp.toPx() }
+            val aspectMatched = if (image != null && image.width > 0 && image.height > 0 &&
+                previewImage.width > 0 && previewImage.height > 0
+            ) {
+                val mainAspect = image.width.toFloat() / image.height.toFloat()
+                val prevAspect = previewImage.width.toFloat() / previewImage.height.toFloat()
+                abs(mainAspect - prevAspect) / mainAspect.coerceAtLeast(0.001f) < 0.08f
+            } else {
+                true
+            }
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            renderEffect = BlurEffect(previewBlurPx, previewBlurPx, TileMode.Clamp)
+                        }
+                        if (!aspectMatched) {
+                            alpha = (1f - revealAnim.value).coerceIn(0f, 1f)
+                        }
+                    }
+            ) {
+                val pW = previewImage.width
+                val pH = previewImage.height
+                if (pW <= 0 || pH <= 0) return@Canvas
+                val curScale = scale
+                val curDismissY = dismissY
+                val dismissScale = if (curDismissY > 0f) {
+                    (1f - (curDismissY / (size.height.coerceAtLeast(1f) * 1.6f))).coerceIn(0.76f, 1f)
+                } else 1f
+                val effectiveScale = curScale * dismissScale
+                val rotDeg = rotationAnim.value
+                val rad = Math.toRadians(rotDeg.toDouble())
+                val cosA = abs(cos(rad)).toFloat()
+                val sinA = abs(sin(rad)).toFloat()
+                val geomW = if (aspectMatched && contentWidth > 0) contentWidth.toFloat() else pW.toFloat()
+                val geomH = if (aspectMatched && contentHeight > 0) contentHeight.toFloat() else pH.toFloat()
+                val curDisplayW = (geomW * cosA + geomH * sinA).coerceAtLeast(1f)
+                val curDisplayH = (geomW * sinA + geomH * cosA).coerceAtLeast(1f)
+                val fit = min(size.width / curDisplayW, size.height / curDisplayH)
+                val dstW = curDisplayW * fit * effectiveScale
+                val dstH = curDisplayH * fit * effectiveScale
+                val left = (size.width - dstW) / 2f + offsetX + swipeOffsetX
+                val top = (size.height - dstH) / 2f + offsetY + curDismissY
+                val centerX = left + dstW / 2f
+                val centerY = top + dstH / 2f
+                val preW = geomW * fit * effectiveScale
+                val preH = geomH * fit * effectiveScale
+                val preLeft = centerX - preW / 2f
+                val preTop = centerY - preH / 2f
+                rotate(rotDeg, Offset(centerX, centerY)) {
+                    drawImage(
+                        image = previewImage,
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(pW, pH),
+                        dstOffset = IntOffset(preLeft.roundToInt(), preTop.roundToInt()),
+                        dstSize = IntSize(preW.roundToInt().coerceAtLeast(1), preH.roundToInt().coerceAtLeast(1)),
+                        filterQuality = FilterQuality.Medium
+                    )
+                }
+            }
+        }
+
         Canvas(Modifier.fillMaxSize()) {
             if (contentWidth <= 0 || contentHeight <= 0) return@Canvas
-            // 读取帧计数：动图每帧递增它，从而触发这里重绘
             frameTick
-            // 先按 Fit 算出"转过之后"铺满的尺寸，再叠加用户缩放与平移
-            val fit = min(size.width / displayWidth.toFloat(), size.height / displayHeight.toFloat())
-            val dstW = displayWidth * fit * scale
-            val dstH = displayHeight * fit * scale
-            val left = (size.width - dstW) / 2f + offset.x
-            val top = (size.height - dstH) / 2f + offset.y
+            tiledDecoder?.tileVersion?.value
+            val curScale = scale
+            val curDismissY = dismissY
+            val dismissScale = if (curDismissY > 0f) {
+                (1f - (curDismissY / (size.height.coerceAtLeast(1f) * 1.6f))).coerceIn(0.76f, 1f)
+            } else 1f
+            val effectiveScale = curScale * dismissScale
+
+            val rotDeg = rotationAnim.value
+            val rad = Math.toRadians(rotDeg.toDouble())
+            val cosA = abs(cos(rad)).toFloat()
+            val sinA = abs(sin(rad)).toFloat()
+            val curDisplayW = (contentWidth * cosA + contentHeight * sinA).coerceAtLeast(1f)
+            val curDisplayH = (contentWidth * sinA + contentHeight * cosA).coerceAtLeast(1f)
+            val fit = min(size.width / curDisplayW, size.height / curDisplayH)
+            val dstW = curDisplayW * fit * effectiveScale
+            val dstH = curDisplayH * fit * effectiveScale
+            val left = (size.width - dstW) / 2f + offsetX + swipeOffsetX
+            val top = (size.height - dstH) / 2f + offsetY + curDismissY
             val centerX = left + dstW / 2f
             val centerY = top + dstH / 2f
-            // 旋转 90/270 时，落笔的矩形还没转过来，宽高与最终的相反
-            val preW = if (swapped) dstH else dstW
-            val preH = if (swapped) dstW else dstH
+            // 未旋转前的绘制尺寸：随连续角度平滑联动缩放，旋转过程永不裁角、零跳变
+            val preW = contentWidth * fit * effectiveScale
+            val preH = contentHeight * fit * effectiveScale
             val preLeft = centerX - preW / 2f
             val preTop = centerY - preH / 2f
             val rect = IntSize(
@@ -228,7 +708,7 @@ fun ZoomableImage(
             if (drawable != null) {
                 drawIntoCanvas { canvas ->
                     canvas.nativeCanvas.save()
-                    canvas.nativeCanvas.rotate(rotation.toFloat(), centerX, centerY)
+                    canvas.nativeCanvas.rotate(rotDeg, centerX, centerY)
                     drawable.setBounds(
                         preLeft.roundToInt(), preTop.roundToInt(),
                         preLeft.roundToInt() + rect.width, preTop.roundToInt() + rect.height
@@ -240,16 +720,62 @@ fun ZoomableImage(
             }
 
             val bmp = image ?: return@Canvas
-            rotate(rotation.toFloat(), androidx.compose.ui.geometry.Offset(centerX, centerY)) {
+            val revealAlpha = revealAnim.value.coerceIn(0f, 1f)
+            if (revealAlpha <= 0.001f) return@Canvas
+            val filter = if (effectiveScale >= oneToOne * 0.98f) FilterQuality.None else FilterQuality.Low
+            val rotSettled = abs(rotDeg - rotation.toFloat()) < 0.5f
+            val tiles = if (tiledDecoder != null && effectiveScale > 1.25f && rotSettled && revealAlpha >= 0.99f) {
+                val srcPxPerScreenPx = tiledDecoder.displayWidth.toFloat() / preW.coerceAtLeast(1f)
+                val sample = tiledDecoder.chooseSampleSize(srcPxPerScreenPx)
+                val visible = com.agallary.decode.TiledRegionDecoder.computeVisibleDisplayRect(
+                    viewW = size.width,
+                    viewH = size.height,
+                    preLeft = preLeft,
+                    preTop = preTop,
+                    preW = preW,
+                    preH = preH,
+                    centerX = centerX,
+                    centerY = centerY,
+                    rotationDegrees = normRotation,
+                    srcW = tiledDecoder.displayWidth,
+                    srcH = tiledDecoder.displayHeight
+                )
+                tiledDecoder.collectReadyTilesAndRequest(visible, sample)
+            } else {
+                emptyList()
+            }
+
+            rotate(rotDeg, Offset(centerX, centerY)) {
                 drawImage(
                     image = bmp,
                     srcOffset = IntOffset.Zero,
                     srcSize = IntSize(bmp.width, bmp.height),
                     dstOffset = IntOffset(preLeft.roundToInt(), preTop.roundToInt()),
                     dstSize = rect,
-                    // 放大超过 1:1 后改用最近邻：像素边界清楚，不再糊成一团
-                    filterQuality = if (scale >= oneToOne * 0.98f) FilterQuality.None else FilterQuality.Low
+                    alpha = revealAlpha,
+                    filterQuality = filter
                 )
+                if (tiledDecoder != null && tiles.isNotEmpty()) {
+                    val invSrcW = 1f / tiledDecoder.displayWidth.toFloat()
+                    val invSrcH = 1f / tiledDecoder.displayHeight.toFloat()
+                    for (tile in tiles) {
+                        val r = tile.displayRect
+                        val tl = (preLeft + r.left * invSrcW * preW).roundToInt()
+                        val tt = (preTop + r.top * invSrcH * preH).roundToInt()
+                        val tr = (preLeft + r.right * invSrcW * preW).roundToInt()
+                        val tb = (preTop + r.bottom * invSrcH * preH).roundToInt()
+                        val tw = (tr - tl).coerceAtLeast(1)
+                        val th = (tb - tt).coerceAtLeast(1)
+                        drawImage(
+                            image = tile.image,
+                            srcOffset = IntOffset.Zero,
+                            srcSize = IntSize(tile.image.width, tile.image.height),
+                            dstOffset = IntOffset(tl, tt),
+                            dstSize = IntSize(tw, th),
+                            filterQuality = filter
+                        )
+                    }
+                }
             }
         }
     }

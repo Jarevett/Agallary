@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_undo">Отменить</string>
+    <string name="editor_redo">Повторить</string>
+    <string name="editor_compare">Сравнить с оригиналом</string>
+    <string name="editor_zoom_reset">Сбросить масштаб</string>
+    <string name="editor_original_badge">Оригинал</string>
+
+    <string name="editor_tool_color">Цвет</string>
+    <string name="editor_tool_curves">Кривые</string>
+    <string name="editor_tool_levels">Уровни</string>
+    <string name="editor_tool_effects">Эффекты</string>
+    <string name="editor_tool_crop">Обрезка</string>
+    <string name="editor_tool_perspective">Перспектива</string>
+    <string name="editor_tool_resize">Размер</string>
+    <string name="editor_tool_draw">Кисть</string>
+    <string name="editor_tool_overlays">Слои</string>
+    <string name="editor_tool_frame">Рамка</string>
+    <string name="editor_tool_exif">EXIF</string>
+
+    <string name="editor_auto_levels">Автоуровни</string>
+    <string name="editor_auto_contrast">Автоконтраст</string>
+    <string name="editor_color_exposure">Экспозиция</string>
+    <string name="editor_color_brightness">Яркость</string>
+    <string name="editor_color_contrast">Контраст</string>
+    <string name="editor_color_saturation">Насыщенность</string>
+    <string name="editor_color_vibrance">Сочность</string>
+    <string name="editor_color_temperature">Температура</string>
+    <string name="editor_color_tint">Оттенок</string>
+    <string name="editor_color_hue">Тон</string>
+    <string name="editor_color_highlights">Света</string>
+    <string name="editor_color_shadows">Тени</string>
+    <string name="editor_color_gamma">Гамма</string>
+
+    <string name="editor_curves_hint">Нажмите для добавления точки, перетащите или дважды нажмите для удаления.</string>
+    <string name="editor_levels_in_black">Точка чёрного</string>
+    <string name="editor_levels_midtones">Средние тона</string>
+    <string name="editor_levels_in_white">Точка белого</string>
+    <string name="editor_levels_out_black">Выход чёрного</string>
+    <string name="editor_levels_out_white">Выход белого</string>
+
+    <string name="editor_effects_tab_presets">Фильтры</string>
+    <string name="editor_effects_tab_pro">Эффекты</string>
+    <string name="editor_preset_original">Оригинал</string>
+    <string name="editor_preset_vivid">Яркий</string>
+    <string name="editor_preset_soft">Мягкий</string>
+    <string name="editor_preset_film">Плёнка</string>
+    <string name="editor_preset_vintage">Винтаж</string>
+    <string name="editor_preset_bw">Ч/Б контраст</string>
+    <string name="editor_preset_japanese">Японский</string>
+    <string name="editor_preset_cool">Холодный</string>
+    <string name="editor_preset_warm">Тёплый</string>
+    <string name="editor_preset_cinema">Кино</string>
+    <string name="editor_preset_intensity">Интенсивность</string>
+
+    <string name="editor_fx_blur">Размытие</string>
+    <string name="editor_fx_sharpen">Резкость</string>
+    <string name="editor_fx_vignette">Виньетка</string>
+    <string name="editor_fx_grain">Зерно</string>
+    <string name="editor_fx_sketch">Набросок</string>
+    <string name="editor_fx_oil">Масло</string>
+    <string name="editor_fx_posterize">Постеризация</string>
+    <string name="editor_fx_pixelate">Пикселизация</string>
+    <string name="editor_fx_invert">Инверсия</string>
+
+    <string name="editor_crop_free">Свободно</string>
+    <string name="editor_crop_original">Оригинал</string>
+    <string name="editor_crop_straighten">Выравнивание</string>
+    <string name="editor_flip_h">Отразить Г</string>
+    <string name="editor_flip_v">Отразить В</string>
+
+    <string name="editor_perspective_hint">Перетащите 4 угла или отрегулируйте наклон</string>
+    <string name="editor_perspective_vertical">Вертикальный</string>
+    <string name="editor_perspective_horizontal">Горизонтальный</string>
+
+    <string name="editor_resize_width">Ширина (px)</string>
+    <string name="editor_resize_height">Высота (px)</string>
+    <string name="editor_resize_lock_aspect">Сохранять пропорции</string>
+    <string name="editor_resize_summary">%1$d × %2$d → %3$d × %4$d px</string>
+
+    <string name="editor_brush_pen">Кисть</string>
+    <string name="editor_brush_eraser">Ластик</string>
+    <string name="editor_brush_clone">Штамп</string>
+    <string name="editor_brush_mosaic">Мозаика</string>
+    <string name="editor_brush_blur">Размытие</string>
+    <string name="editor_brush_size">Размер</string>
+    <string name="editor_brush_opacity">Непрозрачность</string>
+    <string name="editor_brush_softness">Мягкость</string>
+    <string name="editor_clone_hint">Перетащите прицел к источнику и рисуйте для клонирования.</string>
+
+    <string name="editor_add_text">Текст</string>
+    <string name="editor_add_watermark">Водяной знак</string>
+    <string name="editor_default_text">Gallary</string>
+    <string name="editor_shape_rect">Прямоуг.</string>
+    <string name="editor_shape_oval">Овал</string>
+    <string name="editor_shape_line">Линия</string>
+    <string name="editor_shape_arrow">Стрелка</string>
+    <string name="editor_shape_star">Звезда</string>
+    <string name="editor_shape_polygon">Полигон</string>
+    <string name="editor_overlay_hint">Нажмите на слой, чтобы перемещать, масштабировать и вращать.</string>
+    <string name="editor_layer_selected">Выбранный слой</string>
+    <string name="editor_text_content">Текст</string>
+    <string name="editor_text_shadow">Тень</string>
+    <string name="editor_text_stroke">Обводка</string>
+    <string name="editor_text_bubble">Фон</string>
+    <string name="editor_shape_fill">Заливка</string>
+    <string name="editor_shape_stroke_width">Толщина</string>
+
+    <string name="editor_frame_none">Нет</string>
+    <string name="editor_frame_solid">Поля</string>
+    <string name="editor_frame_rounded">Скругление</string>
+    <string name="editor_frame_polaroid">Полароид</string>
+    <string name="editor_frame_film">Плёнка</string>
+    <string name="editor_frame_width">Ширина рамки</string>
+    <string name="editor_frame_radius">Радиус углов</string>
+    <string name="editor_frame_caption">Подпись</string>
+
+    <string name="editor_exif_keep">Сохранить EXIF</string>
+    <string name="editor_exif_strip">Удалить EXIF</string>
+    <string name="editor_exif_edit">Изменить EXIF</string>
+    <string name="editor_exif_strip_gps">Удалить GPS-координаты</string>
+    <string name="editor_exif_make">Производитель</string>
+    <string name="editor_exif_model">Модель</string>
+    <string name="editor_exif_datetime">Дата съёмки</string>
+    <string name="editor_exif_artist">Автор</string>
+    <string name="editor_exif_desc">Описание</string>
+    <string name="editor_exif_empty">Метаданные EXIF не найдены.</string>
+
+    <string name="editor_export_title">Экспорт изображения</string>
+    <string name="editor_export_format">Формат</string>
+    <string name="editor_export_quality">Качество</string>
+    <string name="editor_export_png_lossless">PNG сохраняется без потерь качества.</string>
+    <string name="editor_export_save_mode">Место сохранения</string>
+    <string name="editor_save_source_folder">Исходная папка</string>
+    <string name="editor_save_copy">Gallary</string>
+    <string name="editor_save_overwrite">Заменить</string>
+    <string name="editor_save_source_folder_hint">Сохранит новый файл в исходную папку (%1$s).</string>
+    <string name="editor_save_copy_hint">Сохранит новый файл в Pictures/Gallary.</string>
+    <string name="editor_save_overwrite_hint">Заменит исходный файл (может потребоваться подтверждение).</string>
+    <string name="editor_export_timestamp">Время файла</string>
+    <string name="editor_time_original">Исходное время</string>
+    <string name="editor_time_current">Текущее время</string>
+    <string name="editor_avif_unavailable">Для экспорта AVIF нужен системный кодер AV1 (Android 14+). Выберите JPEG, PNG или WebP.</string>
+    <string name="editor_warn_hdr">HDR-изображение: при сохранении будет преобразовано в SDR с потерей HDR.</string>
+    <string name="editor_warn_motion">Живое фото: при сохранении останется только статичный кадр без видео.</string>
+    <string name="editor_warn_hdr_motion">Живое HDR-фото: при сохранении будут потеряны эффекты HDR и видео.</string>
+    <string name="editor_warn_overwrite_title">Перезаписать оригинал?</string>
+    <string name="editor_warn_overwrite_hdr">Перезапись оригинала навсегда удалит данные HDR. Рекомендуется сохранить копию.</string>
+    <string name="editor_warn_overwrite_motion">Перезапись оригинала навсегда удалит встроенное видео. Рекомендуется сохранить копию.</string>
+    <string name="editor_warn_overwrite_hdr_motion">Перезапись оригинала навсегда удалит HDR и встроенное видео. Рекомендуется сохранить копию.</string>
+    <string name="editor_export_action">Экспорт %1$s</string>
+    <string name="editor_exporting">Экспорт…</string>
+    <string name="editor_export_success">Изображение сохранено</string>
+    <string name="editor_export_perm_denied">Нет разрешения на перезапись.</string>
+
+    <string name="editor_discard_title">Отменить изменения?</string>
+    <string name="editor_discard_message">Изменения ещё не сохранены.</string>
+    <string name="editor_discard_confirm">Отменить</string>
+    <string name="editor_reset_title">Сбросить все правки?</string>
+    <string name="editor_reset_message">Все настройки цвета, геометрии, кисти, слоёв и рамки будут сброшены.</string>
+</resources>

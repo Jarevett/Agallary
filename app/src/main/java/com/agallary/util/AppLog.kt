@@ -54,6 +54,52 @@ object AppLog {
         }
     }
 
+    fun logFile(): File? = sink
+
+    fun hasFileLog(): Boolean = sink?.let { f ->
+        (f.isFile && f.length() > 0L) ||
+            File(f.parentFile, f.name + ".1").let { o -> o.isFile && o.length() > 0L }
+    } ?: false
+
+    fun onEnabledChanged(nowEnabled: Boolean) {
+        val file = sink ?: return
+        if (!nowEnabled) return
+        runCatching {
+            writer.execute {
+                runCatching {
+                    file.parentFile?.mkdirs()
+                    if (file.isFile && file.length() > MAX_FILE_BYTES) {
+                        runCatching { out?.close() }
+                        out = null
+                        val old = File(file.parentFile, file.name + ".1")
+                        runCatching { old.delete() }
+                        runCatching { file.renameTo(old) }
+                    }
+                    if (!file.isFile || file.length() == 0L) {
+                        file.appendText("===== 开启调试日志 ${now()} =====\n")
+                    }
+                }
+            }
+        }
+    }
+
+    fun flushBlocking(timeoutMs: Long = 1_000L) {
+        if (sink == null) return
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val scheduled = runCatching {
+            writer.execute {
+                try {
+                    flushPending()
+                } finally {
+                    latch.countDown()
+                }
+            }
+        }.isSuccess
+        if (scheduled) {
+            runCatching { latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS) }
+        }
+    }
+
     fun d(message: String) = write("D", message, null)
 
     fun i(message: String) = write("I", message, null)

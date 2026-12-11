@@ -17,8 +17,11 @@ enum class ImageFormat(val label: String) {
     JPEG("JPEG"),
     WEBP("WebP"),
     JXL("JPEG XL"),
+    JXR("JPEG XR"),
     BMP("BMP"),
+    ICO("ICO"),
     TIFF("TIFF"),
+    RAW("RAW"),
     SVG("SVG"),
 
     /**
@@ -56,8 +59,14 @@ object FormatSniffer {
             isWebp2(bytes) -> ImageFormat.WEBP2
             isGif(bytes) -> ImageFormat.GIF
             isJxl(bytes) -> ImageFormat.JXL
+            isJxr(bytes) -> ImageFormat.JXR
             isTiff(bytes) -> ImageFormat.TIFF
+            isOrf(bytes) -> ImageFormat.RAW
+            isRw2(bytes) -> ImageFormat.RAW
+            isRaf(bytes) -> ImageFormat.RAW
+            isX3f(bytes) -> ImageFormat.RAW
             isBmp(bytes) -> ImageFormat.BMP
+            isIco(bytes) -> ImageFormat.ICO
             isSvg(bytes) -> ImageFormat.SVG
             else -> ImageFormat.UNKNOWN
         }
@@ -84,6 +93,7 @@ object FormatSniffer {
         // HEVC 系优先：HEIC 的 brand 表里也可能出现 mif1，不会与 avif 混淆
         if (brands.any { it in HEVC_BRANDS }) return ImageFormat.HEIF
         if (brands.any { it == "avif" || it == "avis" }) return ImageFormat.AVIF
+        if (brands.any { it == "crx " }) return ImageFormat.RAW
         return null
     }
 
@@ -128,11 +138,24 @@ object FormatSniffer {
         return false
     }
 
+    /**
+     * JPEG XR（HD Photo / Windows Media Photo，ITU-T T.832 / ISO/IEC 29199-2）：
+     * 魔数 `49 49 BC 01`（前两字节与小端 TIFF 同为 `II`，必须在 `isTiff` 之前判定）。
+     */
+    private fun isJxr(b: ByteArray): Boolean =
+        b.size >= 8 &&
+            (b[0].toInt() and 0xFF) == 0x49 &&
+            (b[1].toInt() and 0xFF) == 0x49 &&
+            (b[2].toInt() and 0xFF) == 0xBC &&
+            (b[3].toInt() and 0xFF) == 0x01
+
     private fun isTiff(b: ByteArray): Boolean {
         if (b.size < 4) return false
         // 小端 II*\0 / 大端 MM\0*；BigTIFF 是 II+\0 / MM\0+（42 / 43）
-        val little = b[0] == 0x49.toByte() && b[1] == 0x49.toByte()
-        val big = b[0] == 0x4D.toByte() && b[1] == 0x4D.toByte()
+        val b0 = b[0].toInt() and 0xFF
+        val b1 = b[1].toInt() and 0xFF
+        val little = b0 == 0x49 && b1 == 0x49
+        val big = b0 == 0x4D && b1 == 0x4D
         if (!little && !big) return false
         val magic = if (little) {
             (b[2].toInt() and 0xFF) or ((b[3].toInt() and 0xFF) shl 8)
@@ -142,6 +165,32 @@ object FormatSniffer {
         return magic == 42 || magic == 43
     }
 
+    /** Fujifilm RAF：`FUJIFILMCCD-RAW` */
+    private fun isRaf(b: ByteArray): Boolean =
+        b.size >= 15 && text(b, 0, 15) == "FUJIFILMCCD-RAW"
+
+    /** Sigma X3F：`FOVb` */
+    private fun isX3f(b: ByteArray): Boolean =
+        b.size >= 4 && text(b, 0, 4) == "FOVb"
+
+    /** Olympus ORF：`IIRO` / `IIRS` / `MMOR` */
+    private fun isOrf(b: ByteArray): Boolean {
+        if (b.size < 4) return false
+        val b0 = b[0].toInt() and 0xFF
+        val b1 = b[1].toInt() and 0xFF
+        val b2 = b[2].toInt() and 0xFF
+        val b3 = b[3].toInt() and 0xFF
+        return (b0 == 0x49 && b1 == 0x49 && b2 == 0x52 && (b3 == 0x4F || b3 == 0x53)) ||
+            (b0 == 0x4D && b1 == 0x4D && b2 == 0x4F && b3 == 0x52)
+    }
+
+    /** Panasonic RW2：`IIU\0` */
+    private fun isRw2(b: ByteArray): Boolean {
+        if (b.size < 4) return false
+        return (b[0].toInt() and 0xFF) == 0x49 && (b[1].toInt() and 0xFF) == 0x49 &&
+            (b[2].toInt() and 0xFF) == 0x55 && (b[3].toInt() and 0xFF) == 0x00
+    }
+
     /** BMP：`BM` + DIB 头长度（12/40/52/56/64/108/124） */
     private fun isBmp(b: ByteArray): Boolean {
         if (b.size < 18) return false
@@ -149,6 +198,16 @@ object FormatSniffer {
         val dib = (b[14].toInt() and 0xFF) or ((b[15].toInt() and 0xFF) shl 8) or
             ((b[16].toInt() and 0xFF) shl 16) or ((b[17].toInt() and 0xFF) shl 24)
         return dib in setOf(12, 40, 52, 56, 64, 108, 124)
+    }
+
+    /** ICO：00 00 01 00 + 目录条目数（1..256）+ 至少 6 + count * 16 字节 */
+    private fun isIco(b: ByteArray): Boolean {
+        if (b.size < 22) return false
+        if (b[0] != 0.toByte() || b[1] != 0.toByte() || b[2] != 1.toByte() || b[3] != 0.toByte()) {
+            return false
+        }
+        val count = (b[4].toInt() and 0xFF) or ((b[5].toInt() and 0xFF) shl 8)
+        return count in 1..256 && b.size >= 6 + count * 16
     }
 
     /** SVG 是文本：跳过 BOM / 空白 / XML 声明 / 注释 / DOCTYPE，再找 `<svg` */

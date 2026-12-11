@@ -12,30 +12,18 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import com.agallary.util.AppLog
-import com.awxkee.jxlcoder.JxlAnimatedImage
-import com.awxkee.jxlcoder.JxlResizeFilter
-import com.awxkee.jxlcoder.JxlToneMapper
-import com.awxkee.jxlcoder.PreferredColorConfig
-import com.awxkee.jxlcoder.ScaleMode
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * 动画 JPEG XL：**自己管帧循环**，而不是用 jxl-coder 的 `getAnimatedDrawable()`。
- *
- * 为什么不用现成的 AnimationDrawable：
- * 它会把每一帧都解成位图常驻内存（jxl-coder 源码注释写着 NOT OPTIMIZED），
- * 一条 60 帧的 1080p 动图就是 60 × 8MB ≈ 500MB，直接 OOM。
- * 这里只保留"正在显示"和"待替换"两张，解码放在独立线程。
- *
- * 帧时长来自 `getFrameDuration()`（已是毫秒，libjxl 的 tick 换算在原生侧做完了）。
+ * 动画 JPEG XL：基于自建 16KB `libjxljni.so` 有状态会话，双缓冲逐帧解码（2.0.0 彻底移除 4KB `jxl-coder`）。
  */
 class JxlFrameDrawable internal constructor(
-    private val anim: JxlAnimatedImage,
+    private val anim: JxlNativeDecoder.AnimSession,
     /** 实际解码尺寸（可能因预算而降采样，宽高比与原图一致） */
     private val frameWidth: Int,
     private val frameHeight: Int
-) : Drawable(), Animatable, Runnable, ReleasableDrawable {
+) : Drawable(), Animatable, Runnable, AnimatedPlayable {
 
     private val main = Handler(Looper.getMainLooper())
     private val decodeThread = HandlerThread("jxl-anim").apply { start() }
@@ -51,19 +39,41 @@ class JxlFrameDrawable internal constructor(
     private val loopCount = anim.loopsCount
 
     /** 外部强制循环（设置里的"动图循环播放"），优先于文件自带的循环次数 */
-    var forceLoop: Boolean = true
+    override var forceLoop: Boolean = true
+    override var onAnimationEnd: (() -> Unit)? = null
 
     private var frameIndex = 0
+    private var displayedIndex = 0
     private var loopsPlayed = 0
     private var running = false
+    @Volatile
     private var released = false
     private var decodeInFlight = false
+    private var decodeSeq = 0
+    private var showNextImmediately = false
+    private var ended = false
+    private var pendingEnd = false
 
     /** 当前显示帧（只在主线程读写） */
     private var displayBitmap: Bitmap? = null
 
     /** 提前解好的下一帧（只在主线程读写） */
     private var nextBitmap: Bitmap? = null
+
+    private val endRunnable = Runnable {
+        if (!running || released) return@Runnable
+        if (forceLoop) {
+            pendingEnd = false
+            showNextImmediately = true
+            requestFrame(frameIndex)
+            return@Runnable
+        }
+        pendingEnd = false
+        running = false
+        ended = true
+        AppLog.i("[Anim] JXL onAnimationEnd frames=$frameCount loopsPlayed=$loopsPlayed fileLoops=$loopCount")
+        onAnimationEnd?.invoke()
+    }
 
     override fun getIntrinsicWidth(): Int = frameWidth
     override fun getIntrinsicHeight(): Int = frameHeight
@@ -100,11 +110,22 @@ class JxlFrameDrawable internal constructor(
 
     override fun start() {
         if (released) return
-        if (running && (displayBitmap != null || decodeInFlight)) return
+        if (running && (displayBitmap != null || decodeInFlight || pendingEnd)) return
+        if (ended) {
+            ended = false
+            loopsPlayed = 0
+            frameIndex = 0
+            nextBitmap?.let { if (!it.isRecycled) it.recycle() }
+            nextBitmap = null
+            showNextImmediately = true
+        }
+        if (frameIndex !in 0 until frameCount) frameIndex = 0
         running = true
-        AppLog.i("JXL 动图：start，共 $frameCount 帧，循环=$loopCount")
+        AppLog.i("[Anim] JXL start frames=$frameCount fileLoops=$loopCount forceLoop=$forceLoop")
         if (displayBitmap == null && nextBitmap == null) {
             requestFrame(frameIndex)
+        } else if (showNextImmediately) {
+            requestFrame(0)
         } else {
             // 暂停后恢复：从当前帧继续计时
             scheduleCurrent()
@@ -113,7 +134,10 @@ class JxlFrameDrawable internal constructor(
 
     override fun stop() {
         running = false
+        pendingEnd = false
+        decodeSeq++
         main.removeCallbacks(this)
+        main.removeCallbacks(endRunnable)
         decodeHandler.removeCallbacksAndMessages(null)
         decodeInFlight = false
     }
@@ -124,9 +148,12 @@ class JxlFrameDrawable internal constructor(
         released = true
         stop()
         displayBitmap = null
+        nextBitmap?.let { if (!it.isRecycled) it.recycle() }
         nextBitmap = null
-        runCatching { anim.close() }
-        decodeThread.quitSafely()
+        decodeHandler.post {
+            runCatching { anim.close() }
+            decodeThread.quitSafely()
+        }
     }
 
     /** 主线程：把已解好的帧换上屏幕，并安排下一帧 */
@@ -135,9 +162,11 @@ class JxlFrameDrawable internal constructor(
 
         val ready = nextBitmap
         if (ready != null) {
-            if (frameIndex < 6) AppLog.i("JXL 帧：显示第 $frameIndex 帧")
+            val showingIdx = frameIndex.coerceIn(0, frameCount - 1)
+            if (showingIdx < 6) AppLog.i("[Anim] JXL frame=$showingIdx/$frameCount")
             val old = displayBitmap
             displayBitmap = ready
+            displayedIndex = showingIdx
             nextBitmap = null
             invalidateSelf()
             if (old != null && old !== ready) {
@@ -152,6 +181,12 @@ class JxlFrameDrawable internal constructor(
         if (!decodeInFlight) requestFrame(frameIndex)
     }
 
+    private fun frameDurationMs(idx: Int): Int =
+        runCatching { anim.getFrameDuration(idx.coerceIn(0, frameCount - 1)) }
+            .getOrDefault(100)
+            .let { if (it <= 0) 100 else it }
+            .coerceIn(16, 10_000)
+
     /** 计算并调度"下一帧应该在多久后显示" */
     private fun scheduleCurrent() {
         if (!running || released) return
@@ -159,8 +194,7 @@ class JxlFrameDrawable internal constructor(
             requestFrame(frameIndex)
             return
         }
-        val duration = runCatching { anim.getFrameDuration(frameIndex.coerceAtMost(frameCount - 1)) }
-            .getOrDefault(100).coerceIn(16, 10_000)
+        val duration = frameDurationMs(displayedIndex)
         main.removeCallbacks(this)
         main.postDelayed(this, duration.toLong())
     }
@@ -172,10 +206,12 @@ class JxlFrameDrawable internal constructor(
         if (frameIndex >= frameCount) {
             frameIndex = 0
             loopsPlayed++
-            // loopCount <= 0 表示无限循环
-            if (!forceLoop && loopCount > 0 && loopsPlayed >= loopCount) {
-                running = false
-                AppLog.i("JXL 动图：播放完毕（$loopCount 轮）")
+            val targetLoops = if (loopCount > 0) loopCount else 1
+            if (!forceLoop && loopsPlayed >= targetLoops) {
+                val lastDuration = frameDurationMs(displayedIndex).toLong()
+                pendingEnd = true
+                main.removeCallbacks(endRunnable)
+                main.postDelayed(endRunnable, lastDuration)
                 return
             }
         }
@@ -189,24 +225,34 @@ class JxlFrameDrawable internal constructor(
             return
         }
         decodeInFlight = true
-        val sw = if (frameWidth >= anim.getWidth()) 0 else frameWidth
-        val sh = if (frameHeight >= anim.getHeight()) 0 else frameHeight
+        val seq = decodeSeq
         decodeHandler.post {
+            if (released) return@post
+            val sw = if (frameWidth >= anim.width) 0 else frameWidth
+            val sh = if (frameHeight >= anim.height) 0 else frameHeight
             val bmp = runCatching { anim.getFrame(index, sw, sh) }.getOrNull()
+            if (released) {
+                bmp?.recycle()
+                return@post
+            }
             main.post {
-                decodeInFlight = false
-                if (released) {
+                if (seq == decodeSeq) decodeInFlight = false
+                if (released || seq != decodeSeq) {
                     bmp?.recycle()
                     return@post
                 }
                 if (bmp == null) {
                     AppLog.e("JXL 动图：第 $index 帧解码失败")
                     running = false
+                    ended = true
+                    onAnimationEnd?.invoke()
                     return@post
                 }
+                nextBitmap?.let { if (it !== bmp && !it.isRecycled) it.recycle() }
                 nextBitmap = bmp
-                if (displayBitmap == null) {
-                    // 首帧：立刻上屏，然后开始计时
+                if (displayBitmap == null || showNextImmediately) {
+                    showNextImmediately = false
+                    // 首帧或重播首帧：立刻上屏，然后开始计时
                     run()
                 } else {
                     scheduleCurrent()
@@ -222,49 +268,14 @@ class JxlFrameDrawable internal constructor(
          * @return 单帧文件返回 null（调用方回退到静态解码路径）
          */
         fun open(bytes: ByteArray, budgetBytes: Long): AnimatedDecoders.Result? {
-            // 触发 libjxlcoder.so 加载（JxlCoder 的静态初始化里 loadLibrary）
-            runCatching { com.awxkee.jxlcoder.JxlCoder.getSize(bytes) }
+            val image = runCatching { JxlNativeDecoder.AnimSession.open(bytes) }.getOrNull() ?: return null
 
-            val image = runCatching {
-                JxlAnimatedImage(
-                    bytes,
-                    PreferredColorConfig.RGBA_8888,
-                    ScaleMode.FIT,
-                    JxlResizeFilter.LANCZOS,
-                    JxlToneMapper.REC2408
-                )
-            }.getOrNull() ?: return null
-
-            val frames = runCatching { image.numberOfFrames }.getOrDefault(0)
-            if (frames <= 1) {
+            val frames = image.numberOfFrames
+            val fullW = image.width
+            val fullH = image.height
+            if (frames <= 1 || fullW <= 0 || fullH <= 0) {
                 runCatching { image.close() }
                 return null
-            }
-
-            val fullW = image.getWidth()
-            val fullH = image.getHeight()
-            if (fullW <= 0 || fullH <= 0) {
-                runCatching { image.close() }
-                return null
-            }
-
-            // 帧数不多、全部帧解出来也放得下预算时，直接用 jxl-coder 的 AnimationDrawable：
-            // 帧时长最准、由系统按帧调度，比自绘省心（上限取预算的 1/2，给别的图留余量）
-            val allFrames = fullW.toLong() * fullH * 4 * frames
-            if (allFrames in 1..(budgetBytes / 2)) {
-                val ready = runCatching { image.animatedDrawable }.getOrNull()
-                if (ready != null) {
-                    // 帧已经全部解成 Bitmap，原生解码器可以立即关掉
-                    runCatching { image.close() }
-                    AppLog.i("JXL 动图：全部 $frames 帧常驻（${allFrames / 1024}KB）")
-                    return AnimatedDecoders.Result(
-                        drawable = ready,
-                        animated = true,
-                        width = fullW,
-                        height = fullH,
-                        frames = frames
-                    )
-                }
             }
 
             // 预算：同时最多两张位图在内存里（显示 + 预解码）
@@ -272,14 +283,14 @@ class JxlFrameDrawable internal constructor(
             var targetH = fullH
             val twoFrames = fullW.toLong() * fullH * 4 * 2
             if (twoFrames > budgetBytes) {
-                val scale = sqrt(budgetBytes.toDouble() / (fullW.toDouble() * fullH * 4))
+                val scale = sqrt(budgetBytes.toDouble() / (fullW.toDouble() * fullH * 4 * 2))
                 targetW = (fullW * scale).roundToInt().coerceIn(1, fullW)
                 targetH = (fullH * scale).roundToInt().coerceIn(1, fullH)
             }
 
             AppLog.i(
-                "JXL 动图：${fullW}×$fullH，$frames 帧，循环=${image.loopsCount}，" +
-                    "解码尺寸 ${targetW}×$targetH"
+                "[Anim] JXL open (libjxljni) ${fullW}×$fullH frames=$frames loops=${image.loopsCount} " +
+                    "decode=${targetW}×$targetH"
             )
             return AnimatedDecoders.Result(
                 drawable = JxlFrameDrawable(image, targetW, targetH),

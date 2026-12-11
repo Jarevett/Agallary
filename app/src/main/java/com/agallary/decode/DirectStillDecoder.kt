@@ -86,9 +86,10 @@ object DirectStillDecoder {
         budgetPx: Long,
         trace: PerfTrace? = null,
         allowAlpha: Boolean = true,
-        codecName: String? = null
+        codecName: String? = null,
+        parsedHint: AvifItemExtractor.Result? = null
     ): Output {
-        val container = AvifItemExtractor.parse(bytes)
+        val container = parsedHint ?: AvifItemExtractor.parse(bytes)
         val item = container.primary
         // allowAlpha=false：本机已知解不了 monochrome 辅助图，别再浪费一次 configure
         val alphaItem = container.alpha?.takeIf { it.hasPayload && allowAlpha }
@@ -146,20 +147,26 @@ object DirectStillDecoder {
             colorCodec = null
 
             val blitStart = SystemClock.elapsedRealtime()
-            val bitmap = gl.renderAndRead()
+            val rawBitmap = gl.renderAndRead()
+            val bitmap = if (item.rotationDegrees != 0 || item.mirrorAxis >= 0) {
+                HdrNativeDecoder.applyAvifOrientation(rawBitmap, item.rotationDegrees, item.mirrorAxis)
+            } else rawBitmap
             val blitMs = SystemClock.elapsedRealtime() - blitStart
             trace?.mark("直连读回")
 
+            val swapped = item.rotationDegrees % 180 != 0
+            val dispSrcW = if (swapped) item.height else item.width
+            val dispSrcH = if (swapped) item.width else item.height
             AppLog.i(
-                "直连硬解成功：${item.width}×${item.height} → ${bitmap.width}×${bitmap.height}" +
+                "直连硬解成功：${dispSrcW}×${dispSrcH} → ${bitmap.width}×${bitmap.height}" +
                     "，Alpha=${alphaItem != null}，解码 ${decodeMs}ms，读回 ${blitMs}ms"
             )
             return Output(
                 bitmap = bitmap,
                 alpha = alphaOk,
                 alphaFailed = alphaFailed,
-                srcWidth = item.width,
-                srcHeight = item.height,
+                srcWidth = dispSrcW,
+                srcHeight = dispSrcH,
                 decodeMs = decodeMs,
                 blitMs = blitMs
             )

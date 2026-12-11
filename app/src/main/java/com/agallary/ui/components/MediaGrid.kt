@@ -1,11 +1,38 @@
 package com.agallary.ui.components
 
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Path as AndroidPath
+import android.graphics.Rect as AndroidRect
+import android.graphics.RectF as AndroidRectF
+import android.text.TextPaint
+import android.text.TextUtils
 import androidx.compose.foundation.Canvas
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Stable
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Density
+import com.agallary.data.PackedTimelineLayout
+import com.agallary.util.ActiveLoadCoordinator
+import com.agallary.util.DevicePerfTier
+import com.agallary.util.GridThumbBatchLoader
+import com.agallary.util.Thumbnails
+import kotlinx.coroutines.coroutineScope
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
@@ -14,19 +41,22 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntSize
-import coil.ImageLoader
+import coil3.ImageLoader
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,6 +71,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
+import com.agallary.ui.icons.AppIcons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +79,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,29 +97,33 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.graphics.TransformOrigin
+import kotlin.math.hypot
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import coil.imageLoader
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.compose.ui.graphics.asImageBitmap
-import android.graphics.drawable.BitmapDrawable
-import coil.memory.MemoryCache
-import coil.request.SuccessResult
+import com.agallary.util.ThumbPrefetcher
 import com.agallary.util.ThumbnailFetcher
 import com.agallary.util.ThumbStats
-import coil.request.ImageRequest
-import coil.request.ImageResult
-import coil.size.Precision
+import com.agallary.R
 import com.agallary.data.MediaItem
 import com.agallary.data.TimelineLayout
 import com.agallary.ui.SelectionController
@@ -95,8 +131,18 @@ import com.agallary.data.thumbUri
 import com.agallary.util.AppLog
 import com.agallary.util.Fmt
 import com.agallary.ui.theme.LocalGlass
+import com.agallary.ui.theme.LocalGlassScrubHost
 import com.agallary.ui.theme.Motion
 import com.agallary.ui.theme.glassPill
+import com.agallary.ui.theme.immutableListOf
+import com.agallary.ui.theme.tabular
+import com.agallary.ui.theme.toImmutableList
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.border
@@ -108,14 +154,249 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+/** 选中格子的统一内缩圆角（文件级常量，绘制期零分配） */
+private val SelectedCellShape = RoundedCornerShape(10.dp)
+
+/**
+ * 双指缩放列数核心算法（2.3.0，与时间轴 R6-1 捏合阈值触发 + 非线性缓动切列动画完全一致，纯 JVM 可单测）。
+ */
+internal object PinchColumnMath {
+    const val ZOOM_IN_RATIO = 1.32f
+    const val ZOOM_OUT_RATIO = 0.76f
+
+    /** 计算松手前柔和橡皮筋预览缩放系数（0.90..1.10；边缘阻尼 0.958..1.042；死区 0.988..1.012） */
+    fun computeRubberBandScale(
+        ratio: Float,
+        currentColumns: Int,
+        minColumns: Int,
+        maxColumns: Int,
+        deadzoneCleared: Boolean
+    ): Float {
+        val clampedRatio = ratio.coerceIn(0.25f, 4f)
+        if (!deadzoneCleared) {
+            return (1f + ((clampedRatio - 1f) * 0.10f)).coerceIn(0.988f, 1.012f)
+        }
+        val atMinEdge = currentColumns <= minColumns && clampedRatio > 1f
+        val atMaxEdge = currentColumns >= maxColumns && clampedRatio < 1f
+        val rawOffset = if (clampedRatio >= 1f) {
+            ((clampedRatio - 1f) / (ZOOM_IN_RATIO - 1f)) * 0.10f
+        } else {
+            -((1f - clampedRatio) / (1f - ZOOM_OUT_RATIO)) * 0.10f
+        }
+        val damped = if (atMinEdge || atMaxEdge) {
+            (rawOffset * 0.42f).coerceIn(-0.042f, 0.042f)
+        } else {
+            rawOffset.coerceIn(-0.10f, 0.10f)
+        }
+        return 1f + damped
+    }
+
+    /** 若满足倍率与物理指距阈值，返回本次单次提交的新列数；未达阈值或已到边界返回 null */
+    fun resolveCommitTarget(
+        ratio: Float,
+        absSpanDeltaPx: Float,
+        minSpanDeltaPx: Float,
+        currentColumns: Int,
+        minColumns: Int,
+        maxColumns: Int
+    ): Int? {
+        if (absSpanDeltaPx < minSpanDeltaPx) return null
+        val zoomIn = ratio >= ZOOM_IN_RATIO && currentColumns > minColumns
+        val zoomOut = ratio <= ZOOM_OUT_RATIO && currentColumns < maxColumns
+        return when {
+            zoomIn -> (currentColumns - 1).coerceAtLeast(minColumns)
+            zoomOut -> (currentColumns + 1).coerceAtMost(maxColumns)
+            else -> null
+        }
+    }
+}
+
+@Stable
+class PinchColumnZoomState(
+    val displayColumns: Int,
+    val gestureModifier: Modifier,
+    val visualModifier: Modifier
+)
+
+/**
+ * 可复用的网格双指缩放列数控制器（用于媒体库方格视图 2–4 列，以及文件夹/我的组合/书签详情页 3–12 列）：
+ * 捏合阈值、死区、橡皮筋阻尼、单次 ±1 列提交、480ms SmoothDecelerate 切列缓动与松手弹簧回弹均与时间轴完全一致。
+ */
+@Composable
+fun rememberPinchColumnZoom(
+    columns: Int,
+    minColumns: Int,
+    maxColumns: Int,
+    enabled: Boolean = true,
+    onColumnsCommit: (Int) -> Unit,
+    onPinchingChange: (Boolean) -> Unit = {}
+): PinchColumnZoomState {
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    var displayColumns by remember(minColumns, maxColumns) {
+        mutableIntStateOf(columns.coerceIn(minColumns, maxColumns))
+    }
+    var pinching by remember { mutableStateOf(false) }
+    var committedVisual by remember { mutableStateOf(false) }
+    var livePinchScale by remember { mutableFloatStateOf(1f) }
+    val settleScale = remember { Animatable(1f) }
+    val settleAlpha = remember { Animatable(1f) }
+    var pinchPivotX by remember { mutableFloatStateOf(0.5f) }
+    var pinchPivotY by remember { mutableFloatStateOf(0.35f) }
+
+    val latestDisplayColumns by rememberUpdatedState(displayColumns)
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestOnCommit by rememberUpdatedState(onColumnsCommit)
+    val latestOnPinching by rememberUpdatedState(onPinchingChange)
+
+    LaunchedEffect(columns, minColumns, maxColumns) {
+        val next = columns.coerceIn(minColumns, maxColumns)
+        if (!pinching && next != displayColumns) {
+            displayColumns = next
+        }
+    }
+
+    val visualModifier = Modifier.graphicsLayer {
+        val useLive = pinching && !committedVisual
+        val s = if (useLive) livePinchScale else settleScale.value
+        val a = if (useLive) 1f else settleAlpha.value
+        if (s != 1f) {
+            scaleX = s
+            scaleY = s
+            transformOrigin = TransformOrigin(pinchPivotX, pinchPivotY)
+        }
+        if (a != 1f) {
+            alpha = a
+        }
+    }
+
+    val gestureModifier = Modifier.pointerInput(minColumns, maxColumns) {
+        val deadzonePx = 16.dp.toPx()
+        val minSpanDeltaPx = 40.dp.toPx()
+
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var multi = false
+            var gestureStartSpan = 0f
+            var deadzoneCleared = false
+            var gestureCommitted = false
+            var prevPointerCount = 0
+
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                val pressedChanges = event.changes.filter { it.pressed }
+                val count = pressedChanges.size
+                if (count >= 2 && latestEnabled) {
+                    val p0 = pressedChanges[0].position
+                    val p1 = pressedChanges[1].position
+                    val currentSpan = hypot(p1.x - p0.x, p1.y - p0.y)
+
+                    if (!multi) {
+                        multi = true
+                        pinching = true
+                        committedVisual = false
+                        latestOnPinching(true)
+                        gestureStartSpan = currentSpan
+                        deadzoneCleared = false
+                        gestureCommitted = false
+                        val avgX = (p0.x + p1.x) * 0.5f
+                        val avgY = (p0.y + p1.y) * 0.5f
+                        if (size.width > 0) pinchPivotX = (avgX / size.width).coerceIn(0.15f, 0.85f)
+                        if (size.height > 0) pinchPivotY = (avgY / size.height).coerceIn(0.15f, 0.85f)
+                        livePinchScale = 1f
+                        scope.launch {
+                            settleScale.snapTo(1f)
+                            settleAlpha.snapTo(1f)
+                        }
+                    } else if (!gestureCommitted && count != prevPointerCount) {
+                        gestureStartSpan = currentSpan
+                    }
+
+                    val absSpanDelta = abs(currentSpan - gestureStartSpan)
+                    if (!gestureCommitted) {
+                        if (!deadzoneCleared && absSpanDelta >= deadzonePx) {
+                            deadzoneCleared = true
+                        }
+                        val safeBase = gestureStartSpan.coerceAtLeast(1f)
+                        val ratio = (currentSpan / safeBase).coerceIn(0.25f, 4f)
+                        val curCols = latestDisplayColumns
+                        livePinchScale = PinchColumnMath.computeRubberBandScale(
+                            ratio = ratio,
+                            currentColumns = curCols,
+                            minColumns = minColumns,
+                            maxColumns = maxColumns,
+                            deadzoneCleared = deadzoneCleared
+                        )
+                        if (deadzoneCleared) {
+                            val target = PinchColumnMath.resolveCommitTarget(
+                                ratio = ratio,
+                                absSpanDeltaPx = absSpanDelta,
+                                minSpanDeltaPx = minSpanDeltaPx,
+                                currentColumns = curCols,
+                                minColumns = minColumns,
+                                maxColumns = maxColumns
+                            )
+                            if (target != null) {
+                                val zoomIn = target < curCols
+                                gestureCommitted = true
+                                committedVisual = true
+                                livePinchScale = 1f
+                                displayColumns = target
+                                latestOnCommit(target)
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val fromScale = if (zoomIn) 0.93f else 1.07f
+                                scope.launch {
+                                    settleScale.snapTo(fromScale)
+                                    settleAlpha.snapTo(0.86f)
+                                    val animSpec = Motion.smooth<Float>(Motion.LONG)
+                                    launch { settleScale.animateTo(1f, animSpec) }
+                                    launch { settleAlpha.animateTo(1f, animSpec) }
+                                }
+                            }
+                        }
+                    }
+                    event.changes.forEach { it.consume() }
+                } else if (multi) {
+                    event.changes.forEach { it.consume() }
+                }
+                prevPointerCount = count
+            } while (event.changes.any { it.pressed })
+
+            if (multi) {
+                val endScale = livePinchScale
+                pinching = false
+                latestOnPinching(false)
+                livePinchScale = 1f
+                if (!gestureCommitted) {
+                    scope.launch {
+                        settleScale.snapTo(endScale)
+                        settleAlpha.snapTo(1f)
+                        settleScale.animateTo(
+                            targetValue = 1f,
+                            animationSpec = Motion.gentleSpring()
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    return remember(displayColumns, gestureModifier, visualModifier) {
+        PinchColumnZoomState(displayColumns, gestureModifier, visualModifier)
+    }
+}
 
 /** 网格里的一项：日期组头或媒体格子 */
 sealed interface GridEntry {
@@ -123,20 +404,41 @@ sealed interface GridEntry {
     data class Cell(val item: MediaItem, val index: Int) : GridEntry
 }
 
+/** 分组用的月序号（同一年月返回值相同），纯数值计算避免 Calendar 分配 */
+private fun monthKey(ms: Long): Long {
+    if (ms <= 0L) return 0L
+    val d = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+    return d.year * 12L + (d.monthValue - 1)
+}
+
 /**
- * 把分页结果按「天」切成组头 + 格子。
+ * 把分页结果按「天」或「月」（9–12 列高密度模式）切成组头 + 格子。
  * 用 timelineTime（拍摄时间缺失时退回添加时间），避免出现 1970 年的组。
  */
-fun buildGridEntries(items: List<MediaItem>): List<GridEntry> {
+fun buildGridEntries(
+    items: List<MediaItem>,
+    groupByMonth: Boolean = false,
+    unknownDateLabel: String = "Unknown date"
+): List<GridEntry> {
     if (items.isEmpty()) return emptyList()
     val out = ArrayList<GridEntry>(items.size + 32)
     var runStart = 0
     while (runStart < items.size) {
-        val day = Fmt.dayKey(items[runStart].timelineTime)
+        val t0 = items[runStart].timelineTime
+        val gKey = if (groupByMonth) monthKey(t0) else Fmt.dayKey(t0)
         var end = runStart
-        while (end < items.size && Fmt.dayKey(items[end].timelineTime) == day) end++
-        val label = if (items[runStart].timelineTime <= 0) "未知日期" else Fmt.day(items[runStart].timelineTime)
-        out += GridEntry.Header("h-$day", label, end - runStart, Fmt.yearOf(items[runStart].timelineTime))
+        while (end < items.size) {
+            val k = if (groupByMonth) monthKey(items[end].timelineTime) else Fmt.dayKey(items[end].timelineTime)
+            if (k != gKey) break
+            end++
+        }
+        val label = when {
+            t0 <= 0 -> unknownDateLabel
+            groupByMonth -> Fmt.month(t0)
+            else -> Fmt.day(t0)
+        }
+        val headerKey = if (groupByMonth) "hm-$gKey" else "h-$gKey"
+        out += GridEntry.Header(headerKey, label, end - runStart, Fmt.yearOf(t0))
         for (i in runStart until end) out += GridEntry.Cell(items[i], i)
         runStart = end
     }
@@ -146,27 +448,21 @@ fun buildGridEntries(items: List<MediaItem>): List<GridEntry> {
 /**
  * 增量构建分组：旧条目直接复用，只把"最后一个日期组及其之后"重算。
  *
- * 不这么做的话，每次翻页都要对已加载的几千条重新算一遍日期，
- * 滚动中掉帧几乎全部来自这里（实测 p50 从 32ms 掉到 90ms+）。
- *
- * 注意下标：old 里的位置是"条目下标"（含组头），all 里的是"媒体下标"。
- * 旧实现把 lastHeader+1（条目下标）当成媒体下标去重算，每追加一页就丢掉
- * "已加载组头数"那么多张照片（12000 张的库实测丢 1822 张），所以必须从
- * 最后一组第一个格子的 Cell.index 重新开始。
- *
  * @return 新条目，以及是否退化成了全量重建（日志用）
  */
 private fun appendGridEntries(
     old: List<GridEntry>,
     oldCount: Int,
-    all: List<MediaItem>
+    all: List<MediaItem>,
+    groupByMonth: Boolean = false,
+    unknownDateLabel: String = "Unknown date"
 ): Pair<List<GridEntry>, Boolean> {
     if (all.isEmpty()) return emptyList<GridEntry>() to false
-    if (old.isEmpty() || oldCount <= 0 || all.size < oldCount) return buildGridEntries(all) to true
+    if (old.isEmpty() || oldCount <= 0 || all.size < oldCount) return buildGridEntries(all, groupByMonth, unknownDateLabel) to true
     val lastHeader = old.indexOfLast { it is GridEntry.Header }
-    if (lastHeader < 0) return buildGridEntries(all) to true
+    if (lastHeader < 0) return buildGridEntries(all, groupByMonth, unknownDateLabel) to true
     val firstCellOfLastGroup = old.getOrNull(lastHeader + 1) as? GridEntry.Cell
-        ?: return buildGridEntries(all) to true
+        ?: return buildGridEntries(all, groupByMonth, unknownDateLabel) to true
     val runFrom = firstCellOfLastGroup.index
     // 只支持"尾部追加"：如果头部被插入/替换（prepend、刷新），旧条目的下标全都错了，老实全量重建
     val firstOld = old.getOrNull(1) as? GridEntry.Cell
@@ -174,18 +470,28 @@ private fun appendGridEntries(
         all[runFrom].key != firstCellOfLastGroup.item.key ||
         (firstOld != null && all.getOrNull(firstOld.index)?.key != firstOld.item.key)
     ) {
-        return buildGridEntries(all) to true
+        return buildGridEntries(all, groupByMonth, unknownDateLabel) to true
     }
 
     val out = ArrayList<GridEntry>(all.size + all.size / 4 + 32)
     out.addAll(old.subList(0, lastHeader))
     var runStart = runFrom
     while (runStart < all.size) {
-        val day = Fmt.dayKey(all[runStart].timelineTime)
+        val t0 = all[runStart].timelineTime
+        val gKey = if (groupByMonth) monthKey(t0) else Fmt.dayKey(t0)
         var end = runStart
-        while (end < all.size && Fmt.dayKey(all[end].timelineTime) == day) end++
-        val label = if (all[runStart].timelineTime <= 0) "未知日期" else Fmt.day(all[runStart].timelineTime)
-        out += GridEntry.Header("h-$day", label, end - runStart, Fmt.yearOf(all[runStart].timelineTime))
+        while (end < all.size) {
+            val k = if (groupByMonth) monthKey(all[end].timelineTime) else Fmt.dayKey(all[end].timelineTime)
+            if (k != gKey) break
+            end++
+        }
+        val label = when {
+            t0 <= 0 -> unknownDateLabel
+            groupByMonth -> Fmt.month(t0)
+            else -> Fmt.day(t0)
+        }
+        val headerKey = if (groupByMonth) "hm-$gKey" else "h-$gKey"
+        out += GridEntry.Header(headerKey, label, end - runStart, Fmt.yearOf(t0))
         for (i in runStart until end) out += GridEntry.Cell(all[i], i)
         runStart = end
     }
@@ -235,26 +541,38 @@ fun MediaGrid(
     gridState: LazyGridState = rememberLazyGridState(),
     contentPadding: PaddingValues = PaddingValues(2.dp),
     showHeaders: Boolean = true,
-    /** 超过这个数量才显示右侧快速滚动条 */
+    /** 按月分组（9–12 列高密度视图自动开启，组头显示「2026年11月  N」） */
+    groupByMonth: Boolean = false,
+    /** 兼容保留参数（2.3.0 起滚动条按内容是否超出屏幕自动显隐，不再受固定条数限制） */
+    @Suppress("UNUSED_PARAMETER")
     fastScrollThreshold: Int = 50,
+    /** 多选模式下点击格子的可选拦截回调（服务 R4-6 范围连选）；未传时默认 selection.toggle */
+    onSelectClick: ((index: Int, item: MediaItem) -> Unit)? = null,
+    /** 可选施加在内部网格上的手势/视觉变换修饰符（不影响右侧滚动条） */
+    pinchModifier: Modifier = Modifier,
+    /** 可选顶置通栏头部内容（如「我的组合」内嵌媒体库单行区域）；存在时即使直属媒体为空也展示网格 */
+    topHeaderContent: (@Composable () -> Unit)? = null,
     emptyContent: @Composable () -> Unit = {}
 ) {
     val list = items.itemSnapshotList.items
+    val unknownDateLabel = LocalContext.current.getString(R.string.unknown_date)
     val entriesCache = remember { EntriesCache() }
-    // 只在"页数/尾项"变化时增量重建条目，避免每帧 O(n) 重算
+    // 只在"页数/尾项/分组模式"变化时增量重建条目，避免每帧 O(n) 重算
     val lastKey = list.lastOrNull()?.key
-    val entries = remember(items.itemCount, lastKey, showHeaders) {
+    val entries = remember(items.itemCount, lastKey, showHeaders, groupByMonth, unknownDateLabel) {
         val started = if (AppLog.verbose) SystemClock.elapsedRealtime() else 0L
         val (built, full) = if (!showHeaders) {
             list.mapIndexed { i, m -> GridEntry.Cell(m, i) } to true
+        } else if (entriesCache.groupByMonth != groupByMonth) {
+            buildGridEntries(list, groupByMonth, unknownDateLabel) to true
         } else {
-            appendGridEntries(entriesCache.entries, entriesCache.count, list)
+            appendGridEntries(entriesCache.entries, entriesCache.count, list, groupByMonth, unknownDateLabel)
         }
         if (AppLog.verbose) {
             val headers = built.count { it is GridEntry.Header }
             AppLog.d(
                 "[Grid] rebuild n=${built.size} took=${SystemClock.elapsedRealtime() - started}ms " +
-                    "items=${list.size} cells=${built.size - headers} headers=$headers fallbackFull=$full"
+                    "items=${list.size} cells=${built.size - headers} headers=$headers byMonth=$groupByMonth fallbackFull=$full"
             )
         }
         built
@@ -262,20 +580,30 @@ fun MediaGrid(
     // 复用本次结果，下一页到来时只需重排"最后一个日期组"
     entriesCache.entries = entries
     entriesCache.count = items.itemCount
+    entriesCache.groupByMonth = groupByMonth
 
+    val compact = columns >= 9
     val density = LocalDensity.current
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val thumbPx = with(density) {
-        ((screenWidthDp.dp - 4.dp) / columns).toPx().roundToInt().coerceIn(120, 720)
+    val thumbPx = when {
+        columns >= 10 -> 96
+        columns == 9 -> 128
+        else -> with(density) {
+            ((screenWidthDp.dp - 4.dp) / columns).toPx().roundToInt().coerceIn(96, 720)
+        }
     }
 
     // 回调走 rememberUpdatedState：格子里的 lambda 只随格子本身变化，父级重组时格子可以跳过
     val latestOnOpen by rememberUpdatedState(onOpen)
+    val latestOnSelectClick by rememberUpdatedState(onSelectClick)
     val latestEntries by rememberUpdatedState(entries)
+
+    val hasTopHeader = topHeaderContent != null
+    val headerOffset = if (hasTopHeader) 1 else 0
 
     // 预取：可见范围（条目下标）→ 最近的格子（媒体下标）→ items.get()。
     // 每次可见范围或条目数变化都发一次，交给 Paging 的 prefetchDistance 判断要不要加载。
-    LaunchedEffect(gridState, items) {
+    LaunchedEffect(gridState, items, headerOffset) {
         var lastHitEnd = false
         var sentFirst = -1
         var sentLast = -1
@@ -289,8 +617,8 @@ fun MediaGrid(
             if (s.itemCount <= 0 || s.last < 0) return@collect
             val e = latestEntries
             if (e.isEmpty()) return@collect
-            val lastCell = cellAtOrBefore(e, s.last)
-            val firstCell = cellAtOrAfter(e, s.first)
+            val lastCell = cellAtOrBefore(e, (s.last - headerOffset).coerceAtLeast(0))
+            val firstCell = cellAtOrAfter(e, (s.first - headerOffset).coerceAtLeast(0))
             // 只在映射后的媒体下标变化时才发 hint：滚动中每帧都 get() 会让 Paging 在主线程上空转
             val f = firstCell?.index ?: -1
             val l = lastCell?.index ?: -1
@@ -311,6 +639,54 @@ fun MediaGrid(
         }
     }
 
+    // 视口前后智能预加载（需求 #21 + R4-3 适配 12 列高密度）
+    val prefetchContext = LocalContext.current
+    val prefetchLoader = remember(prefetchContext) { GridThumbLoader.get(prefetchContext) }
+    val thumbBucket = ThumbnailFetcher.bucket(thumbPx, thumbPx)
+    val aheadBatch = (columns * 16).coerceIn(48, 120)
+    val behindBatch = (columns * 6).coerceIn(18, 48)
+    LaunchedEffect(gridState, thumbPx, thumbBucket, aheadBatch, headerOffset) {
+        var prevFirst = 0
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val first = info.visibleItemsInfo.firstOrNull()?.index ?: -1
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            Triple(first, last, gridState.isScrollInProgress)
+        }.distinctUntilChanged().collectLatest { (first, last, scrolling) ->
+            if (last < 0) return@collectLatest
+            val e = latestEntries
+            if (e.isEmpty()) return@collectLatest
+            val adjFirst = (first - headerOffset).coerceAtLeast(0)
+            val adjLast = (last - headerOffset).coerceAtLeast(0)
+            val down = adjFirst >= prevFirst
+            prevFirst = adjFirst
+            if (scrolling) delay(35)
+            val near = collectEntriesForPrefetch(
+                entries = e,
+                firstRow = adjFirst,
+                lastRow = adjLast,
+                ahead = if (down) aheadBatch else behindBatch,
+                behind = if (down) behindBatch else aheadBatch,
+                bucket = thumbBucket
+            )
+            ThumbPrefetcher.prefetchToMemoryAndDisk(prefetchContext, prefetchLoader, near, thumbPx)
+            if (!scrolling) {
+                delay(450)
+                val farStart = if (down) adjLast + 49 else (adjFirst - 108).coerceAtLeast(0)
+                val farEnd = if (down) (adjLast + 120).coerceAtMost(e.lastIndex) else (adjFirst - 49).coerceAtLeast(-1)
+                if (farStart <= farEnd) {
+                    val far = ArrayList<Pair<MediaItem, String>>(64)
+                    for (idx in farStart..farEnd) {
+                        val cell = e.getOrNull(idx) as? GridEntry.Cell ?: continue
+                        if (!cell.item.isAudio) far += cell.item to thumbCacheKey(cell.item, thumbBucket)
+                        if (far.size >= 60) break
+                    }
+                    ThumbPrefetcher.warmupDiskOnly(prefetchContext, prefetchLoader, far, thumbPx)
+                }
+            }
+        }
+    }
+
     var chipLabel by remember { mutableStateOf("") }
     var chipY by remember { mutableFloatStateOf(0f) }
     var chipTick by remember { mutableIntStateOf(0) }
@@ -324,21 +700,86 @@ fun MediaGrid(
     }
 
     val appendLoading by remember(items) { derivedStateOf { items.loadState.append is LoadState.Loading } }
+    // Req #2：防止 Paging3 首帧 refresh 默认为 NotLoading(endOfPaginationReached=false) 时闪现 1 帧 EmptyState
+    var refreshSeenLoading by remember(items) { mutableStateOf(false) }
+    var refreshGraceElapsed by remember(items) { mutableStateOf(false) }
+    var showInitialSpinner by remember(items) { mutableStateOf(false) }
+    val refreshState = items.loadState.refresh
+    LaunchedEffect(items, refreshState, items.itemCount) {
+        if (refreshState is LoadState.Loading) {
+            refreshSeenLoading = true
+            if (items.itemCount == 0 && !showInitialSpinner) {
+                delay(120L)
+                if (items.itemCount == 0 && items.loadState.refresh is LoadState.Loading) {
+                    showInitialSpinner = true
+                }
+            }
+        } else {
+            showInitialSpinner = false
+            if (items.itemCount == 0 && !refreshSeenLoading && !refreshGraceElapsed) {
+                delay(140L)
+                refreshGraceElapsed = true
+            }
+        }
+    }
+    val emptyConfirmed = !hasTopHeader &&
+        items.itemCount == 0 &&
+        entries.isEmpty() &&
+        refreshState is LoadState.NotLoading &&
+        (refreshState.endOfPaginationReached || refreshSeenLoading || refreshGraceElapsed)
+
+    var prevFallbackCount by remember { mutableIntStateOf(items.itemCount) }
+    LaunchedEffect(items.itemCount, columns) {
+        val cur = items.itemCount
+        if (prevFallbackCount > 0 && cur < prevFallbackCount && !gridState.isScrollInProgress) {
+            AppLog.i("[Anim] fallback_grid_delete oldCount=$prevFallbackCount newCount=$cur cols=$columns")
+        }
+        prevFallbackCount = cur
+    }
 
     Box(modifier.fillMaxSize()) {
-        if (items.itemCount == 0 && items.loadState.refresh is LoadState.NotLoading && entries.isEmpty()) {
+        if (emptyConfirmed) {
             // 内容铺在半透明栏位下面：空状态要让开栏位
             Box(Modifier.fillMaxSize().padding(contentPadding)) { emptyContent() }
-        } else {
+        } else if (hasTopHeader || items.itemCount > 0 || entries.isNotEmpty()) {
             com.agallary.ui.theme.ReportGlassScrolling(gridState)
+            LaunchedEffect(gridState) {
+                var reported = false
+                try {
+                    snapshotFlow { gridState.isScrollInProgress }
+                        .distinctUntilChanged()
+                        .collect { scrolling ->
+                            if (scrolling && !reported) {
+                                ActiveLoadCoordinator.beginScrolling()
+                                reported = true
+                            } else if (!scrolling && reported) {
+                                ActiveLoadCoordinator.endScrolling()
+                                reported = false
+                            }
+                        }
+                } finally {
+                    if (reported) ActiveLoadCoordinator.endScrolling()
+                }
+            }
+            val cellGap = if (compact) 1.dp else 2.dp
+            val reduce = LocalGlass.current.reduceMotion
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
                 state = gridState,
                 contentPadding = contentPadding,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.fillMaxSize()
+                horizontalArrangement = Arrangement.spacedBy(cellGap),
+                verticalArrangement = Arrangement.spacedBy(cellGap),
+                modifier = Modifier.fillMaxSize().then(pinchModifier)
             ) {
+                if (topHeaderContent != null) {
+                    item(
+                        key = "__top_header__",
+                        span = { GridItemSpan(maxLineSpan) },
+                        contentType = "top_header"
+                    ) {
+                        topHeaderContent()
+                    }
+                }
                 items(
                     count = entries.size,
                     key = { i ->
@@ -351,17 +792,30 @@ fun MediaGrid(
                     contentType = { i ->
                         when (val e = entries[i]) {
                             is GridEntry.Header -> "header"
-                            is GridEntry.Cell -> if (e.item.isVideo) "video" else "image"
+                            is GridEntry.Cell -> when {
+                                e.item.isAudio -> "audio"
+                                e.item.isVideo -> "video"
+                                else -> "image"
+                            }
                         }
                     }
                 ) { i ->
+                    val itemAnimMod = Modifier.animateItem(
+                        fadeInSpec = Motion.enter(if (reduce) Motion.SHORT else Motion.MEDIUM),
+                        placementSpec = Motion.timelineMoveSpec(reduce),
+                        fadeOutSpec = tween(Motion.SHORT, easing = Motion.EmphasizedAccelerate)
+                    )
                     when (val entry = entries[i]) {
-                        is GridEntry.Header -> DayHeader(entry)
+                        is GridEntry.Header -> DayHeader(entry, modifier = itemAnimMod)
                         is GridEntry.Cell -> {
                             val onClick = remember(entry.item.key, entry.index) {
                                 {
-                                    if (selection.active) selection.toggle(entry.item)
-                                    else latestOnOpen(entry.index)
+                                    if (selection.active) {
+                                        latestOnSelectClick?.invoke(entry.index, entry.item)
+                                            ?: selection.toggle(entry.item)
+                                    } else {
+                                        latestOnOpen(entry.index)
+                                    }
                                 }
                             }
                             val onLongClick = remember(entry.item.key) { { selection.enter(entry.item) } }
@@ -369,8 +823,10 @@ fun MediaGrid(
                                 item = entry.item,
                                 selection = selection,
                                 thumbSize = thumbPx,
+                                compact = compact,
                                 onClick = onClick,
-                                onLongClick = onLongClick
+                                onLongClick = onLongClick,
+                                modifier = itemAnimMod
                             )
                         }
                     }
@@ -378,7 +834,7 @@ fun MediaGrid(
             }
         }
 
-        if (items.itemCount == 0 && items.loadState.refresh is LoadState.Loading) {
+        if (showInitialSpinner && items.itemCount == 0 && items.loadState.refresh is LoadState.Loading) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
             }
@@ -397,9 +853,19 @@ fun MediaGrid(
 
         ScrubChip(chipLabel, chipY, contentPadding.calculateTopPadding() + 12.dp, Modifier.align(Alignment.TopEnd))
 
-        if (entries.size > fastScrollThreshold) {
+        val totalGridItems = entries.size + headerOffset
+        val canScrollGrid by remember(gridState, totalGridItems) {
+            derivedStateOf {
+                FastScrollerMath.shouldShowScroller(
+                    canScrollForward = gridState.canScrollForward,
+                    canScrollBackward = gridState.canScrollBackward,
+                    totalItems = totalGridItems
+                )
+            }
+        }
+        if (canScrollGrid) {
             // 年份分界：每个年份第一条记录在列表中的位置。上万条目的遍历放到后台线程算。
-            val yearMarks by produceState(initialValue = emptyList<Pair<Float, Int>>(), entries) {
+            val yearMarks by produceState(initialValue = immutableListOf<Pair<Float, Int>>(), entries) {
                 value = withContext(Dispatchers.Default) {
                     val marks = ArrayList<Pair<Float, Int>>()
                     var lastYear = Int.MIN_VALUE
@@ -410,15 +876,16 @@ fun MediaGrid(
                             if (e.year > 0) marks += (i.toFloat() / denom) to e.year
                         }
                     }
-                    marks
+                    marks.toImmutableList()
                 }
             }
             FastScroller(
-                rowCount = entries.size,
+                rowCount = totalGridItems,
                 yearMarks = yearMarks,
                 labelAt = { index ->
-                    when (val e = latestEntries.getOrNull(index)) {
-                        is GridEntry.Header -> if (e.year > 0) "${e.year}年" else "未知"
+                    val entryIdx = (index - headerOffset).coerceAtLeast(0)
+                    when (val e = latestEntries.getOrNull(entryIdx)) {
+                        is GridEntry.Header -> if (e.year > 0) prefetchContext.getString(R.string.year_label, e.year) else prefetchContext.getString(R.string.unknown)
                         is GridEntry.Cell -> Fmt.year(e.item.timelineTime)
                         null -> ""
                     }
@@ -444,12 +911,14 @@ fun MediaGrid(
 }
 
 /**
- * 时间流网格（索引版面驱动）。
+ * 时间流网格（索引版面驱动 + 整行单 Canvas 批量绘制，1.5.2 性能架构）：
  *
- * 与 [MediaGrid] 的区别：条目不再由"已加载的列表"推出，而是由 [TimelineLayout]（按天直方图）决定，
- * 冷启动第一帧就有全部组头和格子位置（2021 年也在），未加载的格子画占位色块；
- * 访问 items[位置] 本身就是 Paging 的加载提示，远处的位置由 jumping 直接跳读，不需要自定义预取。
- * 快速滚动条的年份刻度和气泡文字也来自版面，拖到底立刻是最早的年份。
+ * 1. 每行（3–12 列统一）打包为 1 个 `LazyVerticalGrid(GridCells.Fixed(1))` 条目：
+ *    12 列下每屏子组合数由 312 骤降至 ~26（直降 12 倍），零 per-cell `LaunchedEffect` / `pointerInput` / `semantics`；
+ * 2. 每行内仅 1 个 `drawBehind` + 复用 `AndroidRect`/`AndroidPaint` 原生 `drawBitmap`，绘制期零对象分配；
+ * 3. 顶层单协程批量监听可见行，优先直查内存缓存与 12 路 `thumbs_v2` 本地磁盘通道（绕过 Coil 请求构造），
+ *    高速甩动期间跳过慢速系统 IPC 防雪崩，停稳瞬间补齐并温和预加载前后视口；
+ * 4. 10–12 列自动走 96px 微缩略图档（RGB_565 单张仅 18KB，内存可常驻 4,000+ 张）。
  */
 @Composable
 fun TimelineGrid(
@@ -462,14 +931,198 @@ fun TimelineGrid(
     gridState: LazyGridState = rememberLazyGridState(),
     contentPadding: PaddingValues = PaddingValues(2.dp),
     fastScrollThreshold: Int = 40,
+    /** 多选模式下点击格子的可选拦截回调（服务 R4-6 跨页索引区间连选）；未传时默认 selection.toggle */
+    onSelectClick: ((position: Int, item: MediaItem) -> Unit)? = null,
+    /** 可选施加在内部网格上的手势/视觉变换修饰符（不影响右侧滚动条） */
+    pinchModifier: Modifier = Modifier,
+    /** 用于隔离筛选切换（如 ALL <-> VISUAL），切换时重置快照避免跨筛选误触删除动画 */
+    snapshotKey: String = "",
+    /** 查看器遮挡期间暂缓启动过渡，待查看器退出动画开始瞬间同步播放 */
+    isOccluded: Boolean = false,
     emptyContent: @Composable () -> Unit = {}
 ) {
+    val compact = columns >= 9
+    val cellGap = if (compact) 1.dp else 2.dp
     val density = LocalDensity.current
+    val layoutDir = LocalLayoutDirection.current
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val thumbPx = with(density) {
-        ((screenWidthDp.dp - 4.dp) / columns).toPx().roundToInt().coerceIn(120, 720)
+    val horizontalPadDp = contentPadding.calculateStartPadding(layoutDir) + contentPadding.calculateEndPadding(layoutDir)
+    val rowHeightDp = remember(screenWidthDp, horizontalPadDp, columns, cellGap) {
+        ((screenWidthDp.dp - horizontalPadDp - cellGap * (columns - 1)) / columns).coerceAtLeast(24.dp)
     }
+    val thumbPx = when {
+        columns >= 10 -> 96
+        columns == 9 -> 128
+        else -> with(density) {
+            ((screenWidthDp.dp - 4.dp) / columns).toPx().roundToInt().coerceIn(96, 720)
+        }
+    }
+    val packed = remember(layout, columns) { layout.packedFor(columns) }
     val latestOnOpen by rememberUpdatedState(onOpen)
+    val latestOnSelectClick by rememberUpdatedState(onSelectClick)
+    val latestPacked by rememberUpdatedState(packed)
+    val latestIsOccluded by rememberUpdatedState(isOccluded)
+
+    val context = LocalContext.current
+    val loader = remember(context) { GridThumbLoader.get(context) }
+    val thumbBucket = ThumbnailFetcher.bucket(thumbPx, thumbPx)
+    val rowRedraws = remember { RowRedrawRegistry() }
+    val rowPaints = rememberRowDrawPaints(density, compact)
+    val thumbCacheEpoch by Thumbnails.cacheEpoch.collectAsState()
+
+    // 顶层唯一可见行批量加载与预热协程：取代 312 个 per-cell LaunchedEffect，滑出即刻取消旧批次防雪崩；
+    // 监听 Thumbnails.cacheEpoch：清空所有缩略图后立即自动重建当前可见行，杜绝空白格
+    LaunchedEffect(gridState, items, packed, thumbPx, thumbBucket, columns, thumbCacheEpoch) {
+        var prevFirst = 0
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val first = info.visibleItemsInfo.firstOrNull()?.index ?: -1
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val p = latestPacked
+            val cnt = items.itemCount
+            // 采样首尾可见媒体行及中间已填充条数，确保 Paging 占位符逐步解析时立刻触发缩略图批量加载
+            var headKey: String? = null
+            var tailKey: String? = null
+            var loadedCount = 0
+            if (first >= 0 && last >= first && cnt > 0 && p.packedRowCount > 0) {
+                val lo = first.coerceIn(0, p.packedRowCount - 1)
+                val hi = last.coerceIn(lo, p.packedRowCount - 1)
+                for (r in lo..hi) {
+                    if (!p.isHeader(r)) {
+                        val sp = p.mediaRowStartPos(r)
+                        val rc = p.mediaRowCount(r)
+                        for (c in 0 until rc) {
+                            val pos = sp + c
+                            if (pos >= cnt) break
+                            val item = items.peek(pos)
+                            if (item != null) {
+                                loadedCount++
+                                if (headKey == null) headKey = item.key
+                                tailKey = item.key
+                            }
+                        }
+                    }
+                }
+            }
+            VisibleRowBatchSignal(first, last, gridState.isScrollInProgress, cnt, headKey, tailKey, loadedCount = loadedCount)
+        }.distinctUntilChanged().collectLatest { sig ->
+            val p = latestPacked
+            val cnt = sig.itemCount
+            if (sig.last < 0 || p.packedRowCount <= 0 || cnt <= 0) return@collectLatest
+            val lo = sig.first.coerceIn(0, p.packedRowCount - 1)
+            val hi = sig.last.coerceIn(lo, p.packedRowCount - 1)
+            val down = lo >= prevFirst
+            prevFirst = lo
+            // 活跃滚动期间仅走内存+本地磁盘极速通道，停稳瞬间由 collectLatest 立即补齐未缓存项，避免双核滑屏抢占 CPU
+            val diskOnlyWhileScrolling = sig.scrolling
+            rowRedraws.pruneOutside(lo - 32, hi + 32)
+
+            // 1. 屏幕可见行优先：直接走内存/本地 thumbs_v3/v2 极速通道
+            val visibleTasks = ArrayList<RowThumbTask>((hi - lo + 1) * columns)
+            for (r in lo..hi) {
+                if (p.isHeader(r)) continue
+                val startPos = p.mediaRowStartPos(r)
+                val rowCnt = p.mediaRowCount(r)
+                for (c in 0 until rowCnt) {
+                    val pos = startPos + c
+                    if (pos >= cnt) break
+                    val item = items.peek(pos) ?: continue
+                    if (item.isAudio) continue
+                    val key = Thumbnails.cacheKey(item, thumbBucket)
+                    if (GridThumbBatchLoader.peekMemory(loader, key) != null) continue
+                    if (GridThumbBatchLoader.isKnownFailed(key)) continue
+                    visibleTasks += RowThumbTask(r, item, key)
+                }
+            }
+            if (visibleTasks.isNotEmpty()) {
+                val workerCount = DevicePerfTier.cores().coerceIn(2, 6).coerceAtMost(visibleTasks.size)
+                val nextIdx = AtomicInteger(0)
+                val dirtyRows = Collections.synchronizedSet(HashSet<Int>())
+                val flushIntervalMs = if (sig.scrolling) 32L else 16L
+                coroutineScope {
+                    val flushJob = launch {
+                        while (true) {
+                            delay(flushIntervalMs)
+                            if (dirtyRows.isNotEmpty()) {
+                                val batch = synchronized(dirtyRows) {
+                                    if (dirtyRows.isEmpty()) emptyList()
+                                    else dirtyRows.toList().also { dirtyRows.clear() }
+                                }
+                                if (batch.isNotEmpty()) {
+                                    withContext(Dispatchers.Main.immediate) {
+                                        for (rowIdx in batch) rowRedraws.notifyRow(rowIdx)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    try {
+                        val workers = ArrayList<kotlinx.coroutines.Job>(workerCount)
+                        repeat(workerCount) {
+                            workers += launch(Dispatchers.Default) {
+                                while (true) {
+                                    val i = nextIdx.getAndIncrement()
+                                    if (i >= visibleTasks.size) break
+                                    val t = visibleTasks[i]
+                                    val changed = GridThumbBatchLoader.loadOne(
+                                        context = context,
+                                        loader = loader,
+                                        item = t.item,
+                                        cacheKey = t.cacheKey,
+                                        thumbPx = thumbPx,
+                                        diskOnly = diskOnlyWhileScrolling
+                                    )
+                                    if (changed) {
+                                        dirtyRows.add(t.packedRow)
+                                    }
+                                }
+                            }
+                        }
+                        for (w in workers) w.join()
+                    } finally {
+                        flushJob.cancel()
+                        val remaining = synchronized(dirtyRows) {
+                            if (dirtyRows.isEmpty()) emptyList()
+                            else dirtyRows.toList().also { dirtyRows.clear() }
+                        }
+                        if (remaining.isNotEmpty()) {
+                            withContext(Dispatchers.Main.immediate) {
+                                for (rowIdx in remaining) rowRedraws.notifyRow(rowIdx)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. 停稳后才做前后视口预加载与远处仅落盘预热，避免甩动期抢占 CPU/IO
+            if (!sig.scrolling) {
+                delay(30)
+                val aheadCount = (columns * 8).coerceIn(36, 96)
+                val behindCount = (columns * 3).coerceIn(12, 36)
+                val near = collectPackedForPrefetch(
+                    packed = p,
+                    items = items,
+                    firstPackedRow = lo,
+                    lastPackedRow = hi,
+                    ahead = if (down) aheadCount else behindCount,
+                    behind = if (down) behindCount else aheadCount,
+                    bucket = thumbBucket
+                )
+                ThumbPrefetcher.prefetchToMemoryAndDisk(context, loader, near, thumbPx)
+
+                delay(400)
+                val far = collectPackedFarDiskWarmup(
+                    packed = p,
+                    items = items,
+                    firstPackedRow = lo,
+                    lastPackedRow = hi,
+                    down = down,
+                    bucket = thumbBucket
+                )
+                ThumbPrefetcher.warmupDiskOnly(context, loader, far, thumbPx)
+            }
+        }
+    }
 
     var chipLabel by remember { mutableStateOf("") }
     var chipY by remember { mutableFloatStateOf(0f) }
@@ -481,84 +1134,447 @@ fun TimelineGrid(
         }
     }
 
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    val rowHeightPx = with(density) { rowHeightDp.toPx() }
+    val gapPx = with(density) { cellGap.toPx() }
+    val startPadPx = with(density) { contentPadding.calculateStartPadding(layoutDir).toPx() }
+    val snapshotHolder = remember { TimelineSnapshotHolder() }
+    val transitionSeq = remember { AtomicLong(0L) }
+    var activeTransition by remember { mutableStateOf<TimelineDeleteTransition?>(null) }
+    val reduceMotion = LocalGlass.current.reduceMotion
+    val rowCellColors = rememberRowCellColors()
+    val textMeasurer = rememberTextMeasurer()
+    val typography = MaterialTheme.typography
+    val scheme = MaterialTheme.colorScheme
+
+    if (snapshotHolder.lastSnapshotKey != snapshotKey) {
+        snapshotHolder.lastSnapshotKey = snapshotKey
+        snapshotHolder.latest = null
+        activeTransition = null
+    }
+
+    val transitionTrigger = remember(snapshotKey, packed, items.itemCount, columns, viewportSize.width) {
+        val w = viewportSize.width
+        val currentActive = activeTransition
+        val baseOld = when (currentActive) {
+            is TimelineDeleteTransition.Running -> currentActive.captureCurrentSnapshot()
+            is TimelineDeleteTransition.Preparing -> currentActive.oldSnapshot
+            null -> snapshotHolder.latest
+        }
+        if (w > 0 && shouldStartDeleteTransition(baseOld, packed, items.itemCount, columns, w, gridState.isScrollInProgress, items)) {
+            TimelineDeleteTransition.Preparing(
+                id = transitionSeq.incrementAndGet(),
+                oldSnapshot = baseOld!!,
+                newPacked = packed,
+                newTotal = packed.layout.total,
+                columns = columns
+            ).also { snapshotHolder.pendingId = it.id }
+        } else {
+            null
+        }
+    }
+
+    val effectiveTransition: TimelineDeleteTransition? =
+        activeTransition?.takeIf { it.id >= (transitionTrigger?.id ?: 0L) }
+            ?: transitionTrigger?.takeIf { it.id > snapshotHolder.handledId }
+
+    LaunchedEffect(transitionTrigger?.id) {
+        val prep = transitionTrigger ?: return@LaunchedEffect
+        snapshotHolder.handledId = prep.id
+        snapshotHolder.latest = null
+        activeTransition = prep
+
+        try {
+            val oldSnap = prep.oldSnapshot
+            val newPacked = prep.newPacked
+            var waited = 0
+            while (waited < 6) {
+                val info = gridState.layoutInfo
+                val layoutReady = if (newPacked.isEmpty) {
+                    true
+                } else {
+                    items.itemCount == newPacked.layout.total &&
+                        info.totalItemsCount == newPacked.packedRowCount &&
+                        info.visibleItemsInfo.isNotEmpty()
+                }
+                if (layoutReady) {
+                    val hasNullVisible = if (newPacked.isEmpty || items.itemCount == 0) {
+                        false
+                    } else {
+                        var missing = false
+                        for (vi in info.visibleItemsInfo) {
+                            if (!newPacked.isHeader(vi.index)) {
+                                val sp = newPacked.mediaRowStartPos(vi.index)
+                                val rc = newPacked.mediaRowCount(vi.index)
+                                for (c in 0 until rc) {
+                                    val p = sp + c
+                                    if (p in 0 until items.itemCount && items.peek(p) == null) {
+                                        missing = true
+                                        break
+                                    }
+                                }
+                                if (missing) break
+                            }
+                        }
+                        missing
+                    }
+                    if (!hasNullVisible) break
+                }
+                withFrameNanos { }
+                waited++
+            }
+
+            val running = buildTimelineDeleteRunningPlan(
+                prep = prep,
+                layoutInfo = gridState.layoutInfo,
+                items = items,
+                columns = columns,
+                rowHeightPx = rowHeightPx,
+                gapPx = gapPx,
+                startPadPx = startPadPx,
+                loader = loader,
+                thumbBucket = thumbBucket,
+                textMeasurer = textMeasurer,
+                typography = typography,
+                onSurface = scheme.onSurface,
+                onSurfaceVariant = scheme.onSurfaceVariant,
+                density = density
+            )
+
+            if (running.isNoop) {
+                AppLog.i("[Anim] timeline_delete finish reason=offscreen_noop elapsedMs=0 frames=0")
+                if (activeTransition?.id == prep.id) {
+                    snapshotHolder.latest = null
+                    activeTransition = null
+                }
+                withFrameNanos { }
+                if (newPacked.isEmpty) {
+                    snapshotHolder.latest = null
+                } else if (
+                    !gridState.isScrollInProgress &&
+                    activeTransition == null &&
+                    items.itemCount == newPacked.layout.total &&
+                    items.loadState.refresh !is LoadState.Loading
+                ) {
+                    captureTimelineViewport(
+                        layoutInfo = gridState.layoutInfo,
+                        packed = newPacked,
+                        items = items,
+                        columns = columns,
+                        rowHeightPx = rowHeightPx,
+                        gapPx = gapPx,
+                        startPadPx = startPadPx,
+                        loader = loader,
+                        thumbBucket = thumbBucket
+                    )?.let { snapshotHolder.latest = it }
+                }
+                return@LaunchedEffect
+            }
+
+            var occWaited = 0
+            while (latestIsOccluded && occWaited < 50) {
+                withFrameNanos { }
+                occWaited++
+            }
+
+            val durationMs = if (reduceMotion) Motion.SHORT else Motion.TIMELINE_DELETE_MS
+            AppLog.i(
+                "[Anim] timeline_delete start oldTotal=${oldSnap.totalItems} newTotal=${prep.newTotal} " +
+                    "removed=${oldSnap.totalItems - prep.newTotal} cols=$columns reduceMotion=$reduceMotion durationMs=$durationMs"
+            )
+            AppLog.i(
+                "[Anim] timeline_delete items_shifted moved=${running.movedCount} wrapped=${running.wrappedCount} " +
+                    "entered=${running.enteredCount} deletedVis=${running.deletedVisCount} " +
+                    "headersMoved=${running.headersMovedCount} headersRemoved=${running.headersRemovedCount}"
+            )
+            activeTransition = running
+            val animStartMs = SystemClock.elapsedRealtime()
+            var finishReason = "completed"
+            try {
+                coroutineScope {
+                    val interruptWatcher = launch {
+                        snapshotFlow { gridState.isScrollInProgress }.filter { it }.collect {
+                            finishReason = "interrupted_scroll"
+                            throw kotlinx.coroutines.CancellationException("scroll_interrupt")
+                        }
+                    }
+                    val moveJob = launch {
+                        running.moveAnim.animateTo(1f, Motion.timelineMoveSpec(reduceMotion))
+                    }
+                    val exitJob = launch {
+                        running.exitAnim.animateTo(1f, Motion.timelineDeleteExitSpec(reduceMotion))
+                    }
+                    moveJob.join()
+                    exitJob.join()
+                    interruptWatcher.cancel()
+                }
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                if (finishReason == "completed") {
+                    finishReason = if (snapshotHolder.pendingId > running.id || activeTransition?.id != running.id) {
+                        "interrupted_layout"
+                    } else {
+                        "cancelled"
+                    }
+                }
+                val elapsed = SystemClock.elapsedRealtime() - animStartMs
+                AppLog.i("[Anim] timeline_delete finish reason=$finishReason elapsedMs=$elapsed frames=${running.frameCount}")
+                if (activeTransition?.id == running.id) {
+                    snapshotHolder.latest = null
+                    activeTransition = null
+                }
+                throw c
+            }
+
+            val elapsed = SystemClock.elapsedRealtime() - animStartMs
+            AppLog.i("[Anim] timeline_delete finish reason=completed elapsedMs=$elapsed frames=${running.frameCount}")
+            if (activeTransition?.id == running.id) {
+                snapshotHolder.latest = null
+                activeTransition = null
+            }
+            withFrameNanos { }
+            if (newPacked.isEmpty) {
+                snapshotHolder.latest = null
+            } else if (
+                !gridState.isScrollInProgress &&
+                activeTransition == null &&
+                items.itemCount == newPacked.layout.total &&
+                items.loadState.refresh !is LoadState.Loading
+            ) {
+                captureTimelineViewport(
+                    layoutInfo = gridState.layoutInfo,
+                    packed = newPacked,
+                    items = items,
+                    columns = columns,
+                    rowHeightPx = rowHeightPx,
+                    gapPx = gapPx,
+                    startPadPx = startPadPx,
+                    loader = loader,
+                    thumbBucket = thumbBucket
+                )?.let { snapshotHolder.latest = it }
+            }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            if (activeTransition?.id == prep.id) {
+                snapshotHolder.latest = null
+                activeTransition = null
+            }
+            throw c
+        }
+    }
+
+    LaunchedEffect(snapshotKey, gridState, items, packed, columns, viewportSize.width, loader, thumbBucket) {
+        snapshotFlow {
+            // 活跃滚动/过渡/刷新期直接短路，避免每帧重复读取 layoutInfo 与 items.peek
+            if (gridState.isScrollInProgress || activeTransition != null || items.loadState.refresh is LoadState.Loading) {
+                return@snapshotFlow null
+            }
+            val info = gridState.layoutInfo
+            val first = info.visibleItemsInfo.firstOrNull()?.index ?: -1
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val cnt = items.itemCount
+            var headKey: String? = null
+            var tailKey: String? = null
+            if (first >= 0 && last >= first && cnt > 0 && packed.packedRowCount > 0) {
+                val lo = first.coerceIn(0, packed.packedRowCount - 1)
+                val hi = last.coerceIn(lo, packed.packedRowCount - 1)
+                for (r in lo..hi) {
+                    if (!packed.isHeader(r)) {
+                        val sp = packed.mediaRowStartPos(r)
+                        if (sp in 0 until cnt) headKey = items.peek(sp)?.key
+                        break
+                    }
+                }
+                for (r in hi downTo lo) {
+                    if (!packed.isHeader(r)) {
+                        val sp = packed.mediaRowStartPos(r)
+                        if (sp in 0 until cnt) tailKey = items.peek(sp)?.key
+                        break
+                    }
+                }
+            }
+            SnapshotCaptureSignal(
+                scrolling = false,
+                first = first,
+                last = last,
+                itemCount = cnt,
+                totalItemsCount = info.totalItemsCount,
+                headKey = headKey,
+                tailKey = tailKey,
+                refreshLoading = false,
+                transitionActive = false
+            )
+        }.distinctUntilChanged().collect { sig ->
+            if (sig == null) return@collect
+            if (packed.isEmpty || items.itemCount == 0) {
+                if (activeTransition == null && snapshotHolder.pendingId <= snapshotHolder.handledId) {
+                    snapshotHolder.latest = null
+                }
+                return@collect
+            }
+            if (sig.scrolling || sig.transitionActive || sig.refreshLoading) return@collect
+            if (activeTransition != null || snapshotHolder.pendingId > snapshotHolder.handledId) return@collect
+            withFrameNanos { }
+            if (gridState.isScrollInProgress ||
+                activeTransition != null ||
+                snapshotHolder.pendingId > snapshotHolder.handledId ||
+                items.loadState.refresh is LoadState.Loading
+            ) {
+                return@collect
+            }
+            if (packed.isEmpty || items.itemCount == 0) {
+                snapshotHolder.latest = null
+                return@collect
+            }
+            val info = gridState.layoutInfo
+            if (info.totalItemsCount != packed.packedRowCount || items.itemCount != packed.layout.total) return@collect
+            captureTimelineViewport(
+                layoutInfo = info,
+                packed = packed,
+                items = items,
+                columns = columns,
+                rowHeightPx = rowHeightPx,
+                gapPx = gapPx,
+                startPadPx = startPadPx,
+                loader = loader,
+                thumbBucket = thumbBucket
+            )?.let { snapshotHolder.latest = it }
+        }
+    }
+
     // 【仅调试版】版面变化（同步增删）后 1.5 秒内记录首个可见条目，确认网格按 key 停在原位
     if (AppLog.verbose) {
-        LaunchedEffect(layout) {
+        LaunchedEffect(packed) {
             kotlinx.coroutines.withTimeoutOrNull(1500) {
                 snapshotFlow {
                     val first = gridState.layoutInfo.visibleItemsInfo.firstOrNull()
                     Triple(gridState.firstVisibleItemIndex, first?.key, items.itemCount)
                 }.distinctUntilChanged().collect { (i, k, n) ->
-                    AppLog.d("[Grid] after-layout first=$i key=$k rows=${layout.rowCount} itemCount=$n")
+                    AppLog.d("[Grid] after-layout first=$i key=$k packedRows=${packed.packedRowCount} cols=$columns itemCount=$n")
                 }
             }
         }
     }
 
-    Box(modifier.fillMaxSize()) {
-        if (layout.isEmpty) {
+    Box(modifier.fillMaxSize().onSizeChanged { viewportSize = it }) {
+        if (layout.isEmpty && effectiveTransition == null) {
             Box(Modifier.fillMaxSize().padding(contentPadding)) { emptyContent() }
         } else {
-            com.agallary.ui.theme.ReportGlassScrolling(gridState)
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
-                state = gridState,
-                contentPadding = contentPadding,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(
-                    count = layout.rowCount,
-                    key = { row ->
-                        val pos = layout.positionOfRow(row)
-                        if (pos < 0) "h-${layout.days[layout.dayIndexOfRow(row)]}"
-                        // 已加载用真实 key（插入新照片时 LazyGrid 能按 key 保持位置）；占位用位置 key
-                        else (if (pos < items.itemCount) items.peek(pos)?.key else null) ?: "p-$pos"
-                    },
-                    span = { row -> if (layout.positionOfRow(row) < 0) GridItemSpan(maxLineSpan) else GridItemSpan(1) },
-                    contentType = { row -> if (layout.positionOfRow(row) < 0) "header" else "cell" }
-                ) { row ->
-                    val pos = layout.positionOfRow(row)
-                    if (pos < 0) {
-                        val k = layout.dayIndexOfRow(row)
-                        val day = layout.days[k]
-                        val label = remember(day) { TimelineLayout.dayLabel(day) }
-                        DayHeader(label, layout.counts[k])
-                    } else {
-                        // items[pos] 会发加载提示；版面比分页数据新（刚同步完）时越界的位置只画占位
-                        val item = if (pos < items.itemCount) items[pos] else null
-                        if (item == null) {
-                            PlaceholderCell()
-                        } else {
-                            val onClick = remember(item.key, pos) {
-                                {
-                                    if (selection.active) selection.toggle(item)
-                                    else latestOnOpen(pos, item)
+            if (!layout.isEmpty) {
+                com.agallary.ui.theme.ReportGlassScrolling(gridState)
+                LaunchedEffect(gridState) {
+                    var reported = false
+                    try {
+                        snapshotFlow { gridState.isScrollInProgress }
+                            .distinctUntilChanged()
+                            .collect { scrolling ->
+                                if (scrolling && !reported) {
+                                    ActiveLoadCoordinator.beginScrolling()
+                                    reported = true
+                                } else if (!scrolling && reported) {
+                                    ActiveLoadCoordinator.endScrolling()
+                                    reported = false
                                 }
                             }
-                            val onLongClick = remember(item.key) { { selection.enter(item) } }
-                            MediaCell(
-                                item = item,
+                    } finally {
+                        if (reported) ActiveLoadCoordinator.endScrolling()
+                    }
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(1),
+                    state = gridState,
+                    contentPadding = contentPadding,
+                    verticalArrangement = Arrangement.spacedBy(cellGap),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(pinchModifier)
+                        .graphicsLayer {
+                            alpha = if (effectiveTransition != null) 0f else 1f
+                        }
+                ) {
+                    items(
+                        count = packed.packedRowCount,
+                        key = { packedRow ->
+                            if (packed.isHeader(packedRow)) {
+                                packed.layout.headerKey(packed.groupIndexOfPackedRow(packedRow))
+                            } else {
+                                val sp = packed.mediaRowStartPos(packedRow)
+                                val firstKey = if (sp in 0 until items.itemCount) items.peek(sp)?.key else null
+                                if (firstKey != null) "mr-$firstKey" else "mp-$packedRow"
+                            }
+                        },
+                        contentType = { packedRow -> if (packed.isHeader(packedRow)) "header" else "media_row" }
+                    ) { packedRow ->
+                        if (packed.isHeader(packedRow)) {
+                            val k = packed.groupIndexOfPackedRow(packedRow)
+                            val label = remember(layout, k) { layout.headerLabel(k) }
+                            DayHeader(label, layout.counts[k])
+                        } else {
+                            val startPos = packed.mediaRowStartPos(packedRow)
+                            val rowCount = packed.mediaRowCount(packedRow)
+                            // 每行只发首/尾两次 Paging 加载提示（替代原先 12 次），覆盖跨页边界且极低主线程开销
+                            val totalItems = items.itemCount
+                            if (startPos in 0 until totalItems) items[startPos]
+                            if (rowCount > 1 && startPos + rowCount - 1 in 0 until totalItems) {
+                                items[startPos + rowCount - 1]
+                            }
+                            TimelineMediaRow(
+                                packedRow = packedRow,
+                                startPos = startPos,
+                                rowCount = rowCount,
+                                columns = columns,
+                                compact = compact,
+                                rowHeight = rowHeightDp,
+                                cellGap = cellGap,
+                                items = items,
                                 selection = selection,
-                                thumbSize = thumbPx,
-                                onClick = onClick,
-                                onLongClick = onLongClick
+                                loader = loader,
+                                thumbBucket = thumbBucket,
+                                rowTick = rowRedraws.stateFor(packedRow),
+                                paints = rowPaints,
+                                cellColors = rowCellColors,
+                                onOpen = latestOnOpen,
+                                onSelectClick = latestOnSelectClick
                             )
                         }
                     }
                 }
             }
+            if (effectiveTransition != null) {
+                TimelineDeleteTransitionOverlay(
+                    transition = effectiveTransition,
+                    compact = compact,
+                    loader = loader,
+                    thumbBucket = thumbBucket,
+                    paints = rowPaints,
+                    colors = rowCellColors,
+                    textMeasurer = textMeasurer,
+                    typography = typography,
+                    onSurface = scheme.onSurface,
+                    onSurfaceVariant = scheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clipToBounds()
+                        .then(pinchModifier)
+                )
+            }
         }
 
         ScrubChip(chipLabel, chipY, contentPadding.calculateTopPadding() + 12.dp, Modifier.align(Alignment.TopEnd))
 
-        if (layout.rowCount > fastScrollThreshold) {
-            val yearMarks = remember(layout) { layout.yearMarks() }
+        val canScrollTimeline by remember(gridState, packed.packedRowCount) {
+            derivedStateOf {
+                FastScrollerMath.shouldShowScroller(
+                    canScrollForward = gridState.canScrollForward,
+                    canScrollBackward = gridState.canScrollBackward,
+                    totalItems = packed.packedRowCount
+                )
+            }
+        }
+        if (canScrollTimeline) {
+            val yearMarks = remember(packed) { packed.yearMarks().toImmutableList() }
             FastScroller(
-                rowCount = layout.rowCount,
+                rowCount = packed.packedRowCount,
                 yearMarks = yearMarks,
-                labelAt = { row -> layout.scrubLabel(row) },
+                labelAt = { r -> packed.scrubLabel(r) },
                 gridState = gridState,
                 onScrub = { label, y ->
                     chipLabel = label
@@ -579,312 +1595,46 @@ fun TimelineGrid(
     }
 }
 
-/** 未加载格子的占位：与格子同尺寸的底色块，不起任何协程（不裁圆角：每格一个裁剪在 RenderThread 上是额外的 clip 操作） */
 @Composable
-private fun PlaceholderCell() {
-    Box(
-        Modifier
-            .aspectRatio(1f)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-    )
-}
+private fun DayHeader(entry: GridEntry.Header, modifier: Modifier = Modifier) =
+    DayHeader(entry.label, entry.count, modifier)
 
-/**
- * 快速滚动条旁的年份/月份气泡：从右侧（滚动条方向）弹出、淡出收起，收起期间保留最后的文字。
- * 它在网格（模糊来源）内部，不能实时模糊，用高不透明度的玻璃色。
- */
-@Composable
-private fun ScrubChip(label: String, y: Float, top: androidx.compose.ui.unit.Dp, modifier: Modifier) {
-    val density = LocalDensity.current
-    val last = remember { arrayOf("") }
-    if (label.isNotBlank()) last[0] = label
-    val reduce = LocalGlass.current.reduceMotion
-    androidx.compose.animation.AnimatedVisibility(
-        visible = label.isNotBlank(),
-        enter = androidx.compose.animation.fadeIn(Motion.standard(Motion.SHORT)) +
-            (if (reduce) androidx.compose.animation.EnterTransition.None
-            else androidx.compose.animation.scaleIn(
-                Motion.pop(), initialScale = 0.8f,
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0.5f)
-            )),
-        exit = androidx.compose.animation.fadeOut(Motion.exit(Motion.MEDIUM)) +
-            androidx.compose.animation.scaleOut(
-                Motion.exit(Motion.MEDIUM), targetScale = 0.9f,
-                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0.5f)
-            ),
-        modifier = modifier.offset {
-            IntOffset(
-                x = -with(density) { 60.dp.roundToPx() },
-                y = y.roundToInt().coerceAtLeast(0) + with(density) { top.roundToPx() } -
-                    with(density) { 18.dp.roundToPx() }
-            )
-        },
-        label = "scrubChip"
-    ) {
-        Text(
-            last[0],
-            color = MaterialTheme.colorScheme.onSurface,
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier
-                .shadow(6.dp, RoundedCornerShape(50))
-                .glassPill(RoundedCornerShape(50))
-                .padding(horizontal = 14.dp, vertical = 8.dp)
+internal fun buildDayHeaderAnnotatedString(
+    label: String,
+    count: Int,
+    typography: androidx.compose.material3.Typography,
+    countColor: Color
+) = buildAnnotatedString {
+    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(label) }
+    withStyle(
+        typography.labelMedium.tabular().toSpanStyle().copy(
+            color = countColor.copy(alpha = 0.85f),
+            fontWeight = FontWeight.Medium
         )
+    ) {
+        append("  $count")
     }
 }
-
-@Composable
-private fun DayHeader(entry: GridEntry.Header) = DayHeader(entry.label, entry.count)
 
 /**
  * 日期组头：一个 Text（AnnotatedString 两段样式），不再是 Row + 两个 Text。
  * 12000 张的库有 2000 多个日期组，甩动时组头和格子一样要现场组合/测量，少两个布局节点、一次文字排版。
  */
 @Composable
-private fun DayHeader(label: String, count: Int) {
+private fun DayHeader(label: String, count: Int, modifier: Modifier = Modifier) {
     val typography = MaterialTheme.typography
     val countColor = MaterialTheme.colorScheme.onSurfaceVariant
     val text = remember(label, count, typography, countColor) {
-        buildAnnotatedString {
-            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(label) }
-            withStyle(typography.labelMedium.toSpanStyle().copy(color = countColor, fontWeight = FontWeight.Normal)) { append("  $count") }
-        }
+        buildDayHeaderAnnotatedString(label, count, typography, countColor)
     }
     Text(
         text = text,
         style = typography.titleMedium,
         maxLines = 1,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(start = 10.dp, top = 16.dp, bottom = 8.dp)
+            .padding(start = 14.dp, top = 18.dp, bottom = 9.dp)
     )
-}
-
-private data class PrefetchSignal(
-    val first: Int,
-    val last: Int,
-    val total: Int,
-    val itemCount: Int,
-    val append: LoadState
-)
-
-/**
- * 快速滚动条。
- *
- * 视觉：外层柔和阴影 + 半透明细芯 + 1dp 描边，颜色全部取自主题的 onSurface，
- * 黑白模式都不会突兀；轨道上按年份画短横线做分界。
- *
- * 交互：拇指最小 56dp；按在轨道任意位置直接跳；拖动时只在滚动条旁边浮出年份，
- * 不再在屏幕中间弹日期（会挡住内容）。
- *
- * 手势：pointerInput 的 key 固定为 Unit，条目通过 rememberUpdatedState 读最新值 ——
- * 之前以 entries.size 为 key，拖动中新页到达就会取消正在进行的手势。
- * 跳转节流：拖动只更新目标下标，由一个协程按帧消费，同一下标不重复 scrollToItem。
- */
-@Composable
-private fun FastScroller(
-    rowCount: Int,
-    yearMarks: List<Pair<Float, Int>>,
-    labelAt: (Int) -> String,
-    gridState: LazyGridState,
-    modifier: Modifier = Modifier,
-    onScrub: (String, Float) -> Unit = { _, _ -> }
-) {
-    val scope = rememberCoroutineScope()
-    var trackH by remember { mutableIntStateOf(1) }
-    var dragging by remember { mutableStateOf(false) }
-    var frac by remember { mutableFloatStateOf(0f) }
-    var targetIndex by remember { mutableIntStateOf(-1) }
-    val latestCount by rememberUpdatedState(rowCount)
-    val latestLabelAt by rememberUpdatedState(labelAt)
-    val latestOnScrub by rememberUpdatedState(onScrub)
-
-    val density = LocalDensity.current
-    val minThumbPx = with(density) { 56.dp.toPx() }
-    val railPx = with(density) { 4.dp.toPx() }
-    val glowPx = with(density) { 12.dp.toPx() }
-    val tickPx = with(density) { 7.dp.toPx() }
-    val colors = MaterialTheme.colorScheme
-
-    // 轨道与年份刻度只在滚动/拖动时（及其后 1.2s）出现，静止时只留拇指：
-    // 不再有一条常驻的灰带压在右列照片上。透明度只在绘制阶段读。
-    var railActive by remember { mutableStateOf(false) }
-    val railAlpha = remember { Animatable(0f) }
-    LaunchedEffect(gridState) {
-        snapshotFlow { gridState.isScrollInProgress }.collectLatest { s ->
-            if (s) railActive = true else { delay(1200); railActive = false }
-        }
-    }
-    LaunchedEffect(Unit) {
-        snapshotFlow { railActive || dragging }.collectLatest { on ->
-            railAlpha.animateTo(if (on) 1f else 0f, tween(if (on) 150 else 300))
-        }
-    }
-    // 拇指的触摸区（上下各多 16dp）实际摆放的 y：手势里把局部坐标换回轨道坐标
-    val thumbHitY = remember { floatArrayOf(0f) }
-    val thumbHitH = remember { intArrayOf(0) }
-    val slopPx = with(density) { 16.dp.toPx() }
-
-    // 拖动跳转：按帧取最新目标，下标没变就不滚
-    LaunchedEffect(gridState) {
-        snapshotFlow { targetIndex }
-            .filter { it >= 0 }
-            .distinctUntilChanged()
-            .collect { gridState.scrollToItem(it) }
-    }
-
-    fun thumbHeight(): Float {
-        val vis = gridState.layoutInfo.visibleItemsInfo.size
-        val tot = gridState.layoutInfo.totalItemsCount.coerceAtLeast(1)
-        return max(minThumbPx, trackH.toFloat() * (vis.toFloat() / tot))
-            .coerceAtMost(trackH.toFloat())
-    }
-
-    fun progress(): Float {
-        val total = gridState.layoutInfo.totalItemsCount
-        if (total <= 1) return 0f
-        val idx = gridState.firstVisibleItemIndex
-        val offset = gridState.firstVisibleItemScrollOffset.toFloat() / trackH.coerceAtLeast(1)
-        return ((idx + offset) / (total - 1)).coerceIn(0f, 1f)
-    }
-
-    fun scrub(y: Float) {
-        val n = latestCount
-        if (n <= 0) return
-        val track = trackH.toFloat().coerceAtLeast(1f)
-        val thumb = thumbHeight()
-        val travel = (track - thumb).coerceAtLeast(1f)
-        frac = ((y - thumb / 2f) / travel).coerceIn(0f, 1f)
-        val index = (frac * (n - 1)).roundToInt().coerceIn(0, n - 1)
-        latestOnScrub(latestLabelAt(index), frac * (trackH - thumb).coerceAtLeast(1f))
-        targetIndex = index
-    }
-
-    // 手势：down 落点 + offsetY() = 轨道坐标
-    suspend fun PointerInputScope.scrubGesture(offsetY: () -> Float) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            dragging = true
-            scrub(down.position.y + offsetY())
-            down.consume()
-            if (AppLog.verbose) AppLog.d("[Scrub] down y=${down.position.y + offsetY()} off=${offsetY()}")
-            var lastY = down.position.y + offsetY()
-            var n = 0
-            do {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull() ?: break
-                if (change.pressed) {
-                    lastY = change.position.y + offsetY()
-                    scrub(lastY)
-                    change.consume()
-                    n++
-                } else if (event.type == PointerEventType.Release) {
-                    // 主线程忙（每次跳转都要排一屏新内容）时 move 会被合并，最后一个 move 可能离抬手点很远：
-                    // 以抬手位置为准（实测 1.2s 的拖动只处理到 5–7 个 move，停在 11% 而不是顶部）
-                    lastY = change.position.y + offsetY()
-                    scrub(lastY)
-                    change.consume()
-                }
-            } while (event.changes.any { it.pressed })
-            if (AppLog.verbose) AppLog.d("[Scrub] up lastY=$lastY moves=$n frac=$frac target=$targetIndex type=${currentEvent.type}")
-            // 最后一次 move 和抬起常在同一帧：按帧消费的协程可能还没看到最后的目标就被置回 -1，
-            // 这里直接把最后的目标补滚一次（拖到底必定停在最早的年份）
-            val last = targetIndex
-            if (last >= 0) scope.launch { gridState.scrollToItem(last) }
-            dragging = false
-            targetIndex = -1
-            scope.launch { delay(650); latestOnScrub("", frac * (trackH - thumbHeight()).coerceAtLeast(1f)) }
-        }
-    }
-
-    // 外层不带手势（不参与命中测试）：静止时只有拇指附近吃触摸，右列照片其余部分的点按直接落到格子上
-    Box(
-        modifier = modifier.onSizeChanged { trackH = it.height.coerceAtLeast(1) }
-    ) {
-        // 滚动中/刚滚完：整条轨道可点可拖（按在轨道任意位置直接跳）
-        if (railActive) {
-            Box(Modifier.fillMaxSize().pointerInput(Unit) { scrubGesture { 0f } })
-        }
-        // 拇指触摸区：随拇指摆放（只重新摆放这一个空节点），放在最上层
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .layout { measurable, c ->
-                    val full = c.maxHeight
-                    // 甩动中（整条轨道已可点）不读滚动位置：这个节点不必每帧重新摆放，停下 1.2s 后再归位到拇指
-                    val follow = dragging || !railActive || thumbHitH[0] == 0
-                    val h: Int
-                    val y: Int
-                    if (follow) {
-                        val th = thumbHeight()
-                        val top = (full - th) * (if (dragging) frac else progress())
-                        h = (th + 2 * slopPx).roundToInt().coerceIn(0, full)
-                        y = (top - slopPx).roundToInt().coerceIn(0, (full - h).coerceAtLeast(0))
-                    } else {
-                        h = thumbHitH[0].coerceIn(0, full)
-                        y = thumbHitY[0].roundToInt().coerceIn(0, (full - h).coerceAtLeast(0))
-                    }
-                    val p = measurable.measure(Constraints.fixed(c.maxWidth, h))
-                    layout(c.maxWidth, full) {
-                        thumbHitY[0] = y.toFloat()
-                        thumbHitH[0] = h
-                        p.place(0, y)
-                    }
-                }
-                .pointerInput(Unit) { scrubGesture { thumbHitY[0] } }
-        )
-        Canvas(Modifier.align(Alignment.Center).width(12.dp).fillMaxHeight()) {
-            val cx = size.width / 2f
-            val thumb = thumbHeight()
-            val top = (size.height - thumb) * (if (dragging) frac else progress())
-            val ra = railAlpha.value
-
-            // 年份分界线（在轨道上，不抢视觉）
-            if (ra > 0.01f) yearMarks.forEach { (f, _) ->
-                val y = f * size.height
-                drawLine(
-                    color = colors.onSurface.copy(alpha = 0.30f * ra),
-                    start = Offset(cx - tickPx, y),
-                    end = Offset(cx + tickPx, y),
-                    strokeWidth = 1.dp.toPx()
-                )
-            }
-
-            // 轨道：柔光底 + 细芯
-            if (ra > 0.01f) drawRoundRect(
-                color = colors.onSurface.copy(alpha = (if (dragging) 0.16f else 0.09f) * ra),
-                topLeft = Offset(cx - railPx * 1.6f, 0f),
-                size = Size(railPx * 3.2f, size.height),
-                cornerRadius = CornerRadius(railPx * 1.6f)
-            )
-
-            // 拇指阴影
-            drawRoundRect(
-                color = colors.onSurface.copy(alpha = 0.20f),
-                topLeft = Offset(cx - railPx - 1.5.dp.toPx(), top - 1.5.dp.toPx()),
-                size = Size(railPx * 2 + 3.dp.toPx(), thumb + 3.dp.toPx()),
-                cornerRadius = CornerRadius(railPx + 1.5.dp.toPx())
-            )
-            // 拇指本体
-            drawRoundRect(
-                color = colors.onSurface.copy(alpha = if (dragging) 0.88f else 0.55f),
-                topLeft = Offset(cx - railPx, top),
-                size = Size(railPx * 2, thumb),
-                cornerRadius = CornerRadius(railPx)
-            )
-            // 描边：让拇指在浅色照片上也有边界
-            drawRoundRect(
-                color = colors.surfaceVariant.copy(alpha = 0.9f),
-                topLeft = Offset(cx - railPx, top),
-                size = Size(railPx * 2, thumb),
-                cornerRadius = CornerRadius(railPx),
-                style = Stroke(width = 1.dp.toPx())
-            )
-        }
-
-    }
 }
 
 /** 单个缩略图格子 */
@@ -896,22 +1646,63 @@ fun MediaCell(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
-    thumbSize: Int = 420
+    thumbSize: Int = 420,
+    /** 9–12 列高密度紧凑模式：缩小角标与勾选圆点，音频仅显示居中音符 */
+    compact: Boolean = false
 ) {
-    val selected = selection.map.containsKey(item.key)
+    // 需求 #21：音频不发起任何缩略图加载请求，直接绘制美观的音频符号占位格
+    if (item.isAudio) {
+        AudioMediaCell(
+            item = item,
+            selection = selection,
+            onClick = onClick,
+            onLongClick = onLongClick,
+            modifier = modifier,
+            compact = compact
+        )
+        return
+    }
+    val selected by remember(selection, item.key) {
+        derivedStateOf { selection.map.containsKey(item.key) }
+    }
     val thumb = rememberCellThumb(item, thumbSize)
-    val placeholder = MaterialTheme.colorScheme.surfaceVariant
-    val dotColor = MaterialTheme.colorScheme.primary
+    val scheme = MaterialTheme.colorScheme
+    val placeholder = scheme.surfaceVariant
+    val dotColor = scheme.primary
+    val fallbackBgTop = scheme.primaryContainer.copy(alpha = 0.36f)
+    val fallbackBgBottom = scheme.surfaceVariant.copy(alpha = 0.94f)
+    val fallbackIconColor = scheme.primary
     val favorite = item.isFavorite
+    val isVideo = item.isVideo
     val latestClick by rememberUpdatedState(onClick)
     val latestLongClick by rememberUpdatedState(onLongClick)
+    val reduce = LocalGlass.current.reduceMotion
+    // 仅在多选激活时启用内缩动画，常规滚动零 Animatable 分配
+    val selInsetScale = if (selection.active) {
+        androidx.compose.animation.core.animateFloatAsState(
+            targetValue = if (selected) 0.90f else 1f,
+            animationSpec = if (reduce) Motion.standard(Motion.REDUCE) else Motion.tactileSpring(),
+            label = "cellSelScale"
+        ).value
+    } else 1f
     Box(
         modifier = modifier
             .aspectRatio(1f)
-            // 缩略图、占位底色、收藏点都在这一个绘制块里画：缩略图到达只让本格重画，
-            // 不重组、不重新测量（旧写法到达时要重组插入一个 Image 节点）
+            .background(if (selection.active && selected) scheme.primaryContainer.copy(alpha = 0.25f) else Color.Transparent)
+            .graphicsLayer {
+                if (selInsetScale != 1f) {
+                    scaleX = selInsetScale
+                    scaleY = selInsetScale
+                    clip = true
+                    shape = SelectedCellShape
+                }
+            }
+            // 缩略图、占位底色、无缩略图视频/伪装音频兜底符号、收藏点都在这一个绘制块里画：
+            // 状态到达只让本格重画，不重组、不重新测量
             .drawWithCache {
-                val bmp = thumb.bitmap?.asImageBitmap()
+                val bmp = thumb.bitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+                val failed = thumb.failed
+                val audioOnly = thumb.audioOnly
                 var src = IntOffset.Zero
                 var srcSize = IntSize.Zero
                 if (bmp != null) {
@@ -923,11 +1714,58 @@ fun MediaCell(
                     srcSize = IntSize(w, h)
                 }
                 val dst = IntSize(size.width.roundToInt(), size.height.roundToInt())
-                val dotR = 3.dp.toPx()
-                val dotCenter = Offset(size.width - 4.dp.toPx() - dotR, 4.dp.toPx() + dotR)
+                val dotR = (if (compact) 2.dp else 3.dp).toPx()
+                val dotInset = (if (compact) 2.dp else 4.dp).toPx()
+                val dotCenter = Offset(size.width - dotInset - dotR, dotInset + dotR)
+                val fallbackGradient = if (bmp == null && failed) {
+                    Brush.linearGradient(
+                        colors = listOf(fallbackBgTop, fallbackBgBottom),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height)
+                    )
+                } else null
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val badgeR = (size.minDimension * 0.22f).coerceIn(12.dp.toPx(), 24.dp.toPx())
+                val playPath = if (bmp == null && failed && isVideo && !audioOnly) {
+                    val tri = badgeR * 0.56f
+                    Path().apply {
+                        moveTo(cx - tri * 0.45f, cy - tri * 0.72f)
+                        lineTo(cx + tri * 0.85f, cy)
+                        lineTo(cx - tri * 0.45f, cy + tri * 0.72f)
+                        close()
+                    }
+                } else null
+                val strokeW = 1.5.dp.toPx()
                 onDrawBehind {
-                    if (bmp == null) drawRect(placeholder)
-                    else drawImage(bmp, src, srcSize, IntOffset.Zero, dst)
+                    if (bmp != null) {
+                        drawImage(bmp, src, srcSize, IntOffset.Zero, dst)
+                    } else if (failed && fallbackGradient != null) {
+                        drawRect(fallbackGradient)
+                        drawCircle(fallbackIconColor.copy(alpha = 0.16f), badgeR, Offset(cx, cy))
+                        drawCircle(fallbackIconColor.copy(alpha = 0.45f), badgeR, Offset(cx, cy), style = Stroke(strokeW))
+                        if (audioOnly) {
+                            // 无视频轨的纯音频伪装容器：绘制音符符号
+                            val headR = badgeR * 0.26f
+                            val headCenter = Offset(cx - headR * 0.45f, cy + badgeR * 0.25f)
+                            drawCircle(fallbackIconColor, headR, headCenter)
+                            val stemX = headCenter.x + headR * 0.85f
+                            val stemTopY = cy - badgeR * 0.42f
+                            drawLine(fallbackIconColor, Offset(stemX, headCenter.y), Offset(stemX, stemTopY), strokeW * 1.4f, cap = StrokeCap.Round)
+                            drawLine(
+                                fallbackIconColor,
+                                Offset(stemX, stemTopY),
+                                Offset(stemX + badgeR * 0.36f, stemTopY + badgeR * 0.18f),
+                                strokeW * 1.6f,
+                                cap = StrokeCap.Round
+                            )
+                        } else if (playPath != null) {
+                            // 解码器不支持的视频（如 x86_64 无 VVC 解码器）：绘制精致视频播放图标而非死灰块
+                            drawPath(playPath, color = fallbackIconColor)
+                        }
+                    } else {
+                        drawRect(placeholder)
+                    }
                     if (favorite) drawCircle(dotColor, dotR, dotCenter)
                 }
             }
@@ -946,27 +1784,169 @@ fun MediaCell(
             }
     ) {
         if (item.isVideo) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(4.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.Black.copy(alpha = 0.55f))
-                    .padding(horizontal = 4.dp, vertical = 1.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(11.dp))
-                Text(
-                    text = Fmt.duration(item.durationMs),
-                    color = Color.White,
-                    fontSize = 10.sp,
-                    maxLines = 1
-                )
+            if (compact) {
+                // 9–12 列高密度紧凑模式：极简微型播放角标，避免时长文字撑破小格子
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(2.dp)
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(10.dp))
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(5.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x9E0A0E12))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(11.dp))
+                    Text(
+                        text = Fmt.duration(item.durationMs),
+                        style = MaterialTheme.typography.labelSmall.tabular(),
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        maxLines = 1
+                    )
+                }
             }
         }
 
         if (selection.active) {
-            SelectionMarks(selected)
+            SelectionMarks(selected, compact = compact)
+        }
+    }
+}
+
+/**
+ * 音频专用格子（需求 #21 + R4-3 紧凑模式）：不解码缩略图，绘制柔和渐变底色 + 居中音符符号；
+ * 常规列数附带文件名与时长，9–12 列紧凑模式仅保留居中清晰音符图标。
+ */
+@Composable
+private fun AudioMediaCell(
+    item: MediaItem,
+    selection: SelectionController,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    val selected by remember(selection, item.key) {
+        derivedStateOf { selection.map.containsKey(item.key) }
+    }
+    val scheme = MaterialTheme.colorScheme
+    val dotColor = scheme.primary
+    val favorite = item.isFavorite
+    val latestClick by rememberUpdatedState(onClick)
+    val latestLongClick by rememberUpdatedState(onLongClick)
+    val displayTitle = remember(item.name) { item.name.substringBeforeLast('.', item.name) }
+    val bgTop = scheme.primaryContainer.copy(alpha = 0.42f)
+    val bgBottom = scheme.surfaceVariant.copy(alpha = 0.92f)
+    Box(
+        modifier = modifier
+            .aspectRatio(1f)
+            .drawWithCache {
+                val gradient = Brush.linearGradient(
+                    colors = listOf(bgTop, bgBottom),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
+                )
+                val dotR = (if (compact) 2.dp else 3.dp).toPx()
+                val dotInset = (if (compact) 2.dp else 4.dp).toPx()
+                val dotCenter = Offset(size.width - dotInset - dotR, dotInset + dotR)
+                onDrawBehind {
+                    drawRect(gradient)
+                    if (favorite) drawCircle(dotColor, dotR, dotCenter)
+                }
+            }
+            .pointerInput(selection) {
+                detectTapGestures(
+                    onLongPress = { if (selection.active) latestClick() else latestLongClick() },
+                    onTap = { latestClick() }
+                )
+            }
+            .semantics {
+                contentDescription = item.name
+                onClick { latestClick(); true }
+                onLongClick { if (selection.active) latestClick() else latestLongClick(); true }
+            }
+    ) {
+        if (compact) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(scheme.primary.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = AppIcons.MusicNote,
+                    contentDescription = null,
+                    tint = scheme.primary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(scheme.primary.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = AppIcons.MusicNote,
+                        contentDescription = null,
+                        tint = scheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = displayTitle,
+                    color = scheme.onSurface,
+                    fontSize = 10.sp,
+                    lineHeight = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (item.durationMs > 0L) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.50f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = Fmt.duration(item.durationMs),
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        if (selection.active) {
+            SelectionMarks(selected, compact = compact)
         }
     }
 }
@@ -976,7 +1956,10 @@ fun MediaCell(
  * animateFloatAsState 首次组合直接取目标值，滚动中新出现的格子不会播动画。
  */
 @Composable
-private fun androidx.compose.foundation.layout.BoxScope.SelectionMarks(selected: Boolean) {
+private fun androidx.compose.foundation.layout.BoxScope.SelectionMarks(
+    selected: Boolean,
+    compact: Boolean = false
+) {
     val scheme = MaterialTheme.colorScheme
     val reduce = LocalGlass.current.reduceMotion
     val p by androidx.compose.animation.core.animateFloatAsState(
@@ -984,6 +1967,10 @@ private fun androidx.compose.foundation.layout.BoxScope.SelectionMarks(selected:
         if (reduce) Motion.standard(Motion.SHORT) else Motion.pop(),
         label = "selected"
     )
+    val badgePadding = if (compact) 2.dp else 6.dp
+    val badgeSize = if (compact) 14.dp else 22.dp
+    val borderWidth = if (compact) 1.dp else 1.5.dp
+    val iconSize = if (compact) 10.dp else 15.dp
     Box(
         Modifier
             .fillMaxSize()
@@ -994,11 +1981,11 @@ private fun androidx.compose.foundation.layout.BoxScope.SelectionMarks(selected:
         // 左上角：右上角是快速滚动条的位置（右列格子的勾会被拇指压住/点到滚动条上），也避开收藏点
         modifier = Modifier
             .align(Alignment.TopStart)
-            .padding(6.dp)
-            .size(22.dp)
+            .padding(badgePadding)
+            .size(badgeSize)
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.30f))
-            .border(1.5.dp, Color.White.copy(alpha = 0.9f), CircleShape),
+            .border(borderWidth, Color.White.copy(alpha = 0.9f), CircleShape),
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -1012,84 +1999,7 @@ private fun androidx.compose.foundation.layout.BoxScope.SelectionMarks(selected:
                 .background(scheme.primary, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.Check, null, tint = scheme.onPrimary, modifier = Modifier.size(15.dp))
+            Icon(Icons.Default.Check, null, tint = scheme.onPrimary, modifier = Modifier.size(iconSize))
         }
     }
-}
-
-/**
- * 格子缩略图（只管加载，绘制在 MediaCell 的 drawWithCache 里）。
- *
- * 不用 Coil 的 AsyncImage：它每个格子都要建 CoroutineScope + snapshotFlow + 拦截器链，
- * 格子滑出时还要逐个取消（实测 debug 包滚动时主线程约 15–20% 花在 AsyncImagePainter 的
- * onRemembered/onForgotten 上）。这里改成：
- * 1. 先用固定 key 同步查 Coil 内存缓存，命中就直接画，不起协程；
- * 2. 未命中才起一个 LaunchedEffect 走 ImageLoader.execute（仍用 ThumbnailFetcher + 内存缓存），
- *    拦截器链跑在 Dispatchers.Default（见 GridThumbLoader）；
- * 3. 结果写进 [CellThumb.bitmap]，组合阶段不读它，所以到达时不重组、不重测量。
- *
- * key 方案与后续持久缓存统一：th:v1:卷:id:修改时间:尺寸档位。
- */
-@Composable
-private fun rememberCellThumb(item: MediaItem, thumbSize: Int): CellThumb {
-    val context = LocalContext.current
-    val loader = remember(context) { GridThumbLoader.get(context) }
-    val bucket = ThumbnailFetcher.bucket(thumbSize, thumbSize)
-    val cacheKey = remember(item.key, item.dateModified, bucket) { thumbCacheKey(item, bucket) }
-    val thumb = remember(cacheKey) {
-        CellThumb(loader.memoryCache?.get(MemoryCache.Key(cacheKey))?.bitmap?.also { ThumbStats.memoryHit() })
-    }
-    // 判断用的是 remember 时的初值（普通字段），不是状态：位图到达不会让这里重组
-    if (thumb.initial == null) {
-        LaunchedEffect(cacheKey) {
-            val started = SystemClock.elapsedRealtime()
-            val request = ImageRequest.Builder(context)
-                // images/video 集合 Uri：能拿到 MediaProvider 的持久缩略图缓存
-                .data(item.thumbUri)
-                .size(thumbSize)
-                .precision(Precision.INEXACT)
-                .memoryCacheKey(cacheKey)
-                // 同一个 key 也作持久缓存 key：重启后直接读磁盘上的小 JPEG，不再重新生成
-                .diskCacheKey(cacheKey)
-                .build()
-            val result = loader.execute(request)
-            if (result is SuccessResult) {
-                ThumbStats.loaded(ThumbStats.consumeDiskHit(cacheKey), SystemClock.elapsedRealtime() - started)
-            }
-            thumb.bitmap = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
-        }
-    }
-    return thumb
-}
-
-/** 一格的缩略图：[bitmap] 是状态，只在绘制阶段读（drawWithCache），到达时只触发重画 */
-@Stable
-private class CellThumb(val initial: Bitmap?) {
-    var bitmap by mutableStateOf(initial)
-}
-
-/**
- * 网格专用的 ImageLoader：与全局 Coil 共用内存/磁盘缓存和 ThumbnailFetcher，
- * 只是把拦截器链（内存缓存查找、key 计算、EngineInterceptor）放到 Dispatchers.Default。
- * 默认的 Main.immediate 会让每张缩略图的这段工作都在主线程上跑（profile：甩动时主线程样本的 7.8%）。
- * 相簿/文件夹封面的 AsyncImage 仍用全局 loader（保留它同步命中内存缓存、首帧即出图的行为）。
- */
-private object GridThumbLoader {
-    @Volatile private var loader: ImageLoader? = null
-    fun get(context: Context): ImageLoader = loader ?: synchronized(this) {
-        loader ?: context.imageLoader.newBuilder()
-            .interceptorDispatcher(Dispatchers.Default)
-            .build()
-            .also { loader = it }
-    }
-}
-
-/** 缩略图缓存 key：内存缓存现在用、持久缓存将来也用同一套 */
-fun thumbCacheKey(item: MediaItem, bucket: Int): String =
-    "th:v1:${item.volume}:${item.id}:${item.dateModified}:$bucket"
-
-/** 分组缓存：用普通对象而不是 snapshot 状态，避免在组合期间写状态引发额外重组 */
-private class EntriesCache {
-    var entries: List<GridEntry> = emptyList()
-    var count: Int = 0
 }

@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "samples": [
+    {
+      "format": "DNG",
+      "camera_model": "Apple iPhone 6s Plus",
+      "filename": "dng_apple_iphone_6s_plus.dng",
+      "bytes": 10227467,
+      "sha256": "845fee4f09c832af3728778737f5ae9b99124debb821b6e2066b94aed1daa91c",
+      "url": "https://raw.pixls.us/getfile.php/915/nice/Apple%20-%20iPhone%206s%20Plus%20-%2016bit%20(4:3).DNG",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "DNG",
+      "camera_model": "Ricoh GR",
+      "filename": "dng_ricoh_gr.dng",
+      "bytes": 12129815,
+      "sha256": "7ceec1ea31c56b6e0414202504581b915f17818ffe018b4c8bba1393332c405e",
+      "url": "https://raw.pixls.us/getfile.php/996/nice/Ricoh%20-%20GR%20-%2012bit%20(4:3).DNG",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "DNG",
+      "camera_model": "Leica M9",
+      "filename": "dng_leica_m9.dng",
+      "bytes": 18324480,
+      "sha256": "d1d162fce62210b8951c862189a6098329b5163b7f7492dc397c6e53bba04239",
+      "url": "https://raw.pixls.us/getfile.php/753/nice/Leica%20-%20M9%20-%208bit%208bit%20compressed%20(3:2).DNG",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "CR2",
+      "camera_model": "Canon EOS 350D",
+      "filename": "cr2_canon_eos_350d.cr2",
+      "bytes": 10586467,
+      "sha256": "8cbb84e04d93b005fe082da9c954122a612b5281af00aa088d767850f343fd38",
+      "url": "https://raw.pixls.us/getfile.php/758/nice/Canon%20-%20EOS%20350D%20-%20RAW%20(3:2).CR2",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "CR2",
+      "camera_model": "Canon EOS 7D (sRAW2)",
+      "filename": "cr2_canon_eos_7d_sraw2.cr2",
+      "bytes": 11062629,
+      "sha256": "3789b1ba5d880613104637c40a06619cd9f3b54b0cf62d2d95b9f9e885edcf6e",
+      "url": "https://raw.pixls.us/getfile.php/129/nice/Canon%20-%20EOS%207D%20-%20sRAW2%20(sRAW)%20(3:2).CR2",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "CR2",
+      "camera_model": "Canon EOS 350D (sample_canon_350d_broken.cr2)",
+      "filename": "cr2_canon_350d_broken.cr2",
+      "bytes": 9724334,
+      "sha256": "4363ee81c4821c49e7d9197c2458df754b8117b4253f4f2ac7b7c05154c74ad6",
+      "url": "https://raw.githubusercontent.com/f-spot/raw-samples/master/CR2/sample_canon_350d_broken.cr2",
+      "license": "CCL",
+      "is_corrupt": true,
+      "magic_verified": true
+    },
+    {
+      "format": "NEF",
+      "camera_model": "Nikon D40X",
+      "filename": "nef_nikon_d40x.nef",
+      "bytes": 8703357,
+      "sha256": "c3e4956f7e2d1f1b3f846b6ec9552678073db0bcaeb51132ec4c60bd2229d56e",
+      "url": "https://raw.pixls.us/getfile.php/804/nice/Nikon%20-%20D40X%20-%2012bit%2012bit%20compressed%20(Lossy%20(type%201))%20(3:2).NEF",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "NEF",
+      "camera_model": "Nikon D3200",
+      "filename": "nef_nikon_d3200.nef",
+      "bytes": 22582799,
+      "sha256": "91657dd8e9c7a086826683f6d20799685657dd7ca2056702b145851465f57cd3",
+      "url": "https://raw.pixls.us/getfile.php/743/nice/Nikon%20-%20D3200%20-%2012bit%2012bit%20compressed%20(Lossy%20(type%202))%20(3:2).NEF",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "ARW",
+      "camera_model": "Sony SLT-A57",
+      "filename": "arw_sony_slt_a57.arw",
+      "bytes": 16515072,
+      "sha256": "0e9064f369a3947f892c1d7b1971f75d3879f5673134932d5cc7a67bf4263ba4",
+      "url": "https://raw.pixls.us/getfile.php/858/nice/Sony%20-%20SLT-A57%20-%2012bit%2012bit%20compressed%20(3:2).arw",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "ARW",
+      "camera_model": "Sony NEX-6",
+      "filename": "arw_sony_nex6.arw",
+      "bytes": 16646144,
+      "sha256": "bf4c6d21136aa4fd626212fe72b962b6404e3fca45cdc3b6afbed8e73fee2cf8",
+      "url": "https://raw.pixls.us/getfile.php/782/nice/Sony%20-%20NEX-6%20-%2012bit%2012bit%20compressed%20(3:2).ARW",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "CR3",
+      "camera_model": "Canon EOS M50",
+      "filename": "cr3_canon_eos_m50.cr3",
+      "bytes": 20948692,
+      "sha256": "15384b775867ec4c42b11882837f1e368cedc0561832ffab271221e6bb80be4c",
+      "url": "https://raw.pixls.us/getfile.php/2663/nice/Canon%20-%20EOS%20M50%20-%20CRAW%20(3:2).CR3",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "RAF",
+      "camera_model": "Fujifilm X-S1",
+      "filename": "raf_fujifilm_xs1.raf",
+      "bytes": 19752160,
+      "sha256": "e4652f3710cc972712a25370988ad8d72c8bf368956215348ea77b17d95f36f7",
+      "url": "https://raw.pixls.us/getfile.php/997/nice/Fujifilm%20-%20X-S1%20-%2012bit%2012bit%20uncompressed%20(4:3).RAF",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "ORF",
+      "camera_model": "Olympus E-P3",
+      "filename": "orf_olympus_ep3.orf",
+      "bytes": 11863288,
+      "sha256": "540edabdd9d4e6ef8602f56443730cc3133d714dc4d3d2c607e2f0aa6be5cbcd",
+      "url": "https://raw.pixls.us/getfile.php/241/nice/Olympus%20-%20E-P3%20-%2016bit%20(4:3).ORF",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "RW2",
+      "camera_model": "Panasonic DMC-GF6",
+      "filename": "rw2_panasonic_gf6.rw2",
+      "bytes": 14766592,
+      "sha256": "d62b994d5024d75c7fa4f4d71619fcf1aa423a59f9a9e737c999864ffbb8048d",
+      "url": "https://raw.pixls.us/getfile.php/741/nice/Panasonic%20-%20DMC-GF6%20-%2016:9.RW2",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    },
+    {
+      "format": "PEF",
+      "camera_model": "Pentax K-x",
+      "filename": "pef_pentax_kx.pef",
+      "bytes": 14201244,
+      "sha256": "51a3f22d702353b246684dca79f83c79cfdbdf9892702ae5ac55dd469e239bb6",
+      "url": "https://raw.pixls.us/getfile.php/831/nice/Pentax%20-%20K-x%20-%2012bit%20(3:2).PEF",
+      "license": "CC0",
+      "is_corrupt": false,
+      "magic_verified": true
+    }
+  ]
+}

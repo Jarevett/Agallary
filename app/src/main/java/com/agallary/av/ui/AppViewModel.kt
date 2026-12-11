@@ -1,6 +1,7 @@
 package com.agallary.av.ui
 
 import android.app.Application
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.agallary.BuildConfig
@@ -17,13 +18,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+@Stable
 class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val settingsStore = SettingsStore(app)
+    private val appSettingsStore = com.agallary.data.SettingsStore(app)
     private val historyStore = HistoryStore(app)
     private val bookmarkStore = com.agallary.av.data.BookmarkStore(app)
     private val resumeStore = com.agallary.av.data.ResumeStore(app)
@@ -40,6 +44,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val settings: StateFlow<AppSettings> =
         settingsStore.settings.stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
 
+    /** 1.7.3：视频后台与息屏继续播放开关（由全局 SettingsStore 持久化，零延迟热流供 PlayerScreen 订阅） */
+    val backgroundVideoPlay: StateFlow<Boolean> =
+        appSettingsStore.backgroundVideoPlayFlow.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     val recent: StateFlow<List<RecentItem>> =
         historyStore.items.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -51,10 +59,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val resumePositions: StateFlow<Map<String, Long>> =
         resumeStore.positions.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
+    /** 直接读取 DataStore 持久化书签与续播位置，避免 delay 盲等或空表竞态 */
+    suspend fun awaitResumeTarget(uri: String): Pair<Long, String> {
+        val currentSettings = settingsStore.settings.first()
+        val bookmarkPos = bookmarkStore.items.first().firstOrNull { it.uri == uri }?.positionMs
+        val resumePos = resumeStore.getPosition(uri)
+        return com.agallary.av.data.ResumePolicy.resolveResumeTarget(
+            bookmarkPosMs = bookmarkPos,
+            resumePosMs = resumePos,
+            resumeEnabled = currentSettings.resumePlayback
+        )
+    }
+
     /** 记录播放进度（设置里的"记住播放位置"关掉时直接忽略） */
-    fun rememberPosition(uri: String, positionMs: Long, durationMs: Long) {
+    fun rememberPosition(uri: String, positionMs: Long, durationMs: Long, codec: String = "unknown") {
         if (!settings.value.resumePlayback) return
-        viewModelScope.launch { resumeStore.save(uri, positionMs, durationMs) }
+        viewModelScope.launch { resumeStore.save(uri, positionMs, durationMs, codec) }
     }
 
     fun forgetPosition(uri: String) {
@@ -63,12 +83,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleBookmark(bookmark: com.agallary.model.Bookmark, existsUri: String?) {
         viewModelScope.launch {
-            if (existsUri != null) bookmarkStore.remove(existsUri) else bookmarkStore.put(bookmark)
+            if (existsUri != null) {
+                bookmarkStore.remove(existsUri)
+                AppLog.i("[Bookmark] 取消书签 kind=${bookmark.kind} name=${bookmark.displayName} uri=$existsUri")
+            } else {
+                bookmarkStore.put(bookmark)
+                AppLog.i("[Bookmark] 添加书签 kind=${bookmark.kind} name=${bookmark.displayName} uri=${bookmark.uri}")
+            }
         }
     }
 
     fun removeBookmark(uri: String) {
-        viewModelScope.launch { bookmarkStore.remove(uri) }
+        viewModelScope.launch {
+            bookmarkStore.remove(uri)
+            AppLog.i("[Bookmark] 移除书签 uri=$uri")
+        }
     }
 
     fun setBookmarksEnabled(enabled: Boolean) {

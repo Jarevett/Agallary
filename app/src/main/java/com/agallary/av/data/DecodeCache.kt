@@ -3,6 +3,8 @@ package com.agallary.av.data
 import android.util.LruCache
 import com.agallary.model.DecodeOutcome
 import com.agallary.model.ImageMeta
+import kotlinx.coroutines.CompletableDeferred
+import java.util.concurrent.ConcurrentHashMap
 
 /** 缓存里的一张图（位图 + 元数据 + 展示所需信息） */
 data class CachedImage(
@@ -17,6 +19,40 @@ data class CachedImage(
     /** 只有实况照片才留整份文件字节（抽取内嵌视频要用），普通照片不留 */
     val motionBytes: ByteArray? = null
 )
+
+/**
+ * 纯 Kotlin 并发请求合并器：同一个 key 并发请求时仅执行一次 [loader]，其余等待者共享结果。
+ */
+class InFlightCoalescer<K : Any, V> {
+    private val inFlight = ConcurrentHashMap<K, CompletableDeferred<V?>>()
+
+    suspend fun getOrLoad(
+        key: K,
+        readCache: (K) -> V? = { null },
+        writeCache: (K, V) -> Unit = { _, _ -> },
+        loader: suspend () -> V?
+    ): V? {
+        readCache(key)?.let { return it }
+        val fresh = CompletableDeferred<V?>()
+        val existing = inFlight.putIfAbsent(key, fresh)
+        if (existing != null) {
+            return existing.await() ?: readCache(key)
+        }
+        return try {
+            val result = loader()
+            if (result != null) {
+                writeCache(key, result)
+            }
+            fresh.complete(result)
+            result
+        } catch (t: Throwable) {
+            fresh.complete(null)
+            throw t
+        } finally {
+            inFlight.remove(key, fresh)
+        }
+    }
+}
 
 /**
  * 解码结果内存缓存。
@@ -34,19 +70,54 @@ class DecodeCache {
 
     private val cache = object : LruCache<String, CachedImage>(maxBytes.toInt()) {
         override fun sizeOf(key: String, value: CachedImage): Int =
-            (value.outcome.bitmap?.byteCount ?: 0).coerceAtLeast(1)
+            bitmapBytesOf(value).coerceAtLeast(1)
 
         override fun entryRemoved(evicted: Boolean, key: String, oldValue: CachedImage, newValue: CachedImage?) {
             // 故意不 recycle：位图可能正被界面绘制
         }
     }
 
+    private fun bitmapBytesOf(value: CachedImage): Int {
+        val bmp = value.outcome.bitmap ?: return 0
+        return runCatching { bmp.allocationByteCount }
+            .getOrElse { runCatching { bmp.byteCount }.getOrDefault(0) }
+    }
+
+    private val coalescer = InFlightCoalescer<String, CachedImage>()
+
     fun get(key: String): CachedImage? = cache.get(key)
 
     fun put(key: String, value: CachedImage) {
-        if ((value.outcome.bitmap?.byteCount ?: 0) > maxBytes) return
+        if (bitmapBytesOf(value) > maxBytes) return
         cache.put(key, value)
     }
+
+    /** 精准淘汰某个 Uri 对应的所有缓存条目（如编辑覆盖原图或用户主动重新解码后调用） */
+    fun evictByUri(uri: android.net.Uri) {
+        val prefix = "$uri|"
+        val snapshot = cache.snapshot()
+        for (k in snapshot.keys) {
+            if (k.startsWith(prefix)) {
+                cache.remove(k)
+            }
+        }
+    }
+
+    /**
+     * 并发去重：Pager 离屏邻页与相邻预热同时命中同一张图时合并为单次解码。
+     */
+    suspend fun getOrDecode(
+        key: String,
+        cacheOnSuccess: Boolean = true,
+        loader: suspend () -> CachedImage?
+    ): CachedImage? = coalescer.getOrLoad(
+        key = key,
+        readCache = { cache.get(it) },
+        writeCache = { k, v -> if (cacheOnSuccess) put(k, v) },
+        loader = loader
+    )
+
+    fun utilization(): Float = cache.size().toFloat() / maxBytes.toFloat().coerceAtLeast(1f)
 
     fun clear() = cache.evictAll()
 

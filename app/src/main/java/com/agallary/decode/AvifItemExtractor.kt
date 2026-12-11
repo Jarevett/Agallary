@@ -34,7 +34,11 @@ object AvifItemExtractor {
         val width: Int,
         val height: Int,
         /** av1C 盒的内容，即 AV1CodecConfigurationRecord（可能不含序列头） */
-        val av1c: ByteArray?
+        val av1c: ByteArray?,
+        /** irot 旋转（已转为顺时针角度：0 / 90 / 180 / 270） */
+        val rotationDegrees: Int = 0,
+        /** imir 镜像（-1=无，0=垂直翻转，1=水平翻转） */
+        val mirrorAxis: Int = -1
     ) {
         val totalBytes: Int get() = extents.sumOf { it.length }
         val hasPayload: Boolean get() = extents.isNotEmpty() && totalBytes > 0
@@ -83,6 +87,8 @@ object AvifItemExtractor {
             var w = 0
             var h = 0
             var av1c: ByteArray? = null
+            var rotationDeg = 0
+            var mirrorAxis = -1
             for (index in assoc[id].orEmpty()) {
                 val box = props.getOrNull(index - 1) ?: continue
                 when (box.type) {
@@ -91,9 +97,16 @@ object AvifItemExtractor {
                         h = u32(bytes, box.payload + 8)
                     }
                     "av1C" -> if (av1c == null) av1c = bytes.copyOfRange(box.payload, box.end)
+                    "irot" -> if (box.payload < box.end) {
+                        val ccw = (u8(bytes, box.payload) and 0x03) * 90
+                        rotationDeg = (360 - ccw) % 360
+                    }
+                    "imir" -> if (box.payload < box.end) {
+                        mirrorAxis = u8(bytes, box.payload) and 0x01
+                    }
                 }
             }
-            items.add(Item(id, type, loc, w, h, av1c))
+            items.add(Item(id, type, loc, w, h, av1c, rotationDeg, mirrorAxis))
         }
         // iinf 里有、iloc 里没有的 item（例如只做引用不存数据）也列出来，便于排查
         for ((id, type) in types) {
@@ -215,8 +228,9 @@ object AvifItemExtractor {
         val iinf = kids.firstOrNull { it.type == "iinf" } ?: return emptyMap()
         val v = u8(bytes, iinf.payload)
         var p = iinf.payload + 4
-        val count = if (v == 0) u16(bytes, p) else u32(bytes, p)
+        val rawCount = if (v == 0) u16(bytes, p) else u32(bytes, p)
         p += if (v == 0) 2 else 4
+        val count = clampBoxCount(rawCount, iinf.end - p, 8)
         val out = HashMap<Int, String>(count)
         for (infe in boxes(bytes, p, iinf.end)) {
             if (infe.type != "infe") continue
@@ -247,11 +261,12 @@ object AvifItemExtractor {
         val indexSize = if (v >= 1) u8(bytes, iloc.payload + 5) and 0x0F else 0
 
         var p = iloc.payload + 6
-        val count = if (v < 2) u16(bytes, p) else u32(bytes, p)
+        val rawCount = if (v < 2) u16(bytes, p) else u32(bytes, p)
         p += if (v < 2) 2 else 4
+        val count = clampBoxCount(rawCount, iloc.end - p, 8)
 
-        val out = LinkedHashMap<Int, List<Extent>>()
-        repeat(count) {
+        val out = LinkedHashMap<Int, List<Extent>>(count)
+        for (idx in 0 until count) {
             if (p + 2 > iloc.end) return out
             val id = if (v < 2) u16(bytes, p).also { p += 2 } else u32(bytes, p).also { p += 4 }
             var method = 0
@@ -261,10 +276,12 @@ object AvifItemExtractor {
             }
             p += 2 // data_reference_index
             val base = readN(bytes, p, baseSize).also { p = it.second }.first
-            val extentCount = u16(bytes, p)
+            val rawExtCount = u16(bytes, p)
             p += 2
+            val extentCount = clampBoxCount(rawExtCount, iloc.end - p, maxOf(1, offsetSize + lengthSize), 1024)
             val list = ArrayList<Extent>(extentCount)
-            repeat(extentCount) {
+            for (ei in 0 until extentCount) {
+                if (p >= iloc.end) break
                 if (v >= 1 && indexSize > 0) p = readN(bytes, p, indexSize).second
                 val off = readN(bytes, p, offsetSize).also { p = it.second }.first
                 val len = readN(bytes, p, lengthSize).also { p = it.second }.first
@@ -316,14 +333,15 @@ object AvifItemExtractor {
             u8(bytes, ipma.payload + 3)
         val wide = flags and 1 == 1
         var p = ipma.payload + 4
-        val count = u32(bytes, p)
+        val rawCount = u32(bytes, p)
         p += 4
+        val count = clampBoxCount(rawCount, ipma.end - p, 3)
         val out = HashMap<Int, List<Int>>(count)
-        repeat(count) {
-            if (p > ipma.end) return out
+        for (idx in 0 until count) {
+            if (p >= ipma.end) return out
             val id = if (v < 1) u16(bytes, p).also { p += 2 } else u32(bytes, p).also { p += 4 }
             if (p >= ipma.end) return out
-            val n = u8(bytes, p)
+            val n = clampBoxCount(u8(bytes, p), ipma.end - (p + 1), if (wide) 2 else 1, 1024)
             p++
             val list = ArrayList<Int>(n)
             repeat(n) {
@@ -340,6 +358,19 @@ object AvifItemExtractor {
             out[id] = list
         }
         return out
+    }
+
+    /** 安全夹取 ISO-BMFF 盒内的条目数量，防止异常文件头触发 OOM / 负容量异常 */
+    internal fun clampBoxCount(
+        rawCount: Int,
+        remainingBytes: Int,
+        minEntryBytes: Int,
+        hardCap: Int = 4096
+    ): Int {
+        if (remainingBytes <= 0 || minEntryBytes <= 0) return 0
+        val unsigned = rawCount.toLong() and 0xFFFFFFFFL
+        val maxByBytes = (remainingBytes / minEntryBytes).toLong()
+        return minOf(unsigned, maxByBytes, hardCap.toLong()).toInt().coerceAtLeast(0)
     }
 
     /** iref 里 'auxl' 引用：Alpha 图 → 主图 */

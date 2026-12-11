@@ -1,0 +1,1527 @@
+[
+  {
+    "file": "crafted_google_v2_rdf_child_syntax.jpg",
+    "size_bytes": 318229,
+    "container": "JPEG",
+    "exif_make": "Google",
+    "source_kind": "spec_crafted",
+    "source": "Android Motion Photo V2 XMP <rdf:li> child-element syntax",
+    "notes": "Tests <Item:Semantic>MotionPhoto</Item:Semantic><Item:Length>N</Item:Length> child XML form",
+    "expected_motion": true,
+    "detected": {
+      "brand": "GOOGLE_PIXEL",
+      "protocol": "GOOGLE_MOTION_V2",
+      "video_offset": 3299,
+      "video_length": 314930,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 500000
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 640,
+      "height": 480,
+      "fps": 24.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_honor_magicos_heic_free.heic",
+    "size_bytes": 339082,
+    "container": "ISOBMFF(heix)",
+    "exif_make": "HONOR",
+    "source_kind": "spec_crafted",
+    "source": "Honor MagicOS HEIC trailing 'free' box envelope with v2_f/LIVE_ trailer",
+    "notes": "Honor MagicOS HEIC with MP4 + 60B v2_f/LIVE_ trailer wrapped inside trailing 'free' box",
+    "expected_motion": true,
+    "detected": {
+      "brand": "HONOR",
+      "protocol": "HONOR_HEIC_FREE_LIVE",
+      "video_offset": 62131,
+      "video_length": 276891,
+      "trailing_bytes_trimmed": 60,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1280,
+      "height": 720,
+      "fps": 30.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_honor_magicos_v2_live.jpg",
+    "size_bytes": 279104,
+    "container": "JPEG",
+    "exif_make": "HONOR",
+    "source_kind": "spec_crafted",
+    "source": "Honor MagicOS 60-byte ASCII trailer (v2_f + start:dur + LIVE_<len+20> + HiHonor_OfflineData)",
+    "notes": "Honor MagicOS Moving Picture JPEG with HiHonor_OfflineData pre-gap and v2_f/LIVE_ trailer",
+    "expected_motion": true,
+    "detected": {
+      "brand": "HONOR",
+      "protocol": "HONOR_LIVE_FOOTER",
+      "video_offset": 2153,
+      "video_length": 276891,
+      "trailing_bytes_trimmed": 60,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1280,
+      "height": 720,
+      "fps": 30.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_huawei_emui_v3_plus1_quirk.jpg",
+    "size_bytes": 317077,
+    "container": "JPEG",
+    "exif_make": "HUAWEI",
+    "source_kind": "spec_crafted",
+    "source": "Huawei EMUI v3_f31_c +1B offset variance (verified in pulsejet/memories PR #1703)",
+    "notes": "Huawei EMUI v3_f31_c real-world quirk where LIVE_ length is off by +1B relative to ftyp",
+    "expected_motion": true,
+    "detected": {
+      "brand": "HUAWEI",
+      "protocol": "HUAWEI_LIVE_FOOTER",
+      "video_offset": 2087,
+      "video_length": 314930,
+      "trailing_bytes_trimmed": 60,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 640,
+      "height": 480,
+      "fps": 24.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_huawei_harmonyos_heic_free.heic",
+    "size_bytes": 339084,
+    "container": "ISOBMFF(heix)",
+    "exif_make": "HUAWEI",
+    "source_kind": "spec_crafted",
+    "source": "Huawei HarmonyOS HEIC trailing 'free' box envelope (huawei_conformance.cpp)",
+    "notes": "Huawei HarmonyOS HEIC with MP4 + 60B v6_f/LIVE_ trailer wrapped inside trailing 'free' box",
+    "expected_motion": true,
+    "detected": {
+      "brand": "HUAWEI",
+      "protocol": "HUAWEI_HEIC_FREE_LIVE",
+      "video_offset": 62133,
+      "video_length": 276891,
+      "trailing_bytes_trimmed": 60,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1280,
+      "height": 720,
+      "fps": 30.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_huawei_harmonyos_minimal_20b.jpg",
+    "size_bytes": 317081,
+    "container": "JPEG",
+    "exif_make": "HUAWEI",
+    "source_kind": "spec_crafted",
+    "source": "Huawei legacy minimal 20-byte LIVE_ trailer without v6_f",
+    "notes": "Huawei legacy Moving Picture JPEG with minimal 20B LIVE_ trailer",
+    "expected_motion": true,
+    "detected": {
+      "brand": "HUAWEI",
+      "protocol": "HUAWEI_LIVE_FOOTER",
+      "video_offset": 2091,
+      "video_length": 314930,
+      "trailing_bytes_trimmed": 60,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 640,
+      "height": 480,
+      "fps": 24.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_huawei_harmonyos_v6_live.jpg",
+    "size_bytes": 279044,
+    "container": "JPEG",
+    "exif_make": "HUAWEI",
+    "source_kind": "spec_crafted",
+    "source": "Huawei EMUI/HarmonyOS 60-byte ASCII trailer (v6_f + start:dur + LIVE_<len+20>)",
+    "notes": "Huawei HarmonyOS Moving Picture JPEG with NO XMP and exact 60B v6_f/LIVE_ trailer",
+    "expected_motion": true,
+    "detected": {
+      "brand": "HUAWEI",
+      "protocol": "HUAWEI_LIVE_FOOTER",
+      "video_offset": 2093,
+      "video_length": 276891,
+      "trailing_bytes_trimmed": 60,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1280,
+      "height": 720,
+      "fps": 30.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_oppo_coloros_olive.heic",
+    "size_bytes": 340252,
+    "container": "ISOBMFF(heix)",
+    "exif_make": "OPPO",
+    "source_kind": "spec_crafted",
+    "source": "OPPO ColorOS OLive Photo HEIC (mpvd + OpCamera XMP)",
+    "notes": "OPPO ColorOS HEIC OLive Photo with mpvd + OpCamera XMP",
+    "expected_motion": true,
+    "detected": {
+      "brand": "OPPO",
+      "protocol": "OPPO_OLIVE_HEIC",
+      "video_offset": 63361,
+      "video_length": 276891,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 550000
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1280,
+      "height": 720,
+      "fps": 30.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_oppo_coloros_olive_v2.jpg",
+    "size_bytes": 318386,
+    "container": "JPEG",
+    "exif_make": "OPPO",
+    "source_kind": "spec_crafted",
+    "source": "OPPO ColorOS OLive Photo V2 spec (OpCamera:OLivePhotoVersion=2 + MotionPhotoOwner=oplus)",
+    "notes": "OPPO/OnePlus/Realme OLive Photo V2 JPEG with OpCamera namespace & EXIF UserComment",
+    "expected_motion": true,
+    "detected": {
+      "brand": "OPPO",
+      "protocol": "OPPO_OLIVE_V2",
+      "video_offset": 3456,
+      "video_length": 314930,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 650000
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 640,
+      "height": 480,
+      "fps": 24.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_oppo_coloros_ultrahdr_hevc.jpg",
+    "size_bytes": 281218,
+    "container": "JPEG",
+    "exif_make": "OnePlus",
+    "source_kind": "spec_crafted",
+    "source": "OPPO ColorOS 15/16 ProXDR UltraHDR + OLive Photo HEVC spec",
+    "notes": "OnePlus/OPPO UltraHDR GainMap + OLive Photo HEVC JPEG",
+    "expected_motion": true,
+    "detected": {
+      "brand": "OPPO",
+      "protocol": "OPPO_OLIVE_V2",
+      "video_offset": 4327,
+      "video_length": 276891,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 720000
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1280,
+      "height": 720,
+      "fps": 30.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_pixel_heic_mpvd_v2.heic",
+    "size_bytes": 378120,
+    "container": "ISOBMFF(heix)",
+    "exif_make": "Google",
+    "source_kind": "spec_crafted",
+    "source": "Android Motion Photo Format v1.0 ISOBMFF mpvd spec",
+    "notes": "Standard Android HEIC Motion Photo with top-level mpvd box (no sefd)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "GOOGLE_PIXEL",
+      "protocol": "GOOGLE_MPVD_HEIC",
+      "video_offset": 63190,
+      "video_length": 314930,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 600000
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 640,
+      "height": 480,
+      "fps": 24.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_vivo_originos_single.heic",
+    "size_bytes": 340161,
+    "container": "ISOBMFF(heix)",
+    "exif_make": "vivo",
+    "source_kind": "spec_crafted",
+    "source": "vivo OriginOS single-file HEIC (mpvd + EXIF Make=vivo + lpex)",
+    "notes": "vivo OriginOS single-file HEIC with mpvd + lpex",
+    "expected_motion": true,
+    "detected": {
+      "brand": "VIVO",
+      "protocol": "VIVO_SINGLE_HEIC",
+      "video_offset": 63186,
+      "video_length": 276975,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 600000
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1280,
+      "height": 720,
+      "fps": 30.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_vivo_originos_single_x300.jpg",
+    "size_bytes": 318514,
+    "container": "JPEG",
+    "exif_make": "vivo",
+    "source_kind": "spec_crafted",
+    "source": "vivo OriginOS X300 single-file spec (ZlcVivoSinglePlugin.kt / inspector_oppo_vivo.cpp)",
+    "notes": "vivo X300 OriginOS single-file JPEG with moov/lpex + trailing vivoMediaExtInfo/cameralbum! uuid box",
+    "expected_motion": true,
+    "detected": {
+      "brand": "VIVO",
+      "protocol": "VIVO_SINGLE_V2",
+      "video_offset": 3123,
+      "video_length": 315014,
+      "trailing_bytes_trimmed": 377,
+      "presentation_timestamp_us": 600000
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 640,
+      "height": 480,
+      "fps": 24.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_vivo_originos_ultrahdr_single.jpg",
+    "size_bytes": 281379,
+    "container": "JPEG",
+    "exif_make": "vivo",
+    "source_kind": "spec_crafted",
+    "source": "vivo OriginOS UltraHDR + single-file Live Photo spec",
+    "notes": "vivo/iQOO single-file UltraHDR GainMap + HEVC MP4 + vivo uuid trailer",
+    "expected_motion": true,
+    "detected": {
+      "brand": "VIVO",
+      "protocol": "VIVO_SINGLE_V2",
+      "video_offset": 4027,
+      "video_length": 276975,
+      "trailing_bytes_trimmed": 377,
+      "presentation_timestamp_us": 620000
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1280,
+      "height": 720,
+      "fps": 30.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_xiaomi_8k_hevc_live.jpg",
+    "size_bytes": 1796101,
+    "container": "JPEG",
+    "exif_make": "Xiaomi",
+    "source_kind": "spec_crafted",
+    "source": "Xiaomi 8K (7680x4320) HEVC HyperOS Live Photo + SEF mpv3 dual-trailer",
+    "notes": "Real 7680x4320 8K HEVC MP4 payload + SEF mpv3 75B trailer + Xiaomi EXIF",
+    "expected_motion": true,
+    "detected": {
+      "brand": "XIAOMI",
+      "protocol": "XIAOMI_HYPEROS_V2",
+      "video_offset": 13710,
+      "video_length": 1782316,
+      "trailing_bytes_trimmed": 75,
+      "presentation_timestamp_us": 200000
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 7680,
+      "height": 4320,
+      "fps": 10.0,
+      "duration_sec": 0.4,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_xiaomi_hyperos_heic.heic",
+    "size_bytes": 340144,
+    "container": "ISOBMFF(heix)",
+    "exif_make": "Xiaomi",
+    "source_kind": "spec_crafted",
+    "source": "Xiaomi HyperOS HEIC Live Photo (mpvd + MiCamera/GCamera XMP)",
+    "notes": "Xiaomi HyperOS HEIC Live Photo with mpvd",
+    "expected_motion": true,
+    "detected": {
+      "brand": "XIAOMI",
+      "protocol": "XIAOMI_HYPEROS_HEIC",
+      "video_offset": 63253,
+      "video_length": 276891,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 600000
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1280,
+      "height": 720,
+      "fps": 30.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "crafted_xiaomi_miui_legacy_v1.jpg",
+    "size_bytes": 317675,
+    "container": "JPEG",
+    "exif_make": "Xiaomi",
+    "source_kind": "spec_crafted",
+    "source": "Xiaomi MIUI Legacy MicroVideo V1 + MiCamera:XMPMeta spec",
+    "notes": "Xiaomi MIUI legacy V1 JPEG with GCamera:MicroVideoOffset + MiCamera:XMPMeta",
+    "expected_motion": true,
+    "detected": {
+      "brand": "XIAOMI",
+      "protocol": "XIAOMI_MICROVIDEO_V1",
+      "video_offset": 2745,
+      "video_length": 314930,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 500000
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 640,
+      "height": 480,
+      "fps": 24.0,
+      "duration_sec": 1.2,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "neg_animated_avif.avif",
+    "size_bytes": 110043,
+    "container": "ISOBMFF(avis)",
+    "exif_make": "",
+    "source_kind": "real_public",
+    "source": "workspace://格式样张/05-avif-animated.avif",
+    "notes": "Negative control: Animated AVIF image sequence",
+    "expected_motion": false,
+    "detected": null,
+    "ffprobe": null,
+    "verified_ok": true
+  },
+  {
+    "file": "neg_animated_heic_msf1.heic",
+    "size_bytes": 1286575,
+    "container": "ISOBMFF(hevc)",
+    "exif_make": "",
+    "source_kind": "real_public",
+    "source": "workspace://格式样张/06-heic-animated.heic",
+    "notes": "Negative control: Animated HEIC image sequence (msf1 + top-level moov)",
+    "expected_motion": false,
+    "detected": null,
+    "ffprobe": null,
+    "verified_ok": true
+  },
+  {
+    "file": "neg_disabled_motionphoto_zero.jpg",
+    "size_bytes": 317991,
+    "container": "JPEG",
+    "exif_make": "Google",
+    "source_kind": "spec_crafted",
+    "source": "Explicit GCamera:MotionPhoto='0' negative control",
+    "notes": "Negative control: MotionPhoto='0' explicitly disabled even with trailing MP4 bytes",
+    "expected_motion": false,
+    "detected": null,
+    "ffprobe": null,
+    "verified_ok": true
+  },
+  {
+    "file": "neg_plain_heic.heic",
+    "size_bytes": 62043,
+    "container": "ISOBMFF(heix)",
+    "exif_make": "",
+    "source_kind": "real_public",
+    "source": "workspace://格式样张/09-heic-hdr.heic",
+    "notes": "Negative control: Plain static HDR HEIC",
+    "expected_motion": false,
+    "detected": null,
+    "ffprobe": null,
+    "verified_ok": true
+  },
+  {
+    "file": "neg_plain_jpeg.jpg",
+    "size_bytes": 2083,
+    "container": "JPEG",
+    "exif_make": "Canon",
+    "source_kind": "spec_crafted",
+    "source": "Ordinary JPEG negative control",
+    "notes": "Negative control: Plain JPEG",
+    "expected_motion": false,
+    "detected": null,
+    "ffprobe": null,
+    "verified_ok": true
+  },
+  {
+    "file": "neg_real_androidx_video_removed.jpg",
+    "size_bytes": 131582,
+    "container": "JPEG",
+    "exif_make": "Google",
+    "source_kind": "real_public",
+    "source": "https://github.com/androidx/media/blob/release/libraries/test_data/src/test/assets/media/jpeg/pixel-motion-photo-video-removed-shortened.jpg",
+    "notes": "Official AndroidX negative control: MotionPhoto='1' XMP present but MP4 video was stripped",
+    "expected_motion": false,
+    "detected": null,
+    "ffprobe": null,
+    "verified_ok": true
+  },
+  {
+    "file": "neg_real_pixel8_ultrahdr_only.jpg",
+    "size_bytes": 267463,
+    "container": "JPEG",
+    "exif_make": "Google",
+    "source_kind": "real_public",
+    "source": "https://github.com/ente-io/motion_photos/blob/main/assets/pixel_8.jpg",
+    "notes": "Negative control: Real Pixel 8 UltraHDR JPEG (Primary+GainMap, NO MotionPhoto)",
+    "expected_motion": false,
+    "detected": null,
+    "ffprobe": null,
+    "verified_ok": true
+  },
+  {
+    "file": "neg_truncated_corrupt_ftyp.jpg",
+    "size_bytes": 3096,
+    "container": "JPEG",
+    "exif_make": "Xiaomi",
+    "source_kind": "spec_crafted",
+    "source": "Corrupt/truncated ftyp without valid moov/mdat negative control",
+    "notes": "Negative control: Declared MotionPhoto='1' with corrupt truncated MP4 tail",
+    "expected_motion": false,
+    "detected": null,
+    "ffprobe": null,
+    "verified_ok": true
+  },
+  {
+    "file": "real_androidx_pixel_2hevc.jpg",
+    "size_bytes": 6091329,
+    "container": "JPEG",
+    "exif_make": "Google",
+    "source_kind": "real_public",
+    "source": "https://github.com/androidx/media/blob/release/libraries/test_data/src/test/assets/media/jpeg/pixel-motion-photo-2-hevc-tracks.jpg",
+    "notes": "Official Google AndroidX Media3 Pixel Motion Photo with 2 HEVC video tracks",
+    "expected_motion": true,
+    "detected": {
+      "brand": "GOOGLE_PIXEL",
+      "protocol": "GOOGLE_MOTION_V2",
+      "video_offset": 2603594,
+      "video_length": 3487735,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 1133745
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1024,
+      "height": 768,
+      "fps": 27.61,
+      "duration_sec": 2.101,
+      "has_audio": false,
+      "audio_codec": null
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_androidx_pixel_noexif.jpg",
+    "size_bytes": 139341,
+    "container": "JPEG",
+    "exif_make": "",
+    "source_kind": "real_public",
+    "source": "https://github.com/androidx/media/blob/release/libraries/test_data/src/test/assets/media/jpeg/pixel-motion-photo-without-exif-shortened.jpg",
+    "notes": "Official Google AndroidX Media3 Pixel Motion Photo with EXIF stripped",
+    "expected_motion": true,
+    "detected": {
+      "brand": "GOOGLE_PIXEL",
+      "protocol": "GOOGLE_MOTION_V2",
+      "video_offset": 130611,
+      "video_length": 8730,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 1024,
+      "height": 768,
+      "fps": 15.36,
+      "duration_sec": 2.474,
+      "has_audio": false,
+      "audio_codec": null
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_androidx_sample_mp.heic",
+    "size_bytes": 57672,
+    "container": "ISOBMFF(heic)",
+    "exif_make": "",
+    "source_kind": "real_public",
+    "source": "https://github.com/androidx/media/blob/release/libraries/test_data/src/test/assets/media/heif/sample_MP.heic",
+    "notes": "Official Google AndroidX Media3 HEIC Motion Photo (64-bit extended mpvd box header = 16B!)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "GOOGLE_PIXEL",
+      "protocol": "GOOGLE_MPVD_HEIC",
+      "video_offset": 28869,
+      "video_length": 28803,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 80,
+      "height": 60,
+      "fps": 30.06,
+      "duration_sec": 1.231,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_ente_heic_mp.heic",
+    "size_bytes": 3649069,
+    "container": "ISOBMFF(heic)",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/ente-io/motion_photos/blob/main/assets/motionphoto.heic",
+    "notes": "Real Samsung HEIC mpv2 with sefd NESTED inside mpvd AND broken XMP Item:Length=80!",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_MPVD_SEFD_HEIC",
+      "video_offset": 1455411,
+      "video_length": 2193459,
+      "trailing_bytes_trimmed": 199,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1440,
+      "height": 1080,
+      "fps": 29.76,
+      "duration_sec": 2.083,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_oppo_coloros15_ultrahdr.jpg",
+    "size_bytes": 13359471,
+    "container": "JPEG",
+    "exif_make": "OPPO",
+    "source_kind": "real_public",
+    "source": "https://github.com/21Z121Z1/XDRemux/blob/main/fixtures/motion-photo/oppo/coloros15-ultrahdr-02.jpg",
+    "notes": "Real OPPO Find X8 Ultra ColorOS 15 UltraHDR OLive Photo with 2,572B trailing jxrs watermark metadata",
+    "expected_motion": true,
+    "detected": {
+      "brand": "OPPO",
+      "protocol": "OPPO_OLIVE_V2",
+      "video_offset": 4610334,
+      "video_length": 8746565,
+      "trailing_bytes_trimmed": 2572,
+      "presentation_timestamp_us": 1433190
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1920,
+      "height": 1440,
+      "fps": 30.0,
+      "duration_sec": 3.019,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_oppo_coloros16_dualstream_ultrahdr.jpg",
+    "size_bytes": 24929781,
+    "container": "JPEG",
+    "exif_make": "OPPO",
+    "source_kind": "real_public",
+    "source": "https://github.com/21Z121Z1/XDRemux/blob/main/fixtures/motion-photo/oppo/coloros16-dualstream-ultrahdr-01.jpg",
+    "notes": "Real OPPO Find X9 ColorOS 16 Dual-Stream 3840x3360 4K HDR OLive Photo (trims 1.73MB secondary stream + jxrs!)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "OPPO",
+      "protocol": "OPPO_OLIVE_V2",
+      "video_offset": 6809684,
+      "video_length": 16382706,
+      "trailing_bytes_trimmed": 1737391,
+      "presentation_timestamp_us": 1533287
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 3840,
+      "height": 3360,
+      "fps": 29.34,
+      "duration_sec": 3.033,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_pixel2_2018_mvimg.jpg",
+    "size_bytes": 8961997,
+    "container": "JPEG",
+    "exif_make": "Google",
+    "source_kind": "real_public",
+    "source": "https://commons.wikimedia.org/wiki/File:MVIMG_20180211_141455.jpg",
+    "notes": "Real 2018 Google Pixel 2 MVIMG V1 MicroVideoOffset JPEG",
+    "expected_motion": true,
+    "detected": {
+      "brand": "GOOGLE_PIXEL",
+      "protocol": "GOOGLE_MICROVIDEO_V1",
+      "video_offset": 4979303,
+      "video_length": 3982694,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 1332764
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 1024,
+      "height": 768,
+      "fps": 30.01,
+      "duration_sec": 2.132,
+      "has_audio": false,
+      "audio_codec": null
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_pixel6_v2.jpg",
+    "size_bytes": 4499144,
+    "container": "JPEG",
+    "exif_make": "Google",
+    "source_kind": "real_public",
+    "source": "https://github.com/ente-io/motion_photos/blob/main/assets/pixel_6_small_video.jpg",
+    "notes": "Real Pixel 6 V2 JPEG with 5,635-byte gap between JPEG EOI and MP4 ftyp (breaks 128B EOI rule!)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "GOOGLE_PIXEL",
+      "protocol": "GOOGLE_MOTION_V2",
+      "video_offset": 2709684,
+      "video_length": 1789460,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1440,
+      "height": 1080,
+      "fps": 27.45,
+      "duration_sec": 0.984,
+      "has_audio": false,
+      "audio_codec": null
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_pixel6pro_immich.jpg",
+    "size_bytes": 7851495,
+    "container": "JPEG",
+    "exif_make": "Google",
+    "source_kind": "real_public",
+    "source": "https://github.com/immich-app/test-assets/blob/main/formats/motionphoto/pixel-6-pro.jpg",
+    "notes": "Real Pixel 6 Pro UltraHDR + Motion Photo V2",
+    "expected_motion": true,
+    "detected": {
+      "brand": "GOOGLE_PIXEL",
+      "protocol": "GOOGLE_MOTION_V2",
+      "video_offset": 5316157,
+      "video_length": 2535338,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1440,
+      "height": 1080,
+      "fps": 24.61,
+      "duration_sec": 1.625,
+      "has_audio": false,
+      "audio_codec": null
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_pixel8a_immich.jpg",
+    "size_bytes": 6061475,
+    "container": "JPEG",
+    "exif_make": "Google",
+    "source_kind": "real_public",
+    "source": "https://github.com/immich-app/test-assets/blob/main/formats/motionphoto/pixel-8a.jpg",
+    "notes": "Real Pixel 8a UltraHDR + Motion Photo V2 with 64-bit extended mdat box (size==1)!",
+    "expected_motion": true,
+    "detected": {
+      "brand": "GOOGLE_PIXEL",
+      "protocol": "GOOGLE_MOTION_V2",
+      "video_offset": 3082135,
+      "video_length": 2979340,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 760601
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1440,
+      "height": 1080,
+      "fps": 28.59,
+      "duration_sec": 1.679,
+      "has_audio": false,
+      "audio_codec": null
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_pixel9_ultrahdr_v2.jpg",
+    "size_bytes": 4776912,
+    "container": "JPEG",
+    "exif_make": "Google",
+    "source_kind": "real_public",
+    "source": "https://github.com/NightMean/MotionPhotoSamples/blob/main/Google%20Motion%20Photo/Pixel%209%20Pro%20XL%20-%20Ultra%20HDR.jpg",
+    "notes": "Real Pixel 9 Pro XL UltraHDR (Primary+GainMap+MotionPhoto) JPEG",
+    "expected_motion": true,
+    "detected": {
+      "brand": "GOOGLE_PIXEL",
+      "protocol": "GOOGLE_MOTION_V2",
+      "video_offset": 1754545,
+      "video_length": 3022367,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 1166704
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1920,
+      "height": 1080,
+      "fps": 28.72,
+      "duration_sec": 1.637,
+      "has_audio": false,
+      "audio_codec": null
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_pixel_2021_mp.jpg",
+    "size_bytes": 4457189,
+    "container": "JPEG",
+    "exif_make": "OnePlus",
+    "source_kind": "real_public",
+    "source": "https://github.com/Albresky/MotionPhoto2AppleLivePhoto/blob/main/google_pixel_motion_photo/PXL_20210708_055922891.MP.jpg",
+    "notes": "Real OnePlus phone shooting Google Camera Motion Photo V2 (Make=OnePlus, no OpCamera namespace)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "OPPO",
+      "protocol": "GOOGLE_MOTION_V2",
+      "video_offset": 3267116,
+      "video_length": 1190073,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 1132991
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 640,
+      "height": 480,
+      "fps": 29.51,
+      "duration_sec": 1.999,
+      "has_audio": false,
+      "audio_codec": null
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_pixel_v1_microvideo.jpg",
+    "size_bytes": 7487773,
+    "container": "JPEG",
+    "exif_make": "Google",
+    "source_kind": "real_public",
+    "source": "https://github.com/sickelap/motion-photo-samples/blob/master/google_pixel_sample_1.jpg",
+    "notes": "Real Google Pixel V1 MicroVideoOffset JPEG",
+    "expected_motion": true,
+    "detected": {
+      "brand": "GOOGLE_PIXEL",
+      "protocol": "GOOGLE_MICROVIDEO_V1",
+      "video_offset": 4132498,
+      "video_length": 3355275,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 1332690
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 1024,
+      "height": 768,
+      "fps": 30.49,
+      "duration_sec": 2.166,
+      "has_audio": false,
+      "audio_codec": null
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_2026_lpc.heic",
+    "size_bytes": 5184363,
+    "container": "ISOBMFF(heic)",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/wszqkzqk/live-photo-conv/issues/83 (20261005_141341.heic)",
+    "notes": "Real 2026 Samsung HEIC (nested sefd inside mpvd, failed XMPOffsetNotFoundWarning in other tools)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_MPVD_SEFD_HEIC",
+      "video_offset": 3376542,
+      "video_length": 1807622,
+      "trailing_bytes_trimmed": 199,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1440,
+      "height": 1080,
+      "fps": 20.01,
+      "duration_sec": 1.699,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_a34_mpv2.jpg",
+    "size_bytes": 7630687,
+    "container": "JPEG",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/NightMean/MotionPhotoSamples/blob/main/Samsung%20Motion%20Photo/Galaxy%20A34%205G%20-%20MP%2C%20no%20HDR%2C%20Google%20MP%20header%2C%20Samsung%20mpv2%20trailer.jpg",
+    "notes": "Real Galaxy A34 5G JPEG Motion Photo (Primary Item:Length non-zero + SEF mpv2)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_SEF_JPEG",
+      "video_offset": 3331388,
+      "video_length": 4299219,
+      "trailing_bytes_trimmed": 80,
+      "presentation_timestamp_us": 2507944
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 1440,
+      "height": 1080,
+      "fps": 29.92,
+      "duration_sec": 2.503,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_legacy_seft.jpg",
+    "size_bytes": 8013982,
+    "container": "JPEG",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/sickelap/motion-photo-samples/blob/master/samsung_sample_1.jpg",
+    "notes": "Real Samsung legacy JPEG with NO XMP, SEF 0x0A30 MotionPhoto_Data + SEFH/SEFT only",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_SEF_JPEG",
+      "video_offset": 3366251,
+      "video_length": 4647675,
+      "trailing_bytes_trimmed": 56,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 1440,
+      "height": 1080,
+      "fps": 15.0,
+      "duration_sec": 2.932,
+      "has_audio": false,
+      "audio_codec": null
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_oneui5.jpg",
+    "size_bytes": 7216890,
+    "container": "JPEG",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/immich-app/test-assets/blob/main/formats/motionphoto/samsung-one-ui-5.jpg",
+    "notes": "Real Samsung One UI 5 JPEG Motion Photo",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_SEF_JPEG",
+      "video_offset": 2832871,
+      "video_length": 4383963,
+      "trailing_bytes_trimmed": 56,
+      "presentation_timestamp_us": 2899710
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 1440,
+      "height": 1080,
+      "fps": 30.0,
+      "duration_sec": 2.933,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_oneui6.heic",
+    "size_bytes": 3678952,
+    "container": "ISOBMFF(heic)",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/immich-app/test-assets/blob/main/formats/motionphoto/samsung-one-ui-6.heic",
+    "notes": "Real Samsung One UI 6 HEIC Motion Photo (mpvd + sibling sefd mpv2)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_MPVD_SEFD_HEIC",
+      "video_offset": 452284,
+      "video_length": 3226469,
+      "trailing_bytes_trimmed": 199,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1440,
+      "height": 1080,
+      "fps": 13.42,
+      "duration_sec": 3.13,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_s20_legacy_seft.heic",
+    "size_bytes": 5755343,
+    "container": "ISOBMFF(heic)",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/NightMean/MotionPhotoSamples/blob/main/Samsung%20Motion%20Photo/Galaxy%20S20%20-%20MP%2C%20no%20HDR%2C%20Only%20Samsung%20versionless%20trailer.heic",
+    "notes": "Real Galaxy S20 legacy HEIC (NO XMP, NO mpvd; raw MP4 directly inside sefd box!)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_SEFD_LEGACY_HEIC",
+      "video_offset": 2749488,
+      "video_length": 3005799,
+      "trailing_bytes_trimmed": 56,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1440,
+      "height": 1080,
+      "fps": 30.01,
+      "duration_sec": 2.933,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_s20fe_mpv2.heif",
+    "size_bytes": 3366300,
+    "container": "ISOBMFF(heic)",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/NightMean/MotionPhotoSamples/blob/main/Samsung%20Motion%20Photo/Galaxy%20S20FE%20-%20MP%2C%20no%20HDR%2C%20Google%20MP%20header%2C%20Samsung%20mpv2%20trailer.heif",
+    "notes": "Real Galaxy S20FE .heif Motion Photo (nested sefd inside mpvd)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_MPVD_SEFD_HEIC",
+      "video_offset": 978741,
+      "video_length": 2387405,
+      "trailing_bytes_trimmed": 154,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1440,
+      "height": 1080,
+      "fps": 29.98,
+      "duration_sec": 2.969,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_s20fe_mpv2.jpg",
+    "size_bytes": 5417157,
+    "container": "JPEG",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/NightMean/MotionPhotoSamples/blob/main/Samsung%20Motion%20Photo/Galaxy%20S20FE%20-%20MP%2C%20no%20HDR%2C%20Google%20MP%20header%2C%20Samsung%20mpv2%20trailer.jpg",
+    "notes": "Real Galaxy S20FE dual-layer JPEG (Google V2 XMP + SEF mpv2 trailer)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_SEF_JPEG",
+      "video_offset": 2416286,
+      "video_length": 3000815,
+      "trailing_bytes_trimmed": 56,
+      "presentation_timestamp_us": 1545087
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "h264",
+      "width": 1440,
+      "height": 1080,
+      "fps": 30.0,
+      "duration_sec": 1.566,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_s23u_mpv3.heic",
+    "size_bytes": 5339603,
+    "container": "ISOBMFF(heic)",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/NightMean/MotionPhotoSamples/blob/main/Samsung%20Motion%20Photo/Galaxy%20S23%20Ultra%20-%20MP%2C%20no%20HDR%2C%20Google%20MP%20header%2C%20Samsung%20mpv3%20trailer.heic",
+    "notes": "Real Galaxy S23 Ultra One UI HEIC (mpvd + sibling sefd mpv3 + meta after 1.77MB mdat!)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_MPVD_SEFD_HEIC",
+      "video_offset": 1783479,
+      "video_length": 3555843,
+      "trailing_bytes_trimmed": 281,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1440,
+      "height": 1080,
+      "fps": 30.0,
+      "duration_sec": 2.8,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_smartswitch_heic.heic",
+    "size_bytes": 5355382,
+    "container": "ISOBMFF(heic)",
+    "exif_make": "Apple",
+    "source_kind": "real_public",
+    "source": "https://github.com/immich-app/immich/issues/31289 (Smart Switch migrated Apple Live Photo -> Samsung HEIC)",
+    "notes": "Real Samsung Smart Switch migrated HEIC (EXIF Make=Apple, raw QuickTime ftypqt + pcm_s16le inside sefd!)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_SEFD_LEGACY_HEIC",
+      "video_offset": 1232283,
+      "video_length": 4123067,
+      "trailing_bytes_trimmed": 32,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1920,
+      "height": 1440,
+      "fps": 29.22,
+      "duration_sec": 2.633,
+      "has_audio": true,
+      "audio_codec": "pcm_s16le"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_tabs9_mpv3.jpg",
+    "size_bytes": 7657252,
+    "container": "JPEG",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/NightMean/MotionPhotoSamples/blob/main/Samsung%20Motion%20Photo/Galaxy%20Tab%20S9%20-%20MP%2C%20no%20HDR%2C%20Google%20MP%20header%2C%20Samsung%20mpv3%20trailer.jpg",
+    "notes": "Real Galaxy Tab S9 dual-layer JPEG (Google V2 XMP Padding=119 + SEF mpv3 111B trailer)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_SEF_JPEG",
+      "video_offset": 6270614,
+      "video_length": 1386527,
+      "trailing_bytes_trimmed": 111,
+      "presentation_timestamp_us": 999563
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1440,
+      "height": 1080,
+      "fps": 30.01,
+      "duration_sec": 1.033,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_ultrahdr_01.heic",
+    "size_bytes": 5786707,
+    "container": "ISOBMFF(heic)",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/21Z121Z1/XDRemux/blob/main/fixtures/motion-photo/samsung/heif-ultrahdr-01.heic",
+    "notes": "Real Samsung One UI 7 UltraHDR HEIC with 605KB sefd containing MotionPhoto_AutoPlay (0x0A33)!",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_MPVD_SEFD_HEIC",
+      "video_offset": 1232162,
+      "video_length": 3949505,
+      "trailing_bytes_trimmed": 605040,
+      "presentation_timestamp_us": 0
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1752,
+      "height": 1312,
+      "fps": 29.23,
+      "duration_sec": 3.157,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_samsung_ultrahdr_02.jpg",
+    "size_bytes": 3752096,
+    "container": "JPEG",
+    "exif_make": "samsung",
+    "source_kind": "real_public",
+    "source": "https://github.com/21Z121Z1/XDRemux/blob/main/fixtures/motion-photo/samsung/jpeg-ultrahdr-02.jpg",
+    "notes": "Real Samsung UltraHDR JPEG with TWO embedded MP4s (0x0A33 MotionPhoto_AutoPlay + 0x0A30 MotionPhoto_Data)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "SAMSUNG",
+      "protocol": "SAMSUNG_SEF_JPEG",
+      "video_offset": 2690459,
+      "video_length": 1061521,
+      "trailing_bytes_trimmed": 116,
+      "presentation_timestamp_us": 1585246
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1752,
+      "height": 1312,
+      "fps": 30.93,
+      "duration_sec": 2.389,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_vivo_single_sdr_01.jpg",
+    "size_bytes": 6031584,
+    "container": "JPEG",
+    "exif_make": "vivo",
+    "source_kind": "real_public",
+    "source": "https://github.com/21Z121Z1/XDRemux/blob/main/fixtures/motion-photo/vivo/android-v1-sdr-01.jpg",
+    "notes": "Real vivo S60 Series single-file Live Photo (VCamera:VMotionPhotoVersion=1 + 2,208B vivoMediaExtInfo/cameralbum! uuid)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "VIVO",
+      "protocol": "VIVO_SINGLE_V2",
+      "video_offset": 3307962,
+      "video_length": 2721414,
+      "trailing_bytes_trimmed": 2208,
+      "presentation_timestamp_us": 1333944
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1440,
+      "height": 1080,
+      "fps": 23.98,
+      "duration_sec": 2.502,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_vivo_single_sdr_02.jpg",
+    "size_bytes": 9638904,
+    "container": "JPEG",
+    "exif_make": "vivo",
+    "source_kind": "real_public",
+    "source": "https://github.com/21Z121Z1/XDRemux/blob/main/fixtures/motion-photo/vivo/android-v1-sdr-02.jpg",
+    "notes": "Real vivo 3840x2880 4K HEVC single-file Live Photo (VCamera:VMotionPhotoVersion=1 + 2,231B vivo uuid trailer)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "VIVO",
+      "protocol": "VIVO_SINGLE_V2",
+      "video_offset": 3036474,
+      "video_length": 6600199,
+      "trailing_bytes_trimmed": 2231,
+      "presentation_timestamp_us": 838055
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 3840,
+      "height": 2880,
+      "fps": 24.01,
+      "duration_sec": 1.786,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_xiaomi_mvimg_2025.jpg",
+    "size_bytes": 7935096,
+    "container": "JPEG",
+    "exif_make": "Xiaomi",
+    "source_kind": "real_public",
+    "source": "https://github.com/Albresky/MotionPhoto2AppleLivePhoto/blob/main/android_xiaomi_motion_photo/MVIMG_20250625_165801.jpg",
+    "notes": "Real Xiaomi 2025 hybrid JPEG (UltraHDR Container:Directory GainMap-only + MicroVideoOffset V1!)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "XIAOMI",
+      "protocol": "XIAOMI_MICROVIDEO_V1",
+      "video_offset": 5024568,
+      "video_length": 2910528,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 865505
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1080,
+      "height": 1440,
+      "fps": 30.03,
+      "duration_sec": 1.3,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_xiaomi_mvimg_2026.jpg",
+    "size_bytes": 9421990,
+    "container": "JPEG",
+    "exif_make": "Xiaomi",
+    "source_kind": "real_public",
+    "source": "https://github.com/Albresky/MotionPhoto2AppleLivePhoto/blob/main/android_xiaomi_motion_photo/MVIMG_20260324_220411.jpg",
+    "notes": "Real Xiaomi 2026 HyperOS UltraHDR 3-item Container:Directory HEVC Motion Photo",
+    "expected_motion": true,
+    "detected": {
+      "brand": "XIAOMI",
+      "protocol": "XIAOMI_HYPEROS_V2",
+      "video_offset": 4646783,
+      "video_length": 4775207,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 1222965
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 1008,
+      "height": 1344,
+      "fps": 30.06,
+      "duration_sec": 3.027,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_xiaomi_redmi_k90_hyperos.jpg",
+    "size_bytes": 3810653,
+    "container": "JPEG",
+    "exif_make": "Xiaomi",
+    "source_kind": "real_public",
+    "source": "workspace://格式样张/14-jpg实况.jpg",
+    "notes": "Real 2026 Xiaomi REDMI K90 Pro Max HyperOS JPEG (Google V2 + SEF mpv3 75B trailer + Xiaomi EXIF/MakerNote)",
+    "expected_motion": true,
+    "detected": {
+      "brand": "XIAOMI",
+      "protocol": "XIAOMI_HYPEROS_V2",
+      "video_offset": 3180099,
+      "video_length": 630479,
+      "trailing_bytes_trimmed": 75,
+      "presentation_timestamp_us": 1532316
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "av1",
+      "width": 1296,
+      "height": 1728,
+      "fps": 28.64,
+      "duration_sec": 3.108,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  },
+  {
+    "file": "real_xiaomi_ultrahdr_v1.jpg",
+    "size_bytes": 10550148,
+    "container": "JPEG",
+    "exif_make": "Xiaomi",
+    "source_kind": "real_public",
+    "source": "https://github.com/21Z121Z1/XDRemux/blob/main/fixtures/motion-photo/xiaomi/android-v1-ultrahdr-01.jpg",
+    "notes": "Real Xiaomi 2880x3840 4K HEVC UltraHDR HyperOS Motion Photo",
+    "expected_motion": true,
+    "detected": {
+      "brand": "XIAOMI",
+      "protocol": "XIAOMI_HYPEROS_V2",
+      "video_offset": 9541876,
+      "video_length": 1008272,
+      "trailing_bytes_trimmed": 0,
+      "presentation_timestamp_us": 430574
+    },
+    "ffprobe": {
+      "ok": true,
+      "video_codec": "hevc",
+      "width": 2880,
+      "height": 3840,
+      "fps": 30.18,
+      "duration_sec": 0.497,
+      "has_audio": true,
+      "audio_codec": "aac"
+    },
+    "verified_ok": true
+  }
+]

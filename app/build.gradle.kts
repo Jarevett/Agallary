@@ -28,15 +28,15 @@ android {
         applicationId = "com.agallary"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 37
+        versionName = "2.4.2"
 
         // ABI 不在 defaultConfig 里设：buildType 的 abiFilters 与 defaultConfig 的是"并集"，
         // 在这里写两种 ABI 后 release 里 clear() 也去不掉 x86_64（1.3.0 正式包因此多带了 ~10MB x86_64 库）。
         // 各 buildType 自己声明：debug 两种都要（真机 + 模拟器），release 只 arm64，benchmark 只 x86_64。
         // 定义"默认开日志"：debug/benchmark/profiling 为 true（性能脚本靠 benchmark 包的 logcat 取数），release 为 false
         buildConfigField("boolean", "LOG_DEFAULT", "true")
-        resourceConfigurations += listOf("zh", "en")
+        resourceConfigurations += listOf("zh", "en", "fr", "ru", "es", "ar", "de", "ja", "ko", "pt")
     }
 
     signingConfigs {
@@ -47,6 +47,22 @@ android {
                 keyAlias = secret("AGALLARY_KEY_ALIAS") ?: "agallary"
                 keyPassword = secret("AGALLARY_KEY_PW") ?: secret("AGALLARY_STORE_PW")
             }
+        }
+    }
+
+    flavorDimensions += "edition"
+    productFlavors {
+        // full：含纯离线端侧 AI 引擎（OCR + 多标签场景分类影集 + AI 强力搜索），总包体严格 <= 100 MB
+        create("full") {
+            dimension = "edition"
+            buildConfigField("boolean", "ENABLE_AI", "true")
+            buildConfigField("String", "EDITION", "\"full\"")
+        }
+        // lite：不含任何 AI 模型、运行时与界面控件，保持极致精简
+        create("lite") {
+            dimension = "edition"
+            buildConfigField("boolean", "ENABLE_AI", "false")
+            buildConfigField("String", "EDITION", "\"lite\"")
         }
     }
 
@@ -118,9 +134,15 @@ android {
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "META-INF/DEPENDENCIES",
                 "META-INF/LICENSE*",
+                "META-INF/**/LICENSE*",
                 "META-INF/NOTICE*",
+                "META-INF/**/NOTICE*",
+                "META-INF/androidx/**",
                 "META-INF/*.kotlin_module",
-                // 应用不联网：Coil 2 带进来的 OkHttp 公共后缀库永远不会被读到
+                "META-INF/*.version",
+                "META-INF/versions/9/previous-compilation-data.bin",
+                "DebugProbesKt.bin",
+                // 应用不联网：公共后缀库永远不会被读到
                 "okhttp3/internal/publicsuffix/publicsuffixes.gz",
                 // 只有 kotlin-reflect 读这些元数据，本应用不用反射
                 "**/*.kotlin_builtins"
@@ -139,9 +161,10 @@ kotlin {
     }
 }
 
-// Compose 编译器稳定性报告：按需打开（gradle assembleDebug -PcomposeReports），平时不拖慢构建
-if (providers.gradleProperty("composeReports").isPresent) {
-    composeCompiler {
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_compiler_config.conf"))
+    // Compose 编译器稳定性报告：按需打开（gradle assembleDebug -PcomposeReports），平时不拖慢构建
+    if (providers.gradleProperty("composeReports").isPresent) {
         reportsDestination = layout.buildDirectory.dir("compose_compiler")
         metricsDestination = layout.buildDirectory.dir("compose_compiler")
     }
@@ -159,23 +182,25 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
+    // 2.0.0：仅保留核心图标，非核心图标统一收敛至 com.agallary.ui.icons.AppIcons
+    implementation("androidx.compose.material:material-icons-core")
     // 安装时按 Baseline Profile 预编译热点代码（Compose 已间接依赖 1.3.1，这里显式声明同版本）
     implementation("androidx.profileinstaller:profileinstaller:1.3.1")
     // 毛玻璃：Haze 1.1.1 是最后一个精确依赖 compose-ui 1.7.5（= BOM 2024.10.01）的版本；
     // 1.3–1.5 会把 ui 抬到 1.7.7/1.7.8 并拉高 core/activity，1.6+ 基于 Compose 1.8
     implementation("dev.chrisbanes.haze:haze:1.1.1")
 
-    // 分页：时间流 / 文件夹 / 相簿 / 搜索共用一套 keyset 分页
-    implementation("androidx.paging:paging-runtime-ktx:3.3.2")
+    // 分页：时间流 / 文件夹 / 相簿 / 搜索共用一套 keyset 分页（纯 Compose，排除未用的 recyclerview 传递依赖）
+    implementation("androidx.paging:paging-runtime-ktx:3.3.2") {
+        exclude(group = "androidx.recyclerview")
+    }
     implementation("androidx.paging:paging-compose:3.3.2")
 
-    // 缩略图：内存 + 磁盘两级缓存
-    implementation("io.coil-kt:coil-compose:2.7.0")
+    // 缩略图：Coil 3.0.4 纯离线内核（零 OkHttp，精确匹配 Compose 1.7 + Haze 1.1.1）
+    implementation("io.coil-kt.coil3:coil-compose:3.0.4")
 
-    // 视频 / 音频播放
+    // 视频 / 音频播放（2.0.0：用自研轻量 VideoSurfaceContainer + Compose 字幕替代 media3-ui + recyclerview）
     implementation("androidx.media3:media3-exoplayer:1.11.1")
-    implementation("androidx.media3:media3-ui:1.11.1")
     // FFmpeg 软解兜底（VVC / AVS3 / 冷门容器），仅 arm64 真机生效
     implementation(files("libs/nextlib-media3ext-1.11.1-vvc.aar"))
 
@@ -183,17 +208,12 @@ dependencies {
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // 图片软解：AVIF / HEIC / JXL / TIFF / SVG
-    implementation("io.github.awxkee:avif-coder:3.0.0")
-    // jxl-coder 的 POM 把 material / appcompat / constraintlayout 声明成运行时依赖，
-    // 但它的代码一个都没用到：排除掉，省下约 1MB 的 View 体系代码和资源（本应用纯 Compose）
-    implementation("io.github.awxkee:jxl-coder:2.4.0.5") {
-        exclude(group = "com.google.android.material")
-        exclude(group = "androidx.appcompat")
-        exclude(group = "androidx.constraintlayout")
-    }
+    // 图片软解：AVIF（2.0.0 直调 16KB libdav1d + libhdrjni，移除 8.97MB avif-coder）
+    // / JXL（2.0.0 自建 16KB 纯解码器 libjxljni.so，移除 4.70MB 4KB 对齐 jxl-coder）/ SVG
     implementation("com.caverock:androidsvg-aar:1.4")
-    implementation("mil.nga:tiff:3.0.0")
+
+    // 2.4.0 端侧纯离线 AI 运行时（仅 full 风味，16KB 对齐、零 Play 服务/零网络权限；lite 风味零依赖）
+    "fullImplementation"("com.microsoft.onnxruntime:onnxruntime-android:1.21.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.compose.ui:ui-tooling-preview")

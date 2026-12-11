@@ -1,16 +1,26 @@
 package com.agallary.decode
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.net.Uri
+import androidx.exifinterface.media.ExifInterface
 import com.agallary.util.AppLog
+import com.agallary.util.UriIo
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.max
 
 /**
- * RAW（CR2/NEF/ARW/DNG/RAF/ORF/RW2…）软解，走 LibRaw。
+ * RAW（CR2/CR3/NEF/ARW/DNG/RAF/ORF/RW2/PEF/SRW/X3F…）解码器：
  *
- * 为什么先用 libraw 内嵌的**预览图**再退回全解：
- * RAW 全解一张 6000×4000 要 2~5 秒、占几百 MB；而相机在 RAW 里通常嵌了一张全尺寸 JPEG 预览，
- * 直接取它既快又准（色彩是相机自己调的）。只有预览缺失（部分 DNG）才真的跑 demosaic。
+ * 1. **内嵌全尺寸 JPEG 预览提取（纯 Kotlin 段扫描 + BitmapFactory + ExifInterface）**：
+ *    完全不依赖 `librawjni.so` 与临时文件（`x86_64` 与 `arm64-v8a` 均可用）；
+ *    通过完整的 JPEG 标记段步进器跳过 `APP1` 内嵌小缩略图，准确锁定最大内嵌预览图、按 `BitmapBudget` 降采样并应用 EXIF 方向。
+ * 2. **LibRaw 全解（`decodeViaLibRaw`，`arm64-v8a`）**：
+ *    以独立临时文件与 `nativeLock` 互斥保护 JNI 全局状态，超出预算时按比例采样输出，不再直接放弃。
  */
 object RawDecoder {
 
@@ -23,113 +33,342 @@ object RawDecoder {
         val scaled: Boolean
     )
 
+    private val nativeLock = Any()
+
     fun isAvailable(): Boolean = RawDecoderNative.ensureLoaded()
 
     /**
-     * @param bytes 原始文件字节（RAW 通常 20~80MB，这里会落一份临时文件给 LibRaw）
+     * 兼容旧调用方（如 `Thumbnails.kt`）：先尝试内嵌全尺寸预览（不依赖 LibRaw），再退回 LibRaw 全解。
      */
     fun decode(bytes: ByteArray, budgetBytes: Long, cacheDir: File): Result? {
-        if (!RawDecoderNative.ensureLoaded()) return null
-        val tmp = File(cacheDir, "raw_${System.currentTimeMillis()}.dng")
-        return try {
-            tmp.writeBytes(bytes)
-            val opened = RawDecoderNative.nativeOpen(tmp.absolutePath)
-            if (opened != 0) {
-                AppLog.w("RAW：LibRaw 打不开（code=$opened），可能不是 RAW 或格式不受支持")
-                return null
-            }
-            val w = RawDecoderNative.nativeWidth()
-            val h = RawDecoderNative.nativeHeight()
-            val model = RawDecoderNative.nativeCameraModel()
-            AppLog.i("RAW：${w}×$h 相机=$model 位深=${RawDecoderNative.nativeBitsPerSample()}")
+        decodeEmbeddedPreview(bytes, budgetBytes, minLongEdge = 1024)?.let { return it }
+        return decodeViaLibRaw(bytes, budgetBytes, cacheDir)
+    }
 
-            // 先取内嵌预览（快路径）
-            val preview = runCatching {
-                val exif = android.media.ExifInterface(tmp.absolutePath)
-                null
+    /**
+     * 无 JNI / 无临时文件提取并解码 RAW 内嵌 JPEG 预览。
+     * @param minLongEdge 最小长边阈值（常规 RAW 取 1024，兜底可放宽到 640 / 320）
+     */
+    fun decodeEmbeddedPreview(
+        bytes: ByteArray,
+        budgetBytes: Long,
+        minLongEdge: Int = 1024
+    ): Result? {
+        val candidates = findEmbeddedJpegRanges(bytes)
+        if (candidates.isEmpty()) return null
+
+        var bestStart = -1
+        var bestLen = 0
+        var bestW = 0
+        var bestH = 0
+        var bestArea = 0L
+
+        val minBytes = minPreviewBytesForEdge(minLongEdge)
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        for (range in candidates) {
+            val start = range.first
+            val len = range.last - range.first + 1
+            if (len <= minBytes) continue
+            BitmapFactory.decodeByteArray(bytes, start, len, boundsOpts)
+            val w = boundsOpts.outWidth
+            val h = boundsOpts.outHeight
+            if (w <= 0 || h <= 0) continue
+            if (max(w, h) < minLongEdge) continue
+            val area = w.toLong() * h.toLong()
+            if (area > bestArea) {
+                bestArea = area
+                bestStart = start
+                bestLen = len
+                bestW = w
+                bestH = h
             }
-            // LibRaw 的预览通过缩略图接口拿，这里用 BitmapFactory 扫内嵌 JPEG 更直接
-            val embedded = extractEmbeddedJpeg(bytes)
-            if (embedded != null) {
-                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(embedded, 0, embedded.size, opts)
-                if (opts.outWidth >= 1024) {
-                    val bmp = BitmapFactory.decodeByteArray(embedded, 0, embedded.size, BitmapFactory.Options())
-                    if (bmp != null) {
-                        AppLog.i("RAW：命中内嵌预览 ${bmp.width}×${bmp.height}")
-                        return Result(bmp, w, h, model, "RAW：内嵌预览（LibRaw 识别）", false)
-                    }
+        }
+        if (bestStart < 0 || bestLen <= 0) return null
+
+        val target = BitmapBudget.target(bestW, bestH, (budgetBytes / 4L).coerceAtLeast(1L))
+        var sample = 1
+        if (target != null) {
+            val ratio = minOf(bestW / target.first, bestH / target.second).coerceAtLeast(1)
+            while (sample * 2 <= ratio) sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inMutable = false
+        }
+        val decoded = BitmapFactory.decodeByteArray(bytes, bestStart, bestLen, decodeOpts) ?: return null
+        val budgetBmp = if (target != null && (decoded.width > target.first || decoded.height > target.second)) {
+            val scaledBmp = Bitmap.createScaledBitmap(decoded, target.first, target.second, true)
+            if (scaledBmp !== decoded) decoded.recycle()
+            scaledBmp
+        } else {
+            decoded
+        }
+
+        val orientation = readOrientationWithFallback(bytes, bestStart, bestLen)
+        val oriented = orientBitmap(budgetBmp, orientation)
+        val swaps = orientation in 5..8
+        val srcW = if (swaps) bestH else bestW
+        val srcH = if (swaps) bestW else bestH
+        AppLog.i(
+            "RAW：命中内嵌预览 ${oriented.width}×${oriented.height} (src=${srcW}×${srcH} orient=$orientation bytes=$bestLen)"
+        )
+        return Result(
+            bitmap = oriented,
+            srcWidth = srcW,
+            srcHeight = srcH,
+            camera = null,
+            detail = "内嵌预览（${oriented.width}×${oriented.height}）",
+            scaled = oriented.width != srcW || oriented.height != srcH
+        )
+    }
+
+    /**
+     * 直接按本地文件路径走 `librawjni.so` 解码原始传感器数据（零 Java 堆 RGB/IntArray 大数组）。
+     * @param halfSize `false` 全尺寸高像素解拜耳；`true` 仅在快速兜底预览时使用
+     */
+    fun decodeFileViaLibRaw(
+        file: File,
+        budgetBytes: Long,
+        halfSize: Boolean = false
+    ): Result? {
+        if (!file.isFile || !RawDecoderNative.ensureLoaded()) return null
+        return synchronized(nativeLock) {
+            try {
+                val opened = RawDecoderNative.nativeOpen(file.absolutePath, halfSize)
+                if (opened != 0) {
+                    AppLog.w("RAW：LibRaw 打不开（code=$opened），可能不是 RAW 或格式不受支持")
+                    return null
                 }
-            }
+                val sensorW = RawDecoderNative.nativeWidth()
+                val sensorH = RawDecoderNative.nativeHeight()
+                val model = RawDecoderNative.nativeCameraModel()
+                AppLog.i(
+                    "RAW：LibRaw 打开 sensor=${sensorW}×$sensorH half=$halfSize " +
+                        "相机=$model 位深=${RawDecoderNative.nativeBitsPerSample()}"
+                )
 
-            // 全解（half_size，出 8bit RGB）
-            val outW = (w + 1) / 2
-            val outH = (h + 1) / 2
-            val need = outW.toLong() * outH * 3
-            if (need > budgetBytes) {
-                AppLog.w("RAW：全解需要 ${need / 1024 / 1024}MB，超出预算，放弃")
-                return null
+                val maxTargetPixels = (budgetBytes / 4L).coerceAtLeast(1L)
+                val wh = IntArray(4)
+                val bmp = RawDecoderNative.nativeDecodeToBitmap(
+                    maxTargetPixels = maxTargetPixels,
+                    configArgb8888 = Bitmap.Config.ARGB_8888,
+                    outWH = wh
+                ) ?: run {
+                    AppLog.w("RAW：LibRaw nativeDecodeToBitmap 返回 null")
+                    return null
+                }
+                val srcW = sensorW.takeIf { it > 0 } ?: wh[0].coerceAtLeast(bmp.width)
+                val srcH = sensorH.takeIf { it > 0 } ?: wh[1].coerceAtLeast(bmp.height)
+                AppLog.i("RAW：LibRaw 直出位图完成 src=${srcW}×$srcH → ${bmp.width}×${bmp.height}")
+                Result(
+                    bitmap = bmp,
+                    srcWidth = srcW,
+                    srcHeight = srcH,
+                    camera = model,
+                    detail = "LibRaw 全解（${bmp.width}×${bmp.height}）",
+                    scaled = bmp.width < srcW || bmp.height < srcH
+                )
+            } catch (t: Throwable) {
+                AppLog.e("RAW：LibRaw 解码异常 ${t.message}")
+                null
+            } finally {
+                runCatching { RawDecoderNative.nativeClose() }
             }
-            val rgb = ByteArray(need.toInt())
-            val wh = IntArray(2)
-            val code = RawDecoderNative.nativeDecodeToRgb(rgb, wh)
-            if (code < 0) {
-                AppLog.e("RAW：解码失败 code=$code")
-                return null
+        }
+    }
+
+    /**
+     * 从 Uri 流式交由 LibRaw 解码（`file://` 零拷贝直读；`content://` 用 64KB 缓冲流式落盘至临时文件，零整文件进 Java 堆）。
+     */
+    fun decodeUriViaLibRaw(
+        context: Context,
+        uri: Uri,
+        budgetBytes: Long,
+        halfSize: Boolean = false
+    ): Result? {
+        if (!RawDecoderNative.ensureLoaded()) return null
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            val direct = File(uri.path!!)
+            if (direct.isFile && direct.canRead()) {
+                return decodeFileViaLibRaw(direct, budgetBytes, halfSize)
             }
-            val dw = wh[0].coerceAtLeast(1)
-            val dh = wh[1].coerceAtLeast(1)
-            val pixels = IntArray(dw * dh)
-            var p = 0
-            for (i in 0 until dw * dh) {
-                val r = rgb[p].toInt() and 0xFF
-                val g = rgb[p + 1].toInt() and 0xFF
-                val b = rgb[p + 2].toInt() and 0xFF
-                pixels[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                p += 3
-            }
-            val bmp = Bitmap.createBitmap(pixels, dw, dh, Bitmap.Config.ARGB_8888)
-            AppLog.i("RAW：全解 $dw×$dh（half_size）完成")
-            Result(bmp, w, h, model, "RAW：LibRaw 全解（half_size）", dw != w)
+        }
+        val tmp = runCatching { File.createTempFile("raw_stream_", ".dng", context.cacheDir) }.getOrNull()
+            ?: return null
+        return try {
+            val copied = UriIo.openForRead(context, uri)?.use { input ->
+                FileOutputStream(tmp).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        total += n
+                    }
+                    total > 64L
+                }
+            } ?: false
+            if (!copied) null else decodeFileViaLibRaw(tmp, budgetBytes, halfSize)
         } catch (t: Throwable) {
-            AppLog.e("RAW：解码异常 ${t.message}")
+            AppLog.e("RAW：LibRaw 流式拷贝失败 ${t.message}")
             null
         } finally {
-            runCatching { RawDecoderNative.nativeClose() }
             runCatching { tmp.delete() }
         }
     }
 
     /**
-     * 从 RAW 里扫出内嵌的 JPEG（SOI…EOI），挑最大的一块当预览。
-     * 相机把预览放在 maker note 或 IFD 里，位置各家不同，扫字节最稳。
+     * 走 `librawjni.so` 解码原始传感器数据（`arm64-v8a` / `x86_64`）。
+     * 全程使用唯一临时文件与 `nativeLock` 互斥，C++ 原生堆直接写入 Bitmap，杜绝 50MP OOM。
      */
-    private fun extractEmbeddedJpeg(bytes: ByteArray): ByteArray? {
-        var best: ByteArray? = null
+    fun decodeViaLibRaw(
+        bytes: ByteArray,
+        budgetBytes: Long,
+        cacheDir: File,
+        halfSize: Boolean = false
+    ): Result? {
+        if (!RawDecoderNative.ensureLoaded()) return null
+        val tmp = File.createTempFile("raw_", ".raw", cacheDir)
+        return try {
+            tmp.writeBytes(bytes)
+            decodeFileViaLibRaw(tmp, budgetBytes, halfSize)
+        } catch (t: Throwable) {
+            AppLog.e("RAW：LibRaw 解码异常 ${t.message}")
+            null
+        } finally {
+            runCatching { tmp.delete() }
+        }
+    }
+
+    internal fun minPreviewBytesForEdge(minLongEdge: Int): Int =
+        if (minLongEdge >= 1024) 32 * 1024 else 4 * 1024
+
+    /**
+     * 扫描字节数组中的全部完整内嵌 JPEG（按 JPEG 标记段精准跳过 APP1 等结构，不被嵌套缩略图的 FFD9 截断）。
+     */
+    internal fun findEmbeddedJpegRanges(bytes: ByteArray): List<IntRange> {
+        if (bytes.size < 64) return emptyList()
+        val result = ArrayList<IntRange>(4)
         var i = 0
-        val limit = minOf(bytes.size - 4, 48 * 1024 * 1024)
+        val limit = minOf(bytes.size - 4, 96 * 1024 * 1024)
         while (i < limit) {
-            if ((bytes[i].toInt() and 0xFF) == 0xFF && (bytes[i + 1].toInt() and 0xFF) == 0xD8 &&
+            if ((bytes[i].toInt() and 0xFF) == 0xFF &&
+                (bytes[i + 1].toInt() and 0xFF) == 0xD8 &&
                 (bytes[i + 2].toInt() and 0xFF) == 0xFF
             ) {
-                // 找对应的 EOI
-                var j = i + 2
-                while (j < bytes.size - 1) {
-                    if ((bytes[j].toInt() and 0xFF) == 0xFF && (bytes[j + 1].toInt() and 0xFF) == 0xD9) {
-                        val len = j + 2 - i
-                        if (len > 50 * 1024 && (best == null || len > best!!.size)) {
-                            best = bytes.copyOfRange(i, j + 2)
-                        }
-                        i = j + 2
-                        break
-                    }
-                    j++
+                val end = findJpegEnd(bytes, i)
+                if (end > i) {
+                    result.add(i until end)
+                    i = end
+                    continue
                 }
-                if (j >= bytes.size - 1) break
-            } else {
-                i++
+            }
+            i++
+        }
+        return result
+    }
+
+    /**
+     * 精确的 JPEG 标记段步进器：
+     * 1. 对 APP0..APP15/DQT/DHT/SOF/COM 等定长段直接按 2 字节大端长度跳过（彻底跳过 APP1 内嵌 EXIF 缩略图的 `FF D8 ... FF D9`）；
+     * 2. 进入 SOS (`FF DA`) 熵编码流后，跳过字节填充 `FF 00` 与重启标记 `FF D0..D7`，直到真正的 `FF D9` EOI；
+     * 3. 返回 EOI 之后的结束索引（`start until end` 即完整 JPEG）；非法结构返回 `-1`。
+     */
+    internal fun findJpegEnd(bytes: ByteArray, start: Int): Int {
+        if (start < 0 || start + 3 >= bytes.size) return -1
+        if ((bytes[start].toInt() and 0xFF) != 0xFF ||
+            (bytes[start + 1].toInt() and 0xFF) != 0xD8 ||
+            (bytes[start + 2].toInt() and 0xFF) != 0xFF
+        ) {
+            return -1
+        }
+        var pos = start + 2
+        while (pos < bytes.size - 1) {
+            if ((bytes[pos].toInt() and 0xFF) != 0xFF) return -1
+            while (pos < bytes.size && (bytes[pos].toInt() and 0xFF) == 0xFF) pos++
+            if (pos >= bytes.size) return -1
+            val marker = bytes[pos].toInt() and 0xFF
+            pos++
+            when {
+                marker == 0xD9 -> return pos
+                marker == 0x00 || marker == 0xD8 -> return -1
+                marker == 0x01 || marker in 0xD0..0xD7 -> Unit
+                marker == 0xDA -> {
+                    if (pos + 2 > bytes.size) return -1
+                    val sosLen = ((bytes[pos].toInt() and 0xFF) shl 8) or (bytes[pos + 1].toInt() and 0xFF)
+                    if (sosLen < 2 || pos + sosLen > bytes.size) return -1
+                    pos += sosLen
+                    var resumedMarker = false
+                    while (pos < bytes.size - 1) {
+                        val b = bytes[pos].toInt() and 0xFF
+                        if (b != 0xFF) {
+                            pos++
+                            continue
+                        }
+                        var next = pos + 1
+                        while (next < bytes.size && (bytes[next].toInt() and 0xFF) == 0xFF) next++
+                        if (next >= bytes.size) return -1
+                        val m2 = bytes[next].toInt() and 0xFF
+                        when {
+                            m2 == 0x00 || m2 in 0xD0..0xD7 -> pos = next + 1
+                            m2 == 0xD9 -> return next + 1
+                            else -> {
+                                // 渐进 JPEG 可能有后续 SOS / DNL 等段：回到该标记的 FF 继续段循环
+                                pos = next - 1
+                                resumedMarker = true
+                                break
+                            }
+                        }
+                    }
+                    if (!resumedMarker) return -1
+                }
+                else -> {
+                    if (pos + 2 > bytes.size) return -1
+                    val segLen = ((bytes[pos].toInt() and 0xFF) shl 8) or (bytes[pos + 1].toInt() and 0xFF)
+                    if (segLen < 2 || pos + segLen > bytes.size) return -1
+                    pos += segLen
+                }
             }
         }
-        return best
+        return -1
+    }
+
+    private fun readOrientationWithFallback(bytes: ByteArray, jpegStart: Int, jpegLen: Int): Int {
+        val inner = runCatching {
+            ExifInterface(ByteArrayInputStream(bytes, jpegStart, jpegLen))
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED)
+        }.getOrDefault(ExifInterface.ORIENTATION_UNDEFINED)
+        if (inner != ExifInterface.ORIENTATION_UNDEFINED && inner != ExifInterface.ORIENTATION_NORMAL) {
+            return inner
+        }
+        val outer = runCatching {
+            ExifInterface(ByteArrayInputStream(bytes))
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        return if (outer != ExifInterface.ORIENTATION_UNDEFINED) outer else ExifInterface.ORIENTATION_NORMAL
+    }
+
+    internal fun orientBitmap(raw: Bitmap, orientation: Int): Bitmap {
+        val matrix = when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> Matrix().apply { postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_ROTATE_180 -> Matrix().apply { postRotate(180f) }
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> Matrix().apply { postScale(1f, -1f) }
+            ExifInterface.ORIENTATION_TRANSPOSE -> Matrix().apply {
+                postRotate(90f)
+                postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> Matrix().apply { postRotate(90f) }
+            ExifInterface.ORIENTATION_TRANSVERSE -> Matrix().apply {
+                postRotate(270f)
+                postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> Matrix().apply { postRotate(270f) }
+            else -> return raw
+        }
+        val out = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, false)
+        if (out !== raw) raw.recycle()
+        return out
     }
 }

@@ -3,6 +3,7 @@ package com.agallary.data
 import android.content.ContentUris
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.compose.runtime.Immutable
 
 /** 媒体大类。MediaStore 的 media_type：1=图片，2=音频，3=视频（不是 4）。 */
 enum class MediaKind {
@@ -16,6 +17,13 @@ enum class MediaKind {
             else -> null
         }
     }
+}
+
+/** 时间轴筛选：全部（图片+视频+音频）/ 照片视频 / 音频 */
+enum class TimelineFilter(val label: String) {
+    ALL("全部"),
+    VISUAL("照片视频"),
+    AUDIO("音频")
 }
 
 /**
@@ -57,6 +65,12 @@ data class MediaItem(
     /** 存成字段：网格的 item key、选中态查询每帧都要用，不能每次拼一个新字符串 */
     val key: String = "$volume:$id"
 
+    /** 懒缓存网格缩略图 cacheKey，避免每次 draw/enqueue 拼接长字符串 */
+    @Volatile
+    internal var cachedGridThumbKeyPx: Int = -1
+    @Volatile
+    internal var cachedGridThumbKey: String? = null
+
     /** 时间流与分组用的时间：拍摄时间缺失时退回添加时间 */
     val timelineTime: Long get() = if (dateTaken > 0) dateTaken else dateAdded
 
@@ -69,6 +83,7 @@ data class MediaItem(
 }
 
 /** 文件夹聚合项 */
+@Immutable
 data class FolderEntry(
     val bucketId: Long,
     val name: String,
@@ -77,16 +92,45 @@ data class FolderEntry(
     val cover: MediaItem?
 )
 
-/** 用户相簿 */
+/** 嵌套媒体库类型：另一个「我的组合」或「文件夹」 */
+enum class NestedLibraryType { ALBUM, FOLDER }
+
+/** 「我的组合」中记录的一条嵌套媒体库引用 */
+@Immutable
+data class NestedLibraryRef(
+    val parentAlbumId: Long,
+    val targetType: NestedLibraryType,
+    val targetId: Long,
+    val targetName: String = "",
+    val addedAt: Long = 0L
+)
+
+/** 解析后的嵌套媒体库卡片信息（供「我的组合」详情页顶部单行展示） */
+@Immutable
+data class ResolvedNestedLibrary(
+    val ref: NestedLibraryRef,
+    val name: String,
+    val count: Int,
+    val coverUri: String?,
+    val coverIsAudio: Boolean = false
+)
+
+/** 用户「我的组合」（原自建媒体库） */
+@Immutable
 data class Album(
     val id: Long,
     val name: String,
     val coverUri: String?,
     val count: Int,
-    val createdAt: Long
+    val createdAt: Long,
+    /** 封面条目是否为音频（纯音频媒体库显示音符图标占位，不请求缩略图） */
+    val coverIsAudio: Boolean = false,
+    /** 直接嵌套的子媒体库数量（子组合 + 文件夹） */
+    val nestedCount: Int = 0
 )
 
 /** 搜索条件 */
+@Immutable
 data class SearchFilter(
     val query: String = "",
     val fromDate: Long? = null,
@@ -112,6 +156,9 @@ fun mediaUri(volume: String, id: Long): Uri {
  */
 val MediaItem.thumbUri: Uri
     get() {
+        if (volume == HiddenVault.VAULT_VOLUME && path.isNotBlank()) {
+            return Uri.fromFile(java.io.File(path))
+        }
         val v = volume.ifBlank { MediaStore.VOLUME_EXTERNAL_PRIMARY }
         return when (mediaType) {
             MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE ->

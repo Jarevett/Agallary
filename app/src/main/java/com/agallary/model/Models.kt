@@ -1,6 +1,7 @@
 package com.agallary.model
 
 import android.os.Build
+import androidx.compose.runtime.Immutable
 
 /** 解码方式 */
 enum class DecodeStrategy(val title: String, val subtitle: String) {
@@ -41,6 +42,7 @@ enum class SaveFormat(val mime: String, val ext: String, val label: String) {
 }
 
 /** 查看器的设置项（只有"怎么看图"相关的设置，没有编码参数） */
+@Immutable
 data class AppSettings(
     /** 图片解码方式（AVIF/HEIC 等） */
     val strategy: DecodeStrategy = DecodeStrategy.AUTO,
@@ -64,6 +66,7 @@ data class AppSettings(
 )
 
 /** 最近打开记录 */
+@Immutable
 data class RecentItem(
     val uri: String,
     val displayName: String,
@@ -75,6 +78,7 @@ data class RecentItem(
 )
 
 /** 书签（图片或音视频都适用；媒体带播放进度） */
+@Immutable
 data class Bookmark(
     val uri: String,
     val displayName: String,
@@ -87,9 +91,11 @@ data class Bookmark(
 )
 
 /** 元数据里的一行 */
+@Immutable
 data class MetaRow(val label: String, val value: String)
 
 /** 图片元数据 */
+@Immutable
 data class ImageMeta(
     val fileRows: List<MetaRow> = emptyList(),
     val imageRows: List<MetaRow> = emptyList(),

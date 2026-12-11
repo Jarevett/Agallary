@@ -36,15 +36,24 @@ class MediaStoreRepo(
         private const val TAG = "MediaStore"
 
         /**
-         * 图片+视频的判定。
+         * 图片+视频+音频的判定（需求 #10/#11/#20：时间轴与媒体库纳入音频）。
          *
-         * 除了标准的 media_type 1/3，还要捞 media_type=0 的「系统不认识」的图片：
+         * 除了标准的 media_type 1/2/3，还要捞 media_type=0 的「系统不认识」的图片：
          * JPEG XL 在 AOSP 里就是 media_type=0 + application/octet-stream，
          * 不特殊处理的话，用户在相册里永远看不到 .jxl —— 而这正是本应用的卖点之一。
          */
         internal const val EXTRA_IMAGE =
+            "(media_type IN (1,2,3) OR (media_type = 0 AND (" +
+                "_display_name LIKE '%.jxl' OR _display_name LIKE '%.jxr' OR " +
+                "_display_name LIKE '%.wdp' OR _display_name LIKE '%.hdp' OR " +
+                "_display_name LIKE '%.hif' OR _display_name LIKE '%.svg' OR " +
+                "_display_name LIKE '%.tif' OR _display_name LIKE '%.tiff')))"
+
+        internal const val VISUAL_ONLY =
             "(media_type IN (1,3) OR (media_type = 0 AND (" +
-                "_display_name LIKE '%.jxl' OR _display_name LIKE '%.svg' OR " +
+                "_display_name LIKE '%.jxl' OR _display_name LIKE '%.jxr' OR " +
+                "_display_name LIKE '%.wdp' OR _display_name LIKE '%.hdp' OR " +
+                "_display_name LIKE '%.hif' OR _display_name LIKE '%.svg' OR " +
                 "_display_name LIKE '%.tif' OR _display_name LIKE '%.tiff')))"
     }
 
@@ -54,14 +63,155 @@ class MediaStoreRepo(
     @Volatile
     var hiddenUris: Set<String> = emptySet()
 
+    /** 当前排除文件夹展开前缀集合（第二轮需求 #3），由 ViewModel 实时更新 */
+    @Volatile
+    var excludedPrefixes: Set<String> = emptySet()
+
+    /**
+     * 最近永久删除/恢复出回收站的条目墓碑（key → 时间戳，TTL 60s），
+     * 防止 MediaProvider 异步清理延迟导致二次删除后短暂仍出现在回收站列表中（R3-1 / R3-2）。
+     */
+    private val recentlyRemovedTrash = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun markTrashRemoved(items: Collection<MediaItem>) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        pruneTrashTombstones(now)
+        items.forEach { recentlyRemovedTrash[it.key] = now }
+    }
+
+    private fun pruneTrashTombstones(now: Long) {
+        val it = recentlyRemovedTrash.entries.iterator()
+        while (it.hasNext()) {
+            if (now - it.next().value > 60_000L) it.remove()
+        }
+    }
+
+    private fun isRecentlyRemovedTrash(key: String): Boolean {
+        val ts = recentlyRemovedTrash[key] ?: return false
+        return android.os.SystemClock.elapsedRealtime() - ts <= 60_000L
+    }
+
+    /**
+     * 校验回收站条目对应的底层 `.trashed-*` 文件是否仍真实存在（R3-1 / R3-2 幽灵行过滤）。
+     * 先走快速 `File(path).exists()`，Scoped Storage 下不可直接 stat 时再查 `openAssetFileDescriptor`。
+     */
+    fun isTrashFileAlive(item: MediaItem): Boolean {
+        if (isRecentlyRemovedTrash(item.key)) return false
+        if (item.path.isNotBlank()) {
+            val f = java.io.File(item.path)
+            if (f.exists() && f.length() >= 0L) return true
+        }
+        val probeUri = if (item.mediaType == 0) item.uri else item.collectionUri()
+        return try {
+            resolver.openAssetFileDescriptor(probeUri, "r")?.use { true } ?: false
+        } catch (_: java.io.FileNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            // 部分 ROM 不允许直接打开他应用回收站描述符时，保守按 _size 判定
+            item.sizeBytes > 0L
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * 永久删除 / 恢复前二次核对：校验哪些回收站条目仍在 MediaStore 且底层文件存活，
+     * 已被系统外部彻底删除的幽灵行归入 `gone`（不再传给 createDeleteRequest 避免报「找不到文件」）。
+     */
+    suspend fun filterAliveTrashItems(items: List<MediaItem>): Pair<List<MediaItem>, List<MediaItem>> =
+        withContext(Dispatchers.IO) {
+            if (items.isEmpty()) return@withContext emptyList<MediaItem>() to emptyList()
+            val alive = ArrayList<MediaItem>(items.size)
+            val gone = ArrayList<MediaItem>()
+
+            // API 30+ 批量按卷查询 _id IN (...) + is_trashed != 0，避免逐条 ContentResolver query + openAssetFileDescriptor IPC
+            val storeAlivePaths = HashMap<String, String>(items.size)
+            val storeAliveIds = HashSet<String>(items.size)
+            val queryFailedVols = HashSet<String>()
+            if (Build.VERSION.SDK_INT >= 30) {
+                val byVol = items
+                    .filter { it.uri.authority == MediaStore.AUTHORITY }
+                    .groupBy { it.volume.ifBlank { MediaStore.VOLUME_EXTERNAL_PRIMARY } }
+                byVol.forEach { (vol, list) ->
+                    list.map { it.id }.distinct().chunked(200).forEach { chunk ->
+                        val ph = chunk.joinToString(",") { "?" }
+                        val args = (chunk.map { it.toString() } + listOf(vol)).toTypedArray()
+                        val bundle = Bundle().apply {
+                            putString(
+                                android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,
+                                "_id IN ($ph) AND volume_name = ? AND is_trashed != 0"
+                            )
+                            putStringArray(
+                                android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                                args
+                            )
+                            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+                        }
+                        val ok = runCatching {
+                            resolver.query(
+                                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL),
+                                arrayOf("_id", "_data"),
+                                bundle,
+                                null
+                            )?.use { c ->
+                                while (c.moveToNext()) {
+                                    val id = c.getLong(0)
+                                    val key = "$vol:$id"
+                                    storeAliveIds += key
+                                    val p = c.getString(1)
+                                    if (!p.isNullOrBlank()) storeAlivePaths[key] = p
+                                }
+                                true
+                            } ?: false
+                        }.getOrDefault(false)
+                        if (!ok) queryFailedVols += vol
+                    }
+                }
+            }
+
+            for (item in items) {
+                val isStore = Build.VERSION.SDK_INT >= 30 && item.uri.authority == MediaStore.AUTHORITY
+                val vol = item.volume.ifBlank { MediaStore.VOLUME_EXTERNAL_PRIMARY }
+                val key = "$vol:${item.id}"
+                val stillInTrash = if (isStore && vol !in queryFailedVols) {
+                    key in storeAliveIds
+                } else true
+
+                val dataPath = storeAlivePaths[key] ?: item.path
+                val fileAlive = if (!stillInTrash || isRecentlyRemovedTrash(item.key)) {
+                    false
+                } else if (dataPath.isNotBlank()) {
+                    val f = java.io.File(dataPath)
+                    if (f.exists() && f.length() >= 0L) true else isTrashFileAlive(item)
+                } else {
+                    isTrashFileAlive(item)
+                }
+
+                if (stillInTrash && fileAlive) {
+                    alive += item
+                } else {
+                    gone += item
+                    runCatching { resolver.delete(item.collectionUri(), null, null) }
+                }
+            }
+            if (gone.isNotEmpty()) {
+                markTrashRemoved(gone)
+                AppLog.i("[$TAG] 回收站前置校验：存活=${alive.size} 已外部消失=${gone.size}")
+            }
+            alive to gone
+        }
+
+    fun isExcluded(item: MediaItem): Boolean =
+        FullScanner.isMediaExcluded(item.path, item.relativePath, excludedPrefixes)
+
     /** API 29 的本地收藏集合（30+ 直接用系统列） */
     @Volatile
     var localFavorites: Set<String> = emptySet()
 
     // ---------------- 对外：分页源 ----------------
 
-    fun timelinePager(): PagingSource<String, MediaItem> =
-        MediaPagingSource(this, QuerySpec.timeline())
+    fun timelinePager(filter: TimelineFilter = TimelineFilter.ALL): PagingSource<String, MediaItem> =
+        MediaPagingSource(this, QuerySpec.timeline(filter))
 
     fun folderPager(bucketId: Long): PagingSource<String, MediaItem> =
         MediaPagingSource(this, QuerySpec.folder(bucketId))
@@ -76,9 +226,12 @@ class MediaStoreRepo(
     fun trashPager(): PagingSource<String, MediaItem> =
         MediaPagingSource(this, QuerySpec.trash())
 
-    /** 相簿：先从本地库拿 id 列表，再按 id 批量查 MediaStore */
-    fun albumPager(albumId: Long): PagingSource<Int, MediaItem> =
-        AlbumPagingSource(this, albumId)
+    /** 自建媒体库：先从本地库拿 id 列表，再按 id 批量查 MediaStore + local 补充项 */
+    fun albumPager(
+        albumId: Long,
+        localLookup: (suspend (List<Pair<String, Long>>) -> Map<String, MediaItem>)? = null
+    ): PagingSource<Int, MediaItem> =
+        AlbumPagingSource(this, albumId, localLookup)
 
     // ---------------- 文件夹聚合 ----------------
 
@@ -89,7 +242,7 @@ class MediaStoreRepo(
         // 只取聚合需要的列：16 列全量投影在几万行时仅跨进程搬运就要几百毫秒
         val slim = arrayOf(
             "_id", "bucket_id", "bucket_display_name", "relative_path",
-            "volume_name", "mime_type", "media_type"
+            "volume_name", "mime_type", "media_type", "_data"
         )
         newCursor(spec, null, 0, slim)?.use { c ->
             val idIdx = 0
@@ -99,12 +252,19 @@ class MediaStoreRepo(
             val volumeIdx = 4
             val mimeIdx = 5
             val typeIdx = 6
+            val dataIdx = 7
             val hidden = hiddenUris
+            val excluded = excludedPrefixes
             while (c.moveToNext()) {
                 // 隐藏项不计数、也不能当封面（索引路径在 SQL 里 hidden=0 过滤，这里是首次安装时的兜底）
                 if (hidden.isNotEmpty()) {
                     val vol = if (c.isNull(volumeIdx)) MediaStore.VOLUME_EXTERNAL_PRIMARY else c.getString(volumeIdx)
                     if (mediaUri(vol, c.getLong(idIdx)).toString() in hidden) continue
+                }
+                if (excluded.isNotEmpty()) {
+                    val abs = if (c.isNull(dataIdx)) "" else c.getString(dataIdx) ?: ""
+                    val rel = if (c.isNull(pathIdx)) "" else c.getString(pathIdx) ?: ""
+                    if (FullScanner.isMediaExcluded(abs, rel, excluded)) continue
                 }
                 val bucketId = if (c.isNull(bucketIdx)) 0L else c.getLong(bucketIdx)
                 val existing = map[bucketId]
@@ -209,7 +369,7 @@ class MediaStoreRepo(
 
     /** 时间流可见行的判定，与 QuerySpec.timeline() 的 SQL 等价，增量查询拿到的行在应用层复核 */
     internal fun isTimelineRow(mediaType: Int, name: String): Boolean =
-        mediaType == 1 || mediaType == 3 || (mediaType == 0 && kindOf(0, name) == MediaKind.IMAGE)
+        mediaType == 1 || mediaType == 2 || mediaType == 3 || (mediaType == 0 && kindOf(0, name) == MediaKind.IMAGE)
 
     /**
      * 流式读取某个卷的全部时间流可见行（全量重建用），不在内存里攒几万条列表。
@@ -413,13 +573,19 @@ class MediaStoreRepo(
         ok
     }
 
-    /** 彻底删除（仅 API 29 使用；30+ 必须走系统确认弹窗） */
+    /** 彻底删除（API 29 或全盘扫描本地文件直接删；API 30+ 公共媒体须走系统确认弹窗） */
     suspend fun deletePermanently(items: List<MediaItem>): Int = withContext(Dispatchers.IO) {
         var ok = 0
         items.forEach { item ->
-            runCatching { resolver.delete(item.uri, null, null) }
-                .onSuccess { if (it > 0) ok++ }
-                .onFailure { AppLog.e("[$TAG] 删除失败：${item.name} ${it.message}") }
+            if (item.volume == TimelineIndexStore.LOCAL_VOLUME && item.path.isNotBlank()) {
+                runCatching { java.io.File(item.path).delete() }
+                    .onSuccess { if (it) ok++ }
+                    .onFailure { AppLog.e("[$TAG] 本地文件删除失败：${item.path} ${it.message}") }
+            } else {
+                runCatching { resolver.delete(item.uri, null, null) }
+                    .onSuccess { if (it > 0) ok++ }
+                    .onFailure { AppLog.e("[$TAG] 删除失败：${item.name} ${it.message}") }
+            }
         }
         AppLog.i("[$TAG] 删除：请求 ${items.size}，成功 $ok")
         ok
@@ -462,10 +628,18 @@ class MediaStoreRepo(
                 return list
             }
 
-            fun timeline(): QuerySpec {
+            fun timeline(filter: TimelineFilter = TimelineFilter.ALL): QuerySpec {
                 val c = visibilityClauses()
-                c += EXTRA_IMAGE
-                return QuerySpec(c.joinToString(" AND "), emptyList())
+                when (filter) {
+                    TimelineFilter.ALL -> c += EXTRA_IMAGE
+                    TimelineFilter.VISUAL -> c += VISUAL_ONLY
+                    TimelineFilter.AUDIO -> c += "media_type = 2"
+                }
+                return QuerySpec(
+                    c.joinToString(" AND "),
+                    emptyList(),
+                    onlyKind = if (filter == TimelineFilter.AUDIO) MediaKind.AUDIO else null
+                )
             }
 
             fun files(): QuerySpec {
@@ -572,7 +746,23 @@ class MediaStoreRepo(
         // 向上查是按 ASC 取的，翻转回"新 → 旧"的顺序
         if (prepend) raw.reverse()
         val typed = if (spec.onlyKind == null) raw else raw.filter { it.kind == spec.onlyKind }
-        val visible = typed.filterNot { it.uri.toString() in hiddenUris }
+        val isTrashQuery = spec.trashMode == MediaStore.MATCH_ONLY
+        val checkExcluded = !isTrashQuery && excludedPrefixes.isNotEmpty()
+        var ghostFiltered = 0
+        val visible = typed.filter { item ->
+            if (item.uri.toString() in hiddenUris) return@filter false
+            if (checkExcluded && isExcluded(item)) return@filter false
+            if (isTrashQuery && !isTrashFileAlive(item)) {
+                ghostFiltered++
+                // 静默尝试清理已失效的自有幽灵行
+                runCatching { resolver.delete(item.collectionUri(), null, null) }
+                return@filter false
+            }
+            true
+        }
+        if (ghostFiltered > 0) {
+            AppLog.i("[$TAG] 回收站过滤幽灵/已删残留行：$ghostFiltered 条（剩余 ${visible.size} 条）")
+        }
         val hasMore = raw.size >= limit
         val newest = raw.firstOrNull()
         val oldest = raw.lastOrNull()
@@ -719,18 +909,15 @@ private class CursorCols(c: Cursor) {
  * 只按 media_type 分类会让视频跑进音频列表。这里用扩展名兜底纠正。
  */
 internal fun kindOf(mediaType: Int, name: String): MediaKind? {
-    val lower = name.lowercase()
-    return when {
-        mediaType == 1 -> MediaKind.IMAGE
-        mediaType == 3 -> MediaKind.VIDEO
-        mediaType == 2 -> if (
-            lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".mov") ||
-            lower.endsWith(".avi") || lower.endsWith(".ts") || lower.endsWith(".webm")
-        ) MediaKind.VIDEO else MediaKind.AUDIO
-        else -> if (
-            lower.endsWith(".jxl") || lower.endsWith(".svg") || lower.endsWith(".tif") ||
-            lower.endsWith(".tiff")
-        ) MediaKind.IMAGE else null
+    val ext = MediaExtensions.extensionOf(name)
+    return when (mediaType) {
+        1 -> MediaKind.IMAGE
+        3 -> MediaKind.VIDEO
+        2 -> if (ext in MediaExtensions.VIDEO_OVERRIDE_EXTS) MediaKind.VIDEO else MediaKind.AUDIO
+        else -> when (ext) {
+            "jxl", "jxr", "wdp", "hdp", "hif", "svg", "tif", "tiff" -> MediaKind.IMAGE
+            else -> null
+        }
     }
 }
 
@@ -793,7 +980,8 @@ private class MediaPagingSource(
  */
 private class AlbumPagingSource(
     private val repo: MediaStoreRepo,
-    private val albumId: Long
+    private val albumId: Long,
+    private val localLookup: (suspend (List<Pair<String, Long>>) -> Map<String, MediaItem>)? = null
 ) : PagingSource<Int, MediaItem>() {
 
     private var refsCache: List<Pair<String, Long>>? = null
@@ -804,7 +992,13 @@ private class AlbumPagingSource(
                 val offset = params.key ?: 0
                 val refs = refsCache ?: repo.albums.albumRefs(albumId).also { refsCache = it }
                 val slice = refs.drop(offset).take(params.loadSize)
-                val items = repo.itemsByRefs(slice)
+                val (localRefs, storeRefs) = slice.partition { it.first == TimelineIndexStore.LOCAL_VOLUME }
+                val storeMap = repo.itemsByRefs(storeRefs).associateBy { it.key }
+                val localMap = if (localRefs.isNotEmpty() && localLookup != null) localLookup.invoke(localRefs) else emptyMap()
+                val items = slice.mapNotNull { (v, id) ->
+                    val k = "$v:$id"
+                    storeMap[k] ?: localMap[k]
+                }.filterNot { repo.isExcluded(it) }
                 if (AppLog.verbose) AppLog.d("[Album] 详情分页：albumId=$albumId offset=$offset 取 ${items.size}/${slice.size}")
                 LoadResult.Page(
                     data = items,

@@ -2,66 +2,74 @@ package com.agallary.av.ui
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
-import android.view.LayoutInflater
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Replay10
-import androidx.compose.material.icons.filled.Rotate90DegreesCcw
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.AlertDialog
+import com.agallary.ui.icons.AppIcons
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -70,16 +78,44 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -95,12 +131,10 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
-import com.agallary.R
 import com.agallary.av.media.AudioMix
 import com.agallary.av.media.MediaCapability
 import com.agallary.av.media.MediaInfo
@@ -108,13 +142,31 @@ import com.agallary.model.Bookmark
 import com.agallary.ui.ImmersiveMode
 import com.agallary.model.RecentItem
 import com.agallary.model.VideoDecodeMode
+import com.agallary.ui.theme.GalleryTokens
+import com.agallary.ui.theme.GlassEdge
+import com.agallary.ui.theme.GlassMenuEntry
+import com.agallary.ui.theme.GlassMenuHost
+import com.agallary.ui.theme.ImmutableList
+import com.agallary.ui.theme.LocalGlass
+import com.agallary.ui.theme.LocalGlassMenuHost
+import com.agallary.ui.theme.toImmutableList
+import com.agallary.ui.theme.LocalGlassScrolling
+import com.agallary.ui.theme.Motion
+import com.agallary.ui.theme.glassCard
+import com.agallary.ui.theme.glassSource
+import com.agallary.ui.theme.glassSurface
+import com.agallary.ui.theme.pressScale
+import com.agallary.ui.theme.tabular
 import com.agallary.util.AppLog
 import com.agallary.util.ShareUtil
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import com.agallary.ui.theme.glassSurface
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * 播放页（视频 / 音频共用）。
@@ -126,6 +178,7 @@ import kotlin.math.abs
  * · 锁定按钮改成两侧的小锁，符合大多数播放器的习惯；
  * · 控件条不透明，跟随主题。
  */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
@@ -136,16 +189,67 @@ fun PlayerScreen(
     vm: AppViewModel,
     onBack: () -> Unit,
     onEnterPip: () -> Unit,
-    onExitApp: () -> Unit
+    onExitApp: () -> Unit,
+    /** 书签与续播使用的持久化 Uri（默认等于 uri） */
+    bookmarkUri: Uri = uri,
+    /** 将当前视频/音频加入媒体库 */
+    onAddToLibrary: (() -> Unit)? = null,
+    /** 隐藏当前视频/音频 */
+    onHideItem: (() -> Unit)? = null,
+    /** 锁屏状态通知给外层宿主（锁屏时禁止左右滑动切换） */
+    onLockedChange: ((Boolean) -> Unit)? = null,
+    /** 从「最近删除」打开时为 true（移除分享与书签，改为恢复图标） */
+    permanentDelete: Boolean = false,
+    /** 从「最近删除」或「隐藏媒体」一键恢复当前条目 */
+    onRestoreItem: (() -> Unit)? = null,
+    /** 第 0 帧视频缩略图封面：在首帧渲染完成前平滑占位，彻底消除播放前黑屏闪现 */
+    posterBitmap: android.graphics.Bitmap? = null,
+    /** 打开播放器时的起始时间戳（用于记录 [Player] ui-mounted-frame0 与 first-frame 耗时） */
+    openStartElapsedMs: Long = 0L,
+    /** true 表示当前使用基于 MediaItem 的第 0 帧快速初始信息，后台 MediaProbe 完成后原地补全 */
+    isProvisional: Boolean = false,
+    /** 外层 HorizontalPager 共享的控件栏显隐状态（避免切页闪动） */
+    externalControlsVisible: Boolean? = null,
+    onControlsVisibleChange: ((Boolean) -> Unit)? = null,
+    /** 删除当前视频/音频成功后的通知回调（2.4.0 #19） */
+    onDeletedItem: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val suppressHistory = LocalSuppressHistory.current
+    val isTrash = permanentDelete
+    val isHidden = suppressHistory
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val backgroundVideoPlay by vm.backgroundVideoPlay.collectAsStateWithLifecycle()
     val bookmarks by vm.bookmarks.collectAsStateWithLifecycle()
+    val showShare = !isHidden && !isTrash
+    val showBookmark = !isHidden && !isTrash && settings.bookmarksEnabled
+    val showRestore = (isTrash || isHidden) && onRestoreItem != null
+    val bookmarkUriStr = bookmarkUri.toString()
     val scheme = MaterialTheme.colorScheme
-
     // ---- 可重建的状态：切换解码通道 / 换字幕时重建 ExoPlayer，位置与播放状态要带过去
     var rebuildKey by remember { mutableIntStateOf(0) }
+    val openStart = remember(uri) {
+        if (openStartElapsedMs > 0L) openStartElapsedMs else android.os.SystemClock.elapsedRealtime()
+    }
+    // 需求 R4-4：第 0 帧挂载完整播放器 UI（视频缩略图封面 + 顶部文件名/按钮 + 底部悬浮毛玻璃 Dock 同帧呈现）
+    remember(uri) {
+        val took = (android.os.SystemClock.elapsedRealtime() - openStart).coerceAtLeast(0L)
+        AppLog.i(
+            "[Player] ui-mounted-frame0 took=${took}ms kind=${if (info.hasVideo) "VIDEO" else "AUDIO"} " +
+                "poster=${posterBitmap != null} provisional=$isProvisional name=$displayName"
+        )
+        true
+    }
+    var firstFrameRendered by remember(uri) { mutableStateOf(!info.hasVideo) }
+    var firstFrameLatched by remember(uri) { mutableStateOf(!info.hasVideo) }
+    val surfaceCreationCount = remember(uri) { mutableIntStateOf(0) }
+    LaunchedEffect(uri, info.hasVideo) {
+        if (!info.hasVideo) {
+            val took = (android.os.SystemClock.elapsedRealtime() - openStart).coerceAtLeast(0L)
+            AppLog.i("[Player] first-frame took=${took}ms kind=AUDIO name=$displayName")
+        }
+    }
     var pendingSeek by remember { mutableLongStateOf(0L) }
     var playAfterRebuild by remember { mutableStateOf(true) }
     var subtitleUri by remember { mutableStateOf<Uri?>(null) }
@@ -175,31 +279,109 @@ fun PlayerScreen(
     }
 
     var isPlaying by remember { mutableStateOf(false) }
-    var positionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(info.durationMs) }
+    val positionState = remember(uri) { mutableLongStateOf(0L) }
+    var durationMs by remember(uri) { mutableLongStateOf(info.durationMs) }
     var speed by remember { mutableFloatStateOf(1f) }
-    var rotation by remember { mutableStateOf(0) }
-    var controlsVisible by remember { mutableStateOf(true) }
-    var locked by remember { mutableStateOf(false) }
+    var lockState by remember(uri) { mutableStateOf(PlayerLockLogic.State()) }
+    val locked = lockState.locked
+    val lockPillVisible = lockState.lockPillVisible
+    var internalControlsVisible by remember { mutableStateOf(true) }
+    val controlsVisible = if (locked) false else (externalControlsVisible ?: internalControlsVisible)
+    fun setControlsVisible(visible: Boolean) {
+        internalControlsVisible = visible
+        onControlsVisibleChange?.invoke(visible)
+    }
+    val activity = remember(context) { context.findActivity() }
+    val latestScreenOrientation by rememberUpdatedState(settings.screenOrientation)
+    var playerOrientationOverridden by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
     var showDecodeMenu by remember { mutableStateOf(false) }
+    var showSpeedMenu by remember { mutableStateOf(false) }
     var showAudioSheet by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
     var sleepInput by remember { mutableStateOf("30") }
     /** 实时信息叠加层（帧率/码率） */
-    var showStats by remember { mutableStateOf(false) }
-    var fps by remember { mutableFloatStateOf(0f) }
-    var videoKbps by remember { mutableIntStateOf(0) }
-    var audioKbps by remember { mutableIntStateOf(0) }
+    var showStats by remember(uri) { mutableStateOf(false) }
+    var fps by remember(uri) { mutableFloatStateOf(0f) }
+    var videoBps by remember(uri) { mutableIntStateOf(0) }
+    var audioBps by remember(uri) { mutableIntStateOf(0) }
     /** 音频页：点中间图标在"音符"与"波形"之间切换 */
-    var showWaveform by remember { mutableStateOf(false) }
+    var showWaveform by remember(uri) { mutableStateOf(false) }
+    /** 从 Media3 Metadata 动态补全的拍摄机型 */
+    var liveCameraModel by remember(uri) { mutableStateOf<String?>(null) }
+
+    // 杜比视界 Profile 5 分治：有硬件 DV 解码器走 SurfaceView 硬解管线，否则走 HEVC + GLES IPTPQc2→sRGB 着色器
+    var dv5RuntimeDetected by remember(uri) { mutableStateOf(false) }
+    var forceDvGlFallback by remember(uri) { mutableStateOf(false) }
+    val hwDvDecoder = remember(uri, info.video) {
+        val v = info.video
+        if (v != null && (v.isDolbyVisionProfile5 || v.mime.equals("video/dolby-vision", true))) {
+            MediaCapability.findHardwareDolbyVisionDecoder(v.width, v.height, v.frameRate)
+        } else null
+    }
+    val isDvProfile5 = (info.video?.isDolbyVisionProfile5 == true) || dv5RuntimeDetected
+    val useHwDvPipeline = isDvProfile5 &&
+        hwDvDecoder != null &&
+        !forceDvGlFallback &&
+        channelOverride != MediaCapability.Channel.SOFTWARE
+    val useDvGlShader = isDvProfile5 && !useHwDvPipeline
+
+    var dvViewRef by remember(uri) { mutableStateOf<DolbyVisionTextureView?>(null) }
+    var playerViewRef by remember(uri) { mutableStateOf<VideoSurfaceContainer?>(null) }
+    /** 2.2.0：单调累计画面内旋转角（0/90/180/270/360…），全格式兼容 60/120fps 丝滑动画旋转 */
+    var userRotationDeg by remember(uri) { mutableIntStateOf(0) }
+    val normalizedUserRotation = ((userRotationDeg % 360) + 360) % 360
+    /** 2.2.0：全格式横竖屏切换瞬时帧快照与旋转弧过渡状态（仅旋转期临时合成，不触碰底层 SurfaceView 变换链） */
+    var rotationSnapBmp by remember(uri) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var rotationPending by remember(uri) { mutableStateOf(false) }
+    var rotArcActive by remember(uri) { mutableStateOf(false) }
+    val rotArcDeg = remember { Animatable(0f) }
+    val rotArcScale = remember { Animatable(1f) }
+    val rotArcAlpha = remember { Animatable(0f) }
+    var subtitleLines by remember(uri) { mutableStateOf<List<String>>(emptyList()) }
+    val inBackgroundRef = remember(uri) { booleanArrayOf(false) }
+    // 记录最近一次实际绑定的 (player, surface)，避免控件显隐重组反复调用 setVideoSurface 引起解码器抖动
+    val attachedDvPairRef = remember(uri) { arrayOfNulls<Any>(2) }
+    var hasPlayerVideoSize by remember(uri) { mutableStateOf(false) }
+    var dvVideoW by remember(uri) {
+        val v = info.video
+        val swapped = v != null && v.rotation % 180 != 0
+        mutableIntStateOf(if (v == null) 0 else if (swapped) v.height else v.width)
+    }
+    var dvVideoH by remember(uri) {
+        val v = info.video
+        val swapped = v != null && v.rotation % 180 != 0
+        mutableIntStateOf(if (v == null) 0 else if (swapped) v.width else v.height)
+    }
+    var dvPixelRatio by remember(uri) { mutableFloatStateOf(1f) }
+    // MediaCodec 默认将容器旋转直接烘焙进 SurfaceTexture transformMatrix，
+    // 仅当 ExoPlayer.onVideoSizeChanged 明确上报非零 unappliedRotationDegrees 时才额外旋转，严禁二次叠加容器 rotation。
+    var dvUnappliedRot by remember(uri) { mutableIntStateOf(0) }
+    var dvColorStd by remember(uri) { mutableIntStateOf(info.video?.colorStandard ?: 0) }
+    var dvColorRange by remember(uri) { mutableIntStateOf(info.video?.colorRange ?: 0) }
+
+    LaunchedEffect(isDvProfile5, useHwDvPipeline, useDvGlShader, hwDvDecoder) {
+        if (isDvProfile5) {
+            AppLog.i(
+                "[Player] DV Profile 5：hwDv=${hwDvDecoder ?: "无"} " +
+                    "useHwDvPipeline=$useHwDvPipeline useDvGlShader=$useDvGlShader"
+            )
+        }
+    }
 
     var selectedAudio by remember { mutableStateOf<List<Int>>(emptyList()) }
     var extraVolume by remember { mutableFloatStateOf(0.7f) }
     var actualDecoder by remember { mutableStateOf<String?>(null) }
     /** 音频轨实际用的解码器（纯音频页的"硬件/软件解码"就靠它） */
     var actualAudioDecoder by remember { mutableStateOf<String?>(null) }
+    /** 运行期从 ExoPlayer onTracksChanged 补充拿到的真实音/视频轨信息，彻底消除 MediaExtractor 漏轨或 audio/x-unknown */
+    var liveAudioTracks by remember(uri) { mutableStateOf<List<com.agallary.av.media.TrackInfo>>(emptyList()) }
+    var liveVideoTrack by remember(uri) { mutableStateOf<com.agallary.av.media.TrackInfo?>(null) }
+    val effectiveInfo = remember(info, liveAudioTracks, liveVideoTrack) {
+        MediaInfoTrackMerger.mergeLiveTracks(info, liveAudioTracks, liveVideoTrack)
+    }
     var error by remember { mutableStateOf<String?>(null) }
     var tracksVersion by remember { mutableIntStateOf(0) }
     var sleepEndAt by remember { mutableStateOf<Long?>(null) }
@@ -208,69 +390,301 @@ fun PlayerScreen(
     val scope = rememberCoroutineScope()
     val extraPlayers = remember { mutableStateListOf<ExoPlayer>() }
 
-    // 帧计数：AnalyticsListener 给的是累计值，按时间差算实时帧率
-    var frameCounter by remember { mutableIntStateOf(0) }
-    var lastFrameCount by remember { mutableIntStateOf(0) }
-    var lastFrameAt by remember { mutableLongStateOf(0L) }
+    // 帧计数（线程安全，VideoFrameMetadataListener 在渲染线程自增）与实时码率追踪器
+    val frameCounter = remember(uri, rebuildKey) { java.util.concurrent.atomic.AtomicInteger(0) }
+    val bitrateTracker = remember(uri, rebuildKey) { com.agallary.av.media.LiveBitrateTracker() }
+    // 记录当前 ExoPlayer 构造时使用的通道与封装，后台 MediaProbe 补全后若判定通道变化（如 10-bit HEVC 需软解）再静默无缝切换
+    val builtChannelRef = remember(uri) { arrayOf(decision.channel) }
+    val builtFfRef = remember(uri) { booleanArrayOf(false) }
 
-    val player = remember(uri, rebuildKey) {
+    // 需求 #6：跨 ExoPlayer 重建（杜比视界 P5 切着色器 / 10-bit HEVC 切软解 / FFmpeg 解封装切换）
+    // 完整保留续播位置与最后已知进度，绝不在瞬态重建的 onDispose 里用 0ms 覆写持久记录。
+    val activePlayerRef = remember(uri) { arrayOf<ExoPlayer?>(null) }
+    val latestDurationRef = remember(uri) { longArrayOf(effectiveInfo.durationMs) }
+    latestDurationRef[0] = durationMs.takeIf { it > 0L } ?: effectiveInfo.durationMs
+    val latestCodecRef = remember(uri) {
+        arrayOf(effectiveInfo.video?.mime ?: effectiveInfo.audioTracks.firstOrNull()?.mime ?: "unknown")
+    }
+    val currentCodecName = if (info.hasVideo) {
+        VideoBadgeFormatter.formatTopBadge(effectiveInfo).ifBlank {
+            effectiveInfo.video?.mime ?: effectiveInfo.audioTracks.firstOrNull()?.mime ?: "unknown"
+        }
+    } else {
+        AudioFormatFormatter.formatTopBadge(
+            info = effectiveInfo,
+            liveAudioTracks = liveAudioTracks,
+            displayName = displayName,
+            subtitleName = null,
+            isProvisional = isProvisional
+        ).ifBlank { "AUDIO" }
+    }
+    latestCodecRef[0] = currentCodecName
+    var resumeEvaluated by remember(uri) { mutableStateOf(false) }
+    var lastKnownPositionMs by remember(uri) { mutableLongStateOf(0L) }
+    var hasPlaybackOrSeekProgress by remember(uri) { mutableStateOf(false) }
+
+    val player = remember(uri, rebuildKey, useDvGlShader) {
+        builtChannelRef[0] = decision.channel
+        bitrateTracker.reset()
         val mediaItem = buildMediaItem(uri, subtitleUri)
-        val factory = NextRenderersFactory(context)
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val factory = com.agallary.av.media.LiveBitrateRenderersFactory(
+            context = context,
+            tracker = bitrateTracker,
+            onVideoOutputColor = { std, range, w, h ->
+                mainHandler.post {
+                    dvColorStd = std
+                    dvColorRange = range
+                    // 仅在 Player.Listener.onVideoSizeChanged 尚未提供最终显示尺寸时兜底，严禁覆盖已旋转显示宽高
+                    if (!hasPlayerVideoSize && dvVideoW == 0 && w > 0 && h > 0) {
+                        dvVideoW = w
+                        dvVideoH = h
+                    }
+                    dvViewRef?.updateColorParams(std, range)
+                    if (!hasPlayerVideoSize && dvVideoW > 0 && dvVideoH > 0) {
+                        dvViewRef?.updateVideoSize(dvVideoW, dvVideoH, dvUnappliedRot, dvPixelRatio)
+                    }
+                }
+            }
+        )
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector(MediaCapability.BoundarySelector(decision))
 
+        val extractorsFactory = com.agallary.av.media.MeteringExtractorsFactory(
+            delegate = androidx.media3.extractor.DefaultExtractorsFactory(),
+            tracker = bitrateTracker,
+            rewriteDvProfile5ToHevc = useDvGlShader,
+            onDvProfile5Detected = {
+                mainHandler.post {
+                    if (!dv5RuntimeDetected) {
+                        dv5RuntimeDetected = true
+                        if (hwDvDecoder == null) {
+                            val curPos = runCatching { activePlayerRef[0]?.currentPosition?.coerceAtLeast(0L) ?: 0L }.getOrDefault(0L)
+                            pendingSeek = com.agallary.av.data.ResumePolicy.resolveRebuildPosition(
+                                currentPosMs = curPos,
+                                pendingSeekMs = pendingSeek,
+                                lastKnownPosMs = lastKnownPositionMs
+                            )
+                            rebuildKey++
+                        }
+                    }
+                }
+            }
+        )
+        val dataSourceFactory = androidx.media3.datasource.DefaultDataSource.Factory(context)
+        val bufProfile = com.agallary.util.DevicePerfTier.localVideoBufferProfile(
+            com.agallary.util.DevicePerfTier.isLowRam(context)
+        )
+        val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                bufProfile.minBufferMs,
+                bufProfile.maxBufferMs,
+                bufProfile.bufferForPlaybackMs,
+                bufProfile.bufferForPlaybackAfterRebufferMs
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val initialSeekPos = com.agallary.av.data.ResumePolicy.resolveRebuildPosition(
+            currentPosMs = 0L,
+            pendingSeekMs = pendingSeek,
+            lastKnownPosMs = lastKnownPositionMs
+        )
         ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
             .setRenderersFactory(factory)
+            .setMediaSourceFactory(
+                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+            )
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .setContentType(if (info.hasVideo) C.AUDIO_CONTENT_TYPE_MOVIE else C.AUDIO_CONTENT_TYPE_MUSIC)
                     .build(),
                 /* handleAudioFocus = */ true
             )
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
-                // Media3 自带 Extractor 不认 Ogg / ASF(WMV) / MPEG-PS，这几类交给 FFmpeg 解封装；
-                // 其余容器仍走默认路径，避免影响已经验证过的 MP4/MKV/TS。
-                val ffContainer = info.container.contains("Ogg") ||
+                activePlayerRef[0] = this
+                // Media3 内置 DefaultExtractorsFactory 原生支持纯音频 Ogg（Vorbis/Opus）；
+                // 仅在 libffdemux.so 可用时把 ASF(WMV) / MPEG-PS / Ogg 视频交给 FFmpeg 解封装，
+                // 避免 x86_64 等无 libffdemux.so 的设备在 Loader 线程抛 UnsatisfiedLinkError 闪退。
+                val ffContainer = hasFfmpegDemux && (
                     info.container.contains("ASF") ||
-                    info.container.contains("MPEG-PS")
+                        info.container.contains("MPEG-PS") ||
+                        (info.container.contains("Ogg") && info.video != null)
+                    )
+                builtFfRef[0] = ffContainer
                 if (ffContainer) {
                     runCatching {
                         val ff = io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegMediaSourceFactory(
-                            androidx.media3.datasource.DefaultDataSource.Factory(context)
+                            dataSourceFactory
                         )
                         setMediaSource(ff.createMediaSource(mediaItem))
                     }.onFailure {
-                        com.agallary.util.AppLog.e("FFmpeg 解封装失败，回退默认：${it.message}")
+                        AppLog.e("FFmpeg 解封装失败，回退默认：${it.message}")
                         setMediaItem(mediaItem)
                     }
                 } else {
                     setMediaItem(mediaItem)
                 }
-                if (pendingSeek > 0) seekTo(pendingSeek)
+                if (initialSeekPos > 0L) {
+                    seekTo(initialSeekPos)
+                    AppLog.i("[Resume] carry_over uri=$bookmarkUriStr codec=${latestCodecRef[0]} posMs=$initialSeekPos dvShader=$useDvGlShader")
+                }
                 prepare()
                 playWhenReady = playAfterRebuild
                 var audioOverrideApplied = false
                 addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(playing: Boolean) {
                         isPlaying = playing
+                        if (!playing && inBackgroundRef[0]) {
+                            com.agallary.av.media.VideoBackgroundService.stop(context)
+                        }
+                        val pos = currentPosition.coerceAtLeast(0L)
+                        positionState.longValue = pos
+                        if (resumeEvaluated && pos > 0L) {
+                            lastKnownPositionMs = pos
+                            hasPlaybackOrSeekProgress = true
+                        }
+                    }
+
+                    override fun onPositionDiscontinuity(
+                        oldPosition: Player.PositionInfo,
+                        newPosition: Player.PositionInfo,
+                        reason: Int
+                    ) {
+                        val pos = newPosition.positionMs.coerceAtLeast(0L)
+                        positionState.longValue = pos
+                        if (resumeEvaluated && pos > 0L) {
+                            lastKnownPositionMs = pos
+                            hasPlaybackOrSeekProgress = true
+                        }
+                    }
+
+                    override fun onRenderedFirstFrame() {
+                        if (!firstFrameRendered) {
+                            firstFrameRendered = true
+                            val took = (android.os.SystemClock.elapsedRealtime() - openStart).coerceAtLeast(0L)
+                            AppLog.i("[Player] first-frame took=${took}ms kind=VIDEO poster=${posterBitmap != null} name=$displayName")
+                        }
+                    }
+
+                    override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) {
+                        if (videoSize.width > 0 && videoSize.height > 0) {
+                            hasPlayerVideoSize = true
+                            dvVideoW = videoSize.width
+                            dvVideoH = videoSize.height
+                            dvPixelRatio = videoSize.pixelWidthHeightRatio
+                                .takeIf { it > 0f && it.isFinite() } ?: 1f
+                            dvUnappliedRot = videoSize.unappliedRotationDegrees
+                            dvViewRef?.updateVideoSize(
+                                videoSize.width,
+                                videoSize.height,
+                                videoSize.unappliedRotationDegrees,
+                                dvPixelRatio
+                            )
+                            AppLog.i(
+                                "[DV] playerVideoSize=${videoSize.width}x${videoSize.height} " +
+                                    "sar=${"%.3f".format(dvPixelRatio)} unappliedRot=${videoSize.unappliedRotationDegrees} " +
+                                    "dvShader=$useDvGlShader hwDv=$useHwDvPipeline"
+                            )
+                        }
+                    }
+
+                    override fun onMetadata(metadata: androidx.media3.common.Metadata) {
+                        var mk: String? = null
+                        var md: String? = null
+                        for (i in 0 until metadata.length()) {
+                            val entry = metadata[i]
+                            if (entry is androidx.media3.container.MdtaMetadataEntry &&
+                                (entry.typeIndicator == androidx.media3.container.MdtaMetadataEntry.TYPE_INDICATOR_STRING ||
+                                    entry.typeIndicator == 0)
+                            ) {
+                                val text = String(entry.value, Charsets.UTF_8)
+                                when (entry.key.lowercase()) {
+                                    "com.android.manufacturer", "com.apple.quicktime.make" -> mk = text
+                                    "com.android.model", "com.apple.quicktime.model", "com.xiaomi.product.marketname" -> md = text
+                                }
+                            }
+                        }
+                        com.agallary.av.media.MediaProbe.mergeCameraModel(mk, md)?.let { merged ->
+                            liveCameraModel = merged
+                        }
                     }
 
                     override fun onPlaybackStateChanged(state: Int) {
-                        if (state == Player.STATE_READY) durationMs = duration.coerceAtLeast(0L)
-                        if (state == Player.STATE_ENDED) vm.forgetPosition(uri.toString())
+                        if (state == Player.STATE_READY) {
+                            durationMs = duration.coerceAtLeast(0L)
+                            latestDurationRef[0] = durationMs
+                        }
+                        if (state == Player.STATE_ENDED) {
+                            if (inBackgroundRef[0]) {
+                                inBackgroundRef[0] = false
+                                com.agallary.av.media.VideoBackgroundService.stop(context)
+                            }
+                            if (!suppressHistory) {
+                                pendingSeek = 0L
+                                lastKnownPositionMs = 0L
+                                vm.forgetPosition(bookmarkUriStr)
+                            }
+                        }
                     }
 
                     override fun onTracksChanged(tracks: Tracks) {
                         tracksVersion++
+                        // 2.1.0：从 ExoPlayer 实时轨道信息补齐音频/视频编码（解决 MKV/MP4/TS 电影音轨被平台 MediaExtractor 标成 unknown 的问题）
+                        val flatAudios = AudioMix.flatten(tracks)
+                        if (flatAudios.isNotEmpty()) {
+                            val extractedAudios = flatAudios.map { ref ->
+                                val f = ref.format
+                                val rawMime = f.sampleMimeType.orEmpty()
+                                val codecs = f.codecs.orEmpty()
+                                val resolvedMime = if (MediaCapability.isUnknownMime(rawMime)) {
+                                    MediaCapability.resolveMimeFromCodecTag(codecs) ?: rawMime
+                                } else {
+                                    rawMime
+                                }
+                                com.agallary.av.media.TrackInfo(
+                                    isVideo = false,
+                                    mime = resolvedMime,
+                                    codecTag = codecs,
+                                    bitrate = f.averageBitrate.takeIf { it > 0 } ?: 0,
+                                    channels = f.channelCount.takeIf { it > 0 } ?: 0,
+                                    sampleRate = f.sampleRate.takeIf { it > 0 } ?: 0,
+                                    language = f.language,
+                                    pcmEncoding = f.pcmEncoding
+                                )
+                            }
+                            if (extractedAudios != liveAudioTracks) {
+                                liveAudioTracks = extractedAudios
+                            }
+                        }
+                        for (group in tracks.groups) {
+                            if (group.type == C.TRACK_TYPE_VIDEO && group.length > 0) {
+                                val f = group.getTrackFormat(0)
+                                val vMime = f.sampleMimeType.orEmpty()
+                                if (vMime.isNotBlank() && !MediaCapability.isUnknownMime(vMime)) {
+                                    val candidate = com.agallary.av.media.TrackInfo(
+                                        isVideo = true,
+                                        mime = vMime,
+                                        codecTag = f.codecs.orEmpty(),
+                                        width = f.width.takeIf { it > 0 } ?: 0,
+                                        height = f.height.takeIf { it > 0 } ?: 0,
+                                        frameRate = f.frameRate.takeIf { it > 0f } ?: 0f,
+                                        bitrate = f.averageBitrate.takeIf { it > 0 } ?: 0
+                                    )
+                                    if (candidate != liveVideoTrack) liveVideoTrack = candidate
+                                    break
+                                }
+                            }
+                        }
                         if (selectedAudio.isNotEmpty() && !audioOverrideApplied) {
-                            val flat = AudioMix.flatten(tracks)
                             val index = selectedAudio.first()
-                            if (index < flat.size) {
-                                val (group, track) = flat[index]
+                            if (index < flatAudios.size) {
+                                val (group, track) = flatAudios[index]
                                 trackSelectionParameters = trackSelectionParameters
                                     .buildUpon()
                                     .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
@@ -281,14 +695,30 @@ fun PlayerScreen(
                         }
                     }
 
+                    override fun onCues(cueGroup: CueGroup) {
+                        val lines = cueGroup.cues.mapNotNull { cue ->
+                            cue.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                        }
+                        if (lines != subtitleLines) subtitleLines = lines
+                    }
+
                     override fun onPlayerError(e: PlaybackException) {
+                        if (useHwDvPipeline && !forceDvGlFallback) {
+                            AppLog.w("[Player] DV Profile 5 硬件管线失败，自动回落至 GLES IPTPQc2 着色器：${e.message}")
+                            forceDvGlFallback = true
+                            pendingSeek = com.agallary.av.data.ResumePolicy.resolveRebuildPosition(
+                                currentPosMs = currentPosition.coerceAtLeast(0L),
+                                pendingSeekMs = pendingSeek,
+                                lastKnownPosMs = lastKnownPositionMs
+                            )
+                            playAfterRebuild = true
+                            rebuildKey++
+                            return
+                        }
                         error = e.errorCodeName + "：" + (e.message ?: "")
                         AppLog.e("播放失败：${e.errorCodeName} ${e.message}")
                     }
                 })
-                // 逐帧回调：每帧"即将渲染"时触发，是 Media3 里唯一真正的逐帧钩子。
-                // （onVideoFrameProcessingOffset 只有部分渲染链路会回调，实测拿不到数据）
-                setVideoFrameMetadataListener { _, _, _, _ -> frameCounter++ }
                 addAnalyticsListener(object : AnalyticsListener {
                     override fun onVideoDecoderInitialized(
                         eventTime: AnalyticsListener.EventTime,
@@ -309,20 +739,16 @@ fun PlayerScreen(
                         actualAudioDecoder = decoderName
                         AppLog.i("实际音频解码器：$decoderName")
                     }
-
-                    override fun onVideoFrameProcessingOffset(
-                        eventTime: AnalyticsListener.EventTime,
-                        totalProcessingOffsetUs: Long,
-                        frameCount: Int
-                    ) {
-                        frameCounter = frameCount
-                    }
                 })
             }
     }
 
     fun rebuild(channel: MediaCapability.Channel?, subtitle: Uri?, subtitleLabel: String?) {
-        pendingSeek = player.currentPosition.coerceAtLeast(0L)
+        pendingSeek = com.agallary.av.data.ResumePolicy.resolveRebuildPosition(
+            currentPosMs = player.currentPosition.coerceAtLeast(0L),
+            pendingSeekMs = pendingSeek,
+            lastKnownPosMs = lastKnownPositionMs
+        )
         playAfterRebuild = player.isPlaying
         channelOverride = channel
         subtitleUri = subtitle
@@ -332,61 +758,168 @@ fun PlayerScreen(
         rebuildKey++
     }
 
-    LaunchedEffect(player) {
-        var ticks = 0
-        while (true) {
-            positionMs = player.currentPosition.coerceAtLeast(0L)
-            // 每 5 秒落一次盘：即使进程被杀，也能从最近的进度续上
-            if (++ticks % 10 == 0 && player.isPlaying) {
-                vm.rememberPosition(uri.toString(), positionMs, durationMs)
+    // 需求 R4-4：后台 MediaProbe 完成后原地补全时长/色彩参数；仅当判定通道或 FFmpeg 容器与初始不同才无缝重建 ExoPlayer，绝不闪动 UI
+    LaunchedEffect(info.durationMs) {
+        if (info.durationMs > 0L && durationMs <= 0L) durationMs = info.durationMs
+    }
+    LaunchedEffect(info.video) {
+        val v = info.video ?: return@LaunchedEffect
+        if (!hasPlayerVideoSize && dvVideoW == 0 && v.width > 0 && v.height > 0) {
+            val swapped = v.rotation % 180 != 0
+            dvVideoW = if (swapped) v.height else v.width
+            dvVideoH = if (swapped) v.width else v.height
+        }
+        if (v.colorStandard != 0) dvColorStd = v.colorStandard
+        if (v.colorRange != 0) dvColorRange = v.colorRange
+    }
+    LaunchedEffect(isProvisional, decision.channel, info.container) {
+        if (isProvisional) return@LaunchedEffect
+        val nowFf = hasFfmpegDemux && (
+            info.container.contains("ASF") ||
+                info.container.contains("MPEG-PS") ||
+                (info.container.contains("Ogg") && info.video != null)
+            )
+        val channelChanged = info.hasVideo && decision.channel != builtChannelRef[0]
+        val ffChanged = nowFf != builtFfRef[0]
+        if (channelChanged || ffChanged) {
+            AppLog.i("[Player] 后台探测修正解码管线：channel=${builtChannelRef[0]}→${decision.channel} ff=${builtFfRef[0]}→$nowFf")
+            pendingSeek = com.agallary.av.data.ResumePolicy.resolveRebuildPosition(
+                currentPosMs = player.currentPosition.coerceAtLeast(0L),
+                pendingSeekMs = pendingSeek,
+                lastKnownPosMs = lastKnownPositionMs
+            )
+            playAfterRebuild = true
+            error = null
+            actualDecoder = null
+            rebuildKey++
+        }
+    }
+
+    LaunchedEffect(locked) {
+        onLockedChange?.invoke(locked)
+    }
+
+    // 需求 #2：锁屏后短暂停留约 2.5s 自动淡出隐藏实现完全沉浸；点击画面重新唤出并重启倒计时
+    LaunchedEffect(lockState.locked, lockState.lockPillVisible, lockState.revealGeneration) {
+        if (!lockState.locked || !lockState.lockPillVisible) return@LaunchedEffect
+        val gen = lockState.revealGeneration
+        delay(PlayerLockLogic.LOCK_PILL_AUTO_HIDE_MS)
+        val next = PlayerLockLogic.onAutoHideTimeout(lockState, gen)
+        if (next != lockState) {
+            lockState = next
+            AppLog.i("[Player] lock_state locked=${next.locked} lockPillVisible=${next.lockPillVisible} reason=auto_hide")
+        }
+    }
+
+    // 需求 #3：离开播放页时若切换过真横竖屏，自动恢复用户基线方向设置
+    DisposableEffect(activity) {
+        onDispose {
+            val large = (activity?.resources?.configuration?.smallestScreenWidthDp ?: 0) >= 600
+            val skipOrientationLock = android.os.Build.VERSION.SDK_INT >= 36 && large
+            if (!skipOrientationLock && playerOrientationOverridden && activity != null) {
+                val baseline = PlayerOrientationLogic.baselineOrientation(latestScreenOrientation)
+                if (activity.requestedOrientation != baseline) {
+                    activity.requestedOrientation = baseline
+                }
+                AppLog.i("[Player] rotate restore baseline=$baseline setting=$latestScreenOrientation")
             }
+        }
+    }
+
+    // 仅在实时信息叠加层开启时挂接逐帧回调，常规播放期零每帧 Kotlin 回调开销
+    DisposableEffect(player, showStats) {
+        if (!showStats) return@DisposableEffect onDispose { }
+        val listener = androidx.media3.exoplayer.video.VideoFrameMetadataListener { _, _, _, _ ->
+            frameCounter.incrementAndGet()
+        }
+        player.setVideoFrameMetadataListener(listener)
+        onDispose { player.clearVideoFrameMetadataListener(listener) }
+    }
+
+    val latestControlsVisible by rememberUpdatedState(controlsVisible)
+    LaunchedEffect(player, controlsVisible) {
+        if (controlsVisible) {
+            positionState.longValue = player.currentPosition.coerceAtLeast(0L)
+        }
+    }
+    LaunchedEffect(player, isPlaying) {
+        if (latestControlsVisible) {
+            positionState.longValue = player.currentPosition.coerceAtLeast(0L)
+        }
+        if (!isPlaying) return@LaunchedEffect
+        var ticks = 0
+        while (isPlaying) {
             delay(500)
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            if (resumeEvaluated && pos > 0L) {
+                lastKnownPositionMs = pos
+                hasPlaybackOrSeekProgress = true
+            }
+            if (latestControlsVisible) {
+                positionState.longValue = pos
+            }
+            // 每 5 秒落一次盘：即使进程被杀，也能从最近的进度续上（隐藏媒体不记录进度）
+            if (++ticks % 10 == 0 && player.isPlaying && !suppressHistory && resumeEvaluated) {
+                val dur = player.duration.coerceAtLeast(0L).takeIf { it > 0L } ?: latestDurationRef[0]
+                vm.rememberPosition(bookmarkUriStr, pos, dur, latestCodecRef[0])
+            }
         }
     }
 
     /**
-     * 书签续播：带书签的媒体打开后直接跳到上次记录的进度。
-     * 只做一次 —— 切解码通道会重建 player，不能每次都往回跳。
-     * 进度太靠前（< 1.5 秒）就不跳，否则等于没记。
+     * 需求 #6：全视频类型（含杜比视界 Profile 5 / H.264 / H.265 / MKV / 短片）精准续播：
+     * 直接等待 DataStore 首帧读取，不再盲等 300ms；把目标进度同步写入 pendingSeek/lastKnownPositionMs，
+     * 即使后台 MediaProbe 触发 DV5/FFmpeg 重建 ExoPlayer，新播放器仍无缝继承该位置。
      */
-    var resumedOnce by remember(uri) { mutableStateOf(false) }
-    val resumePositions by vm.resumePositions.collectAsStateWithLifecycle()
-    LaunchedEffect(player, bookmarks, resumePositions) {
-        if (resumedOnce) return@LaunchedEffect
-        // 等 DataStore 首帧读完（否则会拿着空表把"没有记录"当成结论）
-        delay(300)
-        val key = uri.toString()
-        val fromBookmark = bookmarks.firstOrNull { it.uri == key }?.positionMs ?: 0L
-        val fromResume = if (settings.resumePlayback) resumePositions[key] ?: 0L else 0L
-        // 书签是用户显式标的，优先；自动续播只是兜底
-        val start = if (fromBookmark > 1500) fromBookmark else fromResume
-        resumedOnce = true
-        if (start > 1500) {
-            player.seekTo(start)
-            AppLog.i("续播：从 ${start / 1000} 秒继续（${if (fromBookmark > 1500) "书签" else "上次进度"}）")
+    LaunchedEffect(uri) {
+        if (suppressHistory) {
+            resumeEvaluated = true
+            return@LaunchedEffect
+        }
+        val (start, source) = vm.awaitResumeTarget(bookmarkUriStr)
+        resumeEvaluated = true
+        if (com.agallary.av.data.ResumePolicy.shouldRestore(start)) {
+            pendingSeek = start
+            lastKnownPositionMs = start
+            positionState.longValue = start
+            val p = activePlayerRef[0]
+            if (p != null && abs(p.currentPosition - start) > 800L) {
+                p.seekTo(start)
+            }
+            AppLog.i("[Resume] restore uri=$bookmarkUriStr codec=${latestCodecRef[0]} posMs=$start source=$source")
+        } else {
+            AppLog.i("[Resume] restore uri=$bookmarkUriStr codec=${latestCodecRef[0]} posMs=0 source=none")
         }
     }
 
-    // 离开播放页时再落一次盘（轮询是 5 秒一次，可能差最后几秒）
-    DisposableEffect(Unit) {
+    // 仅在真正离开当前媒体播放页时落盘并停止后台服务（绝不在内部 ExoPlayer 重建时误清空已存位置）
+    DisposableEffect(uri) {
         onDispose {
-            runCatching {
-                vm.rememberPosition(
-                    uri.toString(),
-                    player.currentPosition.coerceAtLeast(0L),
-                    player.duration.coerceAtLeast(0L)
-                )
+            rotationSnapBmp?.let { bmp ->
+                if (!bmp.isRecycled) runCatching { bmp.recycle() }
+            }
+            rotationSnapBmp = null
+            inBackgroundRef[0] = false
+            com.agallary.av.media.VideoBackgroundService.stop(context)
+            if (!suppressHistory && resumeEvaluated) runCatching {
+                val p = activePlayerRef[0]
+                val curPos = p?.currentPosition?.coerceAtLeast(0L) ?: 0L
+                val finalPos = if (curPos > 0L) curPos else lastKnownPositionMs
+                if (hasPlaybackOrSeekProgress || finalPos > 0L) {
+                    val finalDur = (p?.duration?.coerceAtLeast(0L) ?: 0L)
+                        .takeIf { it > 0L } ?: latestDurationRef[0]
+                    vm.rememberPosition(bookmarkUriStr, finalPos, finalDur, latestCodecRef[0])
+                }
             }
         }
     }
 
-    // 最近打开：视频/音频也要进历史（之前只有图片会进）
-    val suppressHistory = LocalSuppressHistory.current
+    // 最近打开：视频/音频也要进历史（隐藏媒体不写历史）
     LaunchedEffect(uri) {
         if (suppressHistory) return@LaunchedEffect
         vm.rememberOpen(
             RecentItem(
-                uri = uri.toString(),
+                uri = bookmarkUriStr,
                 displayName = displayName,
                 width = info.video?.width ?: 0,
                 height = info.video?.height ?: 0,
@@ -397,44 +930,63 @@ fun PlayerScreen(
         )
     }
 
-    // 实时信息：只有叠加层打开时才每秒算一次，避免无谓开销
+    // 实时信息：每 350ms 从 LiveBitrateTracker（1 秒 PTS 滑动窗口）读取真实瞬时视频/音频码率与实测帧率
     LaunchedEffect(showStats, player) {
-        lastFrameAt = android.os.SystemClock.elapsedRealtime()
-        lastFrameCount = frameCounter
+        if (!showStats) return@LaunchedEffect
+        var lastAt = android.os.SystemClock.elapsedRealtime()
+        var lastCount = frameCounter.get()
+        var lastMeasuredFps = 0f
         while (showStats) {
+            delay(350)
             val now = android.os.SystemClock.elapsedRealtime()
-            val dt = (now - lastFrameAt).coerceAtLeast(1)
-            val delta = frameCounter - lastFrameCount
+            val dt = (now - lastAt).coerceAtLeast(1L)
+            val curCount = frameCounter.get()
+            val delta = curCount - lastCount
+            val playing = runCatching { player.isPlaying }.getOrDefault(false)
             if (info.hasVideo) {
-                // 优先用实测帧计数（Media3 的 onVideoFrameProcessingOffset）；
-                // 部分内核/渲染链路不回调这个事件，退回"声明帧率 × 当前倍速"。
                 val measured = if (delta > 0) delta * 1000f / dt else 0f
                 val declared = (info.video?.frameRate ?: 0f).takeIf { it > 0f }
                     ?: (runCatching { player.videoFormat?.frameRate }.getOrNull() ?: 0f)
                 val nominal = declared * player.playbackParameters.speed
                 fps = when {
-                    !player.isPlaying -> 0f
-                    measured > 0.5f -> measured
+                    !playing -> 0f
+                    measured > 0.5f -> measured.also { lastMeasuredFps = it }
+                    lastMeasuredFps > 0.5f -> lastMeasuredFps
                     else -> nominal
                 }
             }
-            // 本地文件 Format.bitrate 多半是 0，退回 MediaProbe 的估算值（文件大小/时长），
-            // 否则这两个数字永远显示"—"。轨道切换时仍会跟着变（player.videoFormat 会更新）。
-            val liveV = runCatching { player.videoFormat?.bitrate }.getOrNull() ?: 0
-            val liveA = runCatching { player.audioFormat?.bitrate }.getOrNull() ?: 0
-            videoKbps = ((if (liveV > 0) liveV else (info.video?.bitrate ?: 0)) / 1000)
-            audioKbps = ((if (liveA > 0) liveA else (info.audioTracks.firstOrNull()?.bitrate ?: 0)) / 1000)
-            lastFrameAt = now
-            lastFrameCount = frameCounter
-            delay(1000)
+            val posMs = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+            val liveV = bitrateTracker.currentVideoBps(posMs)
+            val liveA = bitrateTracker.currentAudioBps(posMs)
+            val fmtV = runCatching { player.videoFormat?.bitrate }.getOrNull() ?: 0
+            val fmtA = runCatching { player.audioFormat?.bitrate }.getOrNull() ?: 0
+            videoBps = when {
+                liveV > 0 -> liveV
+                fmtV > 0 -> fmtV
+                else -> effectiveInfo.video?.bitrate ?: 0
+            }
+            audioBps = when {
+                liveA > 0 -> liveA
+                fmtA > 0 -> fmtA
+                else -> effectiveInfo.audioTracks.firstOrNull()?.bitrate ?: 0
+            }
+            if (playing) {
+                AppLog.i("[HUD] live source=player fps=%.1f vBitrate=%d aBitrate=%d".format(fps, videoBps, audioBps))
+            }
+            lastAt = now
+            lastCount = curCount
         }
     }
 
-    LaunchedEffect(Unit) {
-        val activity = context as? Activity
-        while (true) {
-            inPip = activity?.isInPictureInPictureMode == true
-            delay(400)
+    DisposableEffect(context) {
+        val activity = context as? androidx.activity.ComponentActivity
+        inPip = activity?.isInPictureInPictureMode == true
+        val listener = androidx.core.util.Consumer<androidx.core.app.PictureInPictureModeChangedInfo> { pipInfo ->
+            inPip = pipInfo.isInPictureInPictureMode
+        }
+        activity?.addOnPictureInPictureModeChangedListener(listener)
+        onDispose {
+            activity?.removeOnPictureInPictureModeChangedListener(listener)
         }
     }
 
@@ -452,7 +1004,45 @@ fun PlayerScreen(
         }
     }
 
-    DisposableEffect(player) { onDispose { player.release() } }
+    // 2.4.0 (#20)：纯音频默认始终支持切后台与息屏持续播放（不受视频「后台播放」设置关闭影响），仅手动暂停/退出/播完停止
+    val effectiveBackgroundPlay = !info.hasVideo || backgroundVideoPlay
+
+    LaunchedEffect(player, effectiveBackgroundPlay) {
+        val wakeMode = if (PlayerBackgroundLogic.shouldUseWakeLock(effectiveBackgroundPlay)) {
+            C.WAKE_MODE_LOCAL
+        } else {
+            C.WAKE_MODE_NONE
+        }
+        runCatching { player.setWakeMode(wakeMode) }
+    }
+
+    DisposableEffect(player) {
+        val token = System.identityHashCode(player)
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        com.agallary.av.media.VideoBackgroundBridge.register(
+            token = token,
+            onPause = {
+                mainHandler.post {
+                    runCatching { player.pause() }
+                    extraPlayers.forEach { runCatching { it.pause() } }
+                    com.agallary.av.media.VideoBackgroundService.stop(context)
+                }
+            },
+            onStop = {
+                mainHandler.post {
+                    inBackgroundRef[0] = false
+                    runCatching { player.pause() }
+                    extraPlayers.forEach { runCatching { it.pause() } }
+                    com.agallary.av.media.VideoBackgroundService.stop(context)
+                }
+            }
+        )
+        onDispose {
+            com.agallary.av.media.VideoBackgroundBridge.unregister(token)
+            com.agallary.av.media.VideoBackgroundService.stop(context)
+            player.release()
+        }
+    }
 
     val extraSelectionKey = selectedAudio.drop(1).take(2).joinToString(",")
     DisposableEffect(player, extraSelectionKey) {
@@ -504,12 +1094,256 @@ fun PlayerScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner) {
+    val latestEffectiveBackgroundPlay by rememberUpdatedState(effectiveBackgroundPlay)
+    val latestInPip by rememberUpdatedState(inPip)
+    val latestDisplayName by rememberUpdatedState(displayName)
+    val latestUseDvGlShader by rememberUpdatedState(useDvGlShader)
+    val latestHasVideo by rememberUpdatedState(info.hasVideo)
+
+    DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) player.pause()
+            val p = activePlayerRef[0] ?: player
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    val playingNow = runCatching {
+                        p.isPlaying || (p.playWhenReady && p.playbackState == Player.STATE_BUFFERING)
+                    }.getOrDefault(false)
+                    val isConfigChange = activity?.isChangingConfigurations == true
+                    if (PlayerBackgroundLogic.shouldStartForegroundService(
+                            backgroundVideoPlay = latestEffectiveBackgroundPlay,
+                            isPlaying = playingNow,
+                            isChangingConfigurations = isConfigChange,
+                            inPip = latestInPip
+                        )
+                    ) {
+                        // 在 ON_PAUSE（仍处于前台/顶层窗口态）抢先拉起 mediaPlayback 前台服务，避免 Android 14/15 后台拉起受限
+                        com.agallary.av.media.VideoBackgroundService.start(
+                            context = context,
+                            title = latestDisplayName,
+                            isAudio = !latestHasVideo
+                        )
+                    }
+                }
+
+                Lifecycle.Event.ON_STOP -> {
+                    if (!suppressHistory && resumeEvaluated) {
+                        val curPos = runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                        val finalPos = if (curPos > 0L) curPos else lastKnownPositionMs
+                        if (hasPlaybackOrSeekProgress || finalPos > 0L) {
+                            val finalDur = runCatching { p.duration.coerceAtLeast(0L) }.getOrDefault(0L)
+                                .takeIf { it > 0L } ?: latestDurationRef[0]
+                            vm.rememberPosition(bookmarkUriStr, finalPos, finalDur, latestCodecRef[0])
+                        }
+                    }
+                    val playingNow = runCatching {
+                        p.isPlaying || (p.playWhenReady && p.playbackState == Player.STATE_BUFFERING)
+                    }.getOrDefault(false)
+                    val posMs = runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                    val keepPlaying = PlayerBackgroundLogic.shouldKeepPlayingOnStop(
+                        backgroundVideoPlay = latestEffectiveBackgroundPlay,
+                        isPlaying = playingNow,
+                        inPip = latestInPip
+                    )
+                    AppLog.i(
+                        "[Player] lifecycle_stop bgPlay=$latestEffectiveBackgroundPlay isPlaying=$playingNow " +
+                            "posMs=$posMs hasVideo=$latestHasVideo dvShader=$latestUseDvGlShader " +
+                            "action=${if (keepPlaying) "keep_playing" else "pause"}"
+                    )
+                    if (keepPlaying) {
+                        inBackgroundRef[0] = true
+                        if (PlayerBackgroundLogic.shouldStartForegroundService(
+                                backgroundVideoPlay = latestEffectiveBackgroundPlay,
+                                isPlaying = playingNow,
+                                isChangingConfigurations = activity?.isChangingConfigurations == true,
+                                inPip = latestInPip
+                            )
+                        ) {
+                            com.agallary.av.media.VideoBackgroundService.start(
+                                context = context,
+                                title = latestDisplayName,
+                                isAudio = !latestHasVideo
+                            )
+                        }
+                        if (PlayerBackgroundLogic.shouldDetachVideoSurfaceOnBackground(
+                                hasVideo = latestHasVideo,
+                                keepPlayingInBackground = keepPlaying,
+                                inPip = latestInPip
+                            )
+                        ) {
+                            // 主动分离视频 Surface，防止息屏/退后台后 SurfaceTexture / DV GLES 停止消费导致 MediaCodec 阻塞
+                            if (latestUseDvGlShader) {
+                                attachedDvPairRef[0] = null
+                                attachedDvPairRef[1] = null
+                                runCatching { p.clearVideoSurface() }
+                                AppLog.i("[Player] bg_surface_detach kind=DV_SHADER posMs=$posMs")
+                            } else {
+                                runCatching { playerViewRef?.player = null }
+                                runCatching { p.clearVideoSurface() }
+                                AppLog.i("[Player] bg_surface_detach kind=PLAYER_VIEW posMs=$posMs")
+                            }
+                        }
+                    } else {
+                        inBackgroundRef[0] = false
+                        com.agallary.av.media.VideoBackgroundService.stop(context)
+                        runCatching { p.pause() }
+                        extraPlayers.forEach { runCatching { it.pause() } }
+                    }
+                }
+
+                Lifecycle.Event.ON_START -> {
+                    val wasBg = inBackgroundRef[0]
+                    val playingNow = runCatching { p.isPlaying }.getOrDefault(false)
+                    val posMs = runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                    AppLog.i(
+                        "[Player] lifecycle_start bgPlay=$latestEffectiveBackgroundPlay isPlaying=$playingNow " +
+                            "posMs=$posMs wasBg=$wasBg hasVideo=$latestHasVideo dvShader=$latestUseDvGlShader"
+                    )
+                    if (wasBg) {
+                        inBackgroundRef[0] = false
+                        com.agallary.av.media.VideoBackgroundService.stop(context)
+                        positionState.longValue = posMs
+                        if (info.hasVideo) {
+                            if (latestUseDvGlShader) {
+                                val surf = dvViewRef?.currentDecoderSurface()
+                                if (surf != null) {
+                                    attachedDvPairRef[0] = p
+                                    attachedDvPairRef[1] = surf
+                                    runCatching { p.setVideoSurface(surf) }
+                                    AppLog.i("[Player] bg_surface_reattach kind=DV_SHADER immediate=true posMs=$posMs")
+                                } else {
+                                    AppLog.i("[Player] bg_surface_reattach kind=DV_SHADER immediate=false awaiting_surface posMs=$posMs")
+                                }
+                            } else {
+                                playerViewRef?.let { pv ->
+                                    if (pv.player !== p) pv.player = p
+                                }
+                                AppLog.i("[Player] bg_surface_reattach kind=PLAYER_VIEW posMs=$posMs")
+                            }
+                        }
+                    }
+                }
+
+                Lifecycle.Event.ON_RESUME -> {
+                    com.agallary.av.media.VideoBackgroundService.stop(context)
+                }
+
+                else -> Unit
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val isMediaStore = uri.authority == android.provider.MediaStore.AUTHORITY
+    val mediaTrashLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        AppLog.i("[Player] 删除确认返回 resultCode=${result.resultCode}")
+        if (result.resultCode == Activity.RESULT_OK) {
+            scope.launch {
+                val ok = android.os.Build.VERSION.SDK_INT >= 30 ||
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { context.contentResolver.delete(uri, null, null) > 0 }.getOrDefault(false)
+                    }
+                if (ok) {
+                    runCatching { player.pause() }
+                    extraPlayers.forEach { runCatching { it.pause() } }
+                    com.agallary.av.media.VideoBackgroundService.stop(context)
+                    vm.removeRecent(uri.toString())
+                    vm.removeBookmark(bookmarkUriStr)
+                    vm.forgetPosition(bookmarkUriStr)
+                    android.widget.Toast.makeText(
+                        context,
+                        context.getString(
+                            if (permanentDelete || android.os.Build.VERSION.SDK_INT < 30) {
+                                com.agallary.R.string.media_deleted_permanent
+                            } else {
+                                com.agallary.R.string.media_moved_to_trash
+                            }
+                        ),
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    onDeletedItem?.invoke()
+                    onBack()
+                } else {
+                    android.widget.Toast.makeText(
+                        context,
+                        context.getString(com.agallary.R.string.media_delete_failed),
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    fun deleteMediaNow() {
+        if (!isMediaStore) {
+            scope.launch {
+                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    deletePlayerDocument(context, uri)
+                }
+                if (result.isSuccess) {
+                    runCatching { player.pause() }
+                    extraPlayers.forEach { runCatching { it.pause() } }
+                    com.agallary.av.media.VideoBackgroundService.stop(context)
+                    vm.removeRecent(uri.toString())
+                    vm.removeBookmark(bookmarkUriStr)
+                    vm.forgetPosition(bookmarkUriStr)
+                    android.widget.Toast.makeText(
+                        context,
+                        context.getString(com.agallary.R.string.media_deleted),
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    onDeletedItem?.invoke()
+                    onBack()
+                } else {
+                    android.widget.Toast.makeText(
+                        context,
+                        "${context.getString(com.agallary.R.string.media_delete_failed)}：${result.exceptionOrNull()?.message ?: ""}",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            return
+        }
+        scope.launch {
+            val sender = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                playerMediaStoreDeleteSender(context, uri, isVideo = info.hasVideo, permanent = permanentDelete)
+            }
+            sender.onSuccess { s ->
+                if (s == null) {
+                    runCatching { player.pause() }
+                    extraPlayers.forEach { runCatching { it.pause() } }
+                    com.agallary.av.media.VideoBackgroundService.stop(context)
+                    vm.removeRecent(uri.toString())
+                    vm.removeBookmark(bookmarkUriStr)
+                    vm.forgetPosition(bookmarkUriStr)
+                    android.widget.Toast.makeText(
+                        context,
+                        context.getString(com.agallary.R.string.media_deleted),
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    onDeletedItem?.invoke()
+                    onBack()
+                } else {
+                    runCatching {
+                        mediaTrashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(s).build())
+                    }.onFailure {
+                        android.widget.Toast.makeText(
+                            context,
+                            "${context.getString(com.agallary.R.string.media_delete_failed)}：${it.message}",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }.onFailure {
+                android.widget.Toast.makeText(
+                    context,
+                    "${context.getString(com.agallary.R.string.media_delete_failed)}：${it.message ?: ""}",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
     }
 
     val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked ->
@@ -523,111 +1357,703 @@ fun PlayerScreen(
         rebuild(channelOverride, picked, label)
     }
 
-    // 播放页进入即全屏（状态栏/导航栏隐藏，边缘上滑临时唤出）
-    val isAudioOnlyForBars = !info.hasVideo
-    // 控件可见 → 显示状态栏；隐藏控件（沉浸观感）→ 收起；纯音频始终显示状态栏
-    ImmersiveMode(enabled = !controlsVisible && !isAudioOnlyForBars)
-
-    val bookmarked = bookmarks.any { it.uri == uri.toString() }
+    val configuration = LocalConfiguration.current
+    val isLargeScreen = configuration.smallestScreenWidthDp >= 600
+    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE ||
+        configuration.screenWidthDp > configuration.screenHeightDp
     val isAudioOnly = !info.hasVideo
-
-    // 旋转时把整块内容（视频 + 控件）一起转，解决"视频转了控件没转"的问题。
-    // 90/270 时给容器换成交换后的尺寸，转完正好填满屏幕。
-    BoxWithConstraints(
-        Modifier
-            .fillMaxSize()
-            .background(if (isAudioOnly) scheme.background else Color.Black)
-    ) {
-        val rotated = rotation % 180 != 0
-        Box(
-            Modifier
-                .then(if (rotated) Modifier.size(maxHeight, maxWidth) else Modifier.fillMaxSize())
-                .align(Alignment.Center)
-                .graphicsLayer { rotationZ = rotation.toFloat() }
-                .clickable(enabled = !locked && !inPip) { controlsVisible = !controlsVisible }
-        ) {
-        // 纯音频不需要 Surface：不放 PlayerView，背景才能跟着主题走
-        if (info.hasVideo) AndroidView(
-            factory = {
-                (LayoutInflater.from(context).inflate(R.layout.view_player, null) as PlayerView).apply {
-                    useController = false
-                    setShutterBackgroundColor(android.graphics.Color.BLACK)
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    setPlayer(player)
+    val glassSpec = LocalGlass.current
+    val reduceMotion = glassSpec.reduceMotion
+    val hostView = LocalView.current
+    // 需求 #17：视频横竖屏播放期间同时持有 Window FLAG_KEEP_SCREEN_ON 与 View keepScreenOn，暂停/退出立即释放
+    val keepScreenOn = PlayerKeepScreenOnLogic.shouldKeepScreenOn(
+        hasVideo = info.hasVideo,
+        isPlaying = isPlaying,
+        inPip = inPip
+    )
+    DisposableEffect(activity, hostView, keepScreenOn) {
+        hostView.keepScreenOn = keepScreenOn
+        val win = activity?.window
+        if (win != null) {
+            if (keepScreenOn) {
+                win.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                win.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+        AppLog.i("[Player] keepScreenOn=$keepScreenOn hasVideo=${info.hasVideo} isPlaying=$isPlaying isLandscape=$isLandscape")
+        onDispose {
+            hostView.keepScreenOn = false
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+    // 需求 #4 & 2.2.0：横竖屏切换时配合 Window ROTATION_ANIMATION_ROTATE，在临时帧快照覆盖层上
+    // 播放 320ms 非线性旋转弧（±90°→0°）+ 自适应缩放，新方向底图就绪后 80ms 淡出，全格式零黑闪零抽动
+    val orientationSettle = remember { Animatable(1f) }
+    var lastOrientationFlag by remember { mutableStateOf(isLandscape) }
+    LaunchedEffect(isLandscape) {
+        if (isLandscape != lastOrientationFlag) {
+            lastOrientationFlag = isLandscape
+            rotationPending = false
+            val snap = rotationSnapBmp
+            if (!reduceMotion) {
+                coroutineScope {
+                    launch {
+                        orientationSettle.snapTo(0f)
+                        orientationSettle.animateTo(1f, Motion.smooth(Motion.SHORT))
+                    }
+                    if (snap != null && !snap.isRecycled) {
+                        launch {
+                            rotArcActive = true
+                            val startDeg = if (isLandscape) -90f else 90f
+                            val shortDp = minOf(configuration.screenWidthDp, configuration.screenHeightDp).coerceAtLeast(1)
+                            val longDp = maxOf(configuration.screenWidthDp, configuration.screenHeightDp).coerceAtLeast(1)
+                            val startScale = (shortDp.toFloat() / longDp.toFloat()).coerceIn(0.58f, 0.90f)
+                            rotArcDeg.snapTo(startDeg)
+                            rotArcScale.snapTo(startScale)
+                            rotArcAlpha.snapTo(1f)
+                            coroutineScope {
+                                launch { rotArcDeg.animateTo(0f, Motion.smooth(Motion.SHORT)) }
+                                launch { rotArcScale.animateTo(1f, Motion.smooth(Motion.SHORT)) }
+                            }
+                            rotArcAlpha.animateTo(0f, tween(durationMillis = 80))
+                            rotArcActive = false
+                            if (rotationSnapBmp === snap) {
+                                rotationSnapBmp = null
+                            }
+                            if (!snap.isRecycled) runCatching { snap.recycle() }
+                        }
+                    }
                 }
-            },
-            update = {
-                it.player = player
-                // 旋转 90/270 时用 ZOOM 铺满整屏（居中裁剪），FIT 会留两条大黑边
-                val target = if (rotated) AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                else AspectRatioFrameLayout.RESIZE_MODE_FIT
-                if (it.resizeMode != target) it.resizeMode = target
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+            } else {
+                orientationSettle.snapTo(1f)
+                if (snap != null) {
+                    if (rotationSnapBmp === snap) rotationSnapBmp = null
+                    if (!snap.isRecycled) runCatching { snap.recycle() }
+                }
+            }
+        }
+    }
+    // 视频锁屏/横屏/隐藏控件时始终沉浸全屏（铺满含刘海两端）；纯音频始终显示系统栏
+    ImmersiveMode(enabled = !isAudioOnly && (locked || !controlsVisible || isLandscape))
 
-        // 音频：中间是"音符 / 波形"开关，点一下切换（不再显示解码说明文字）
-        if (isAudioOnly && !inPip) {
-            Column(
-                Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(
-                    Modifier
-                        .size(140.dp)
-                        .clip(CircleShape)
-                        .clickable { showWaveform = !showWaveform },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (showWaveform) {
-                        Waveform(playing = isPlaying, color = scheme.primary)
-                    } else {
-                        Icon(
-                            Icons.Default.MusicNote,
-                            contentDescription = "切换到波形",
-                            tint = scheme.onBackground,
-                            modifier = Modifier.size(72.dp)
+    val bookmarked = bookmarks.any { it.uri == bookmarkUriStr }
+
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val cutoutInsets = WindowInsets.displayCutout
+    val sysBarInsets = WindowInsets.systemBars
+    val physCutoutTop = with(density) { cutoutInsets.getTop(density).toDp() }
+    val physCutoutBottom = with(density) { cutoutInsets.getBottom(density).toDp() }
+    val physCutoutLeft = with(density) { cutoutInsets.getLeft(density, layoutDirection).toDp() }
+    val physCutoutRight = with(density) { cutoutInsets.getRight(density, layoutDirection).toDp() }
+    val physSysTop = with(density) { sysBarInsets.getTop(density).toDp() }
+    val physSysBottom = with(density) { sysBarInsets.getBottom(density).toDp() }
+    val physSysLeft = with(density) { sysBarInsets.getLeft(density, layoutDirection).toDp() }
+    val physSysRight = with(density) { sysBarInsets.getRight(density, layoutDirection).toDp() }
+
+    // 真实 Activity 方向下系统自动提供当前方向的刘海/系统栏安全边距，
+    // 外层画布与顶/底栏背景铺满全屏（含刘海），仅内部控件避开安全区。
+    val fullScreenImmersive = !isAudioOnly && (isLandscape || locked)
+    val barTopInset = if (fullScreenImmersive) physCutoutTop else maxOf(physSysTop, physCutoutTop)
+    val barBottomInset = if (fullScreenImmersive) physCutoutBottom else maxOf(physSysBottom, physCutoutBottom)
+    val barStartInset = maxOf(physCutoutLeft, if (isLandscape) physSysLeft else 0.dp)
+    val barEndInset = maxOf(physCutoutRight, if (isLandscape) physSysRight else 0.dp)
+
+    LaunchedEffect(isLandscape, configuration.screenWidthDp, configuration.screenHeightDp) {
+        AppLog.i(
+            "[Player] 布局 landscape=$isLandscape screen=${configuration.screenWidthDp}x${configuration.screenHeightDp}dp " +
+                "cutout=(${physCutoutLeft.value.toInt()},${physCutoutTop.value.toInt()},${physCutoutRight.value.toInt()},${physCutoutBottom.value.toInt()}) " +
+                "dvShader=$useDvGlShader hwDv=$useHwDvPipeline"
+        )
+    }
+
+    LaunchedEffect(showMoreMenu, showDecodeMenu, showSpeedMenu, showInfo, showAudioSheet, showSleepDialog) {
+        val activeMenu = when {
+            showMoreMenu -> "more"
+            showDecodeMenu -> "decode"
+            showSpeedMenu -> "speed"
+            showInfo -> "media_info"
+            showAudioSheet -> "audio_tracks"
+            showSleepDialog -> "sleep_timer"
+            else -> null
+        }
+        if (activeMenu != null) {
+            AppLog.i(
+                "[Player] popupOrientation menu=$activeMenu isLandscape=$isLandscape " +
+                    "screen=${configuration.screenWidthDp}x${configuration.screenHeightDp}dp"
+            )
+        }
+    }
+
+    // 需求 #1（1.7.0）& 2.4.1（#3）& 2.4.2（#2 防闪屏）：
+    // - 除杜比视界 Profile 5 软解着色器外，所有 SDR / HDR10 / HDR10+ / HLG / 硬件 DV 视频从第 0 帧起一律稳定挂载
+    //   单个 `SurfaceView`（2.4.1 已用 PixelCopy StackBlur 实现全格式实时真毛玻璃，不再为 SDR 挂载 TextureView），
+    //   彻底消灭后台 MediaProbe 返回后 `TextureView -> SurfaceView` 销毁重建引起的剧烈黑/白闪屏（recreations=0）！
+    // - 首帧渲染并经 1 帧 vsync 确认上屏（firstFrameLatched）前始终由全黑+封面幕布覆盖，彻底杜绝 SurfaceView 首帧打穿闪烁；
+    // - 纯音频舞台为纯 Compose 绘制，继续走原生 Haze 实时模糊。
+    val isHdrOrDvVideo = info.hasVideo && (isDvProfile5 || info.video?.hdr == true || info.video?.dolbyVision == true)
+    val surfaceChannel = PlayerOpenPolicy.resolveSurfaceChannel(info.hasVideo, useDvGlShader)
+    val useSurfaceView = surfaceChannel == PlayerOpenPolicy.SurfaceChannel.SURFACE_VIEW
+    val canLiveBlurMedia = !info.hasVideo && glassSpec.isGlass && glassSpec.blurActive
+
+    LaunchedEffect(uri, firstFrameRendered) {
+        if (!info.hasVideo || !firstFrameRendered || firstFrameLatched) return@LaunchedEffect
+        // 等待 1 帧 vsync 确保首帧已在 SurfaceFlinger 完成 latch，再柔和揭开全黑+封面幕布，杜绝黑闪/白闪
+        withFrameNanos { }
+        firstFrameLatched = true
+        val took = (android.os.SystemClock.elapsedRealtime() - openStart).coerceAtLeast(0L)
+        val created = surfaceCreationCount.intValue
+        val mode = when {
+            useDvGlShader -> "DV_GL_SHADER"
+            isHdrOrDvVideo -> "SurfaceView(HDR)"
+            else -> "SurfaceView(SDR)"
+        }
+        AppLog.i(
+            "[PlayerOpen] mode=$mode surfaceCreated=$created firstFrameMs=$took " +
+                "recreations=${(created - 1).coerceAtLeast(0)} poster=${posterBitmap != null} name=$displayName"
+        )
+    }
+    val useVideoGlassBackdrop = info.hasVideo && glassSpec.isLiveBlurStyle && !inPip
+    val hasModalOverVideo = showInfo || showAudioSheet || showDeleteDialog || showSleepDialog
+    val controlsOrOverlayVisible = (!locked && controlsVisible) ||
+        (locked && lockPillVisible) ||
+        showMoreMenu || showDecodeMenu || showSpeedMenu || hasModalOverVideo
+    val needVideoGlassSampling = PlayerGlassBackdrop.shouldSampleBackdrop(
+        hasVideo = info.hasVideo,
+        isLiveBlurStyle = glassSpec.isLiveBlurStyle,
+        inPip = inPip,
+        controlsOrOverlayVisible = controlsOrOverlayVisible
+    )
+    val videoBackdropState = remember(uri) { PlayerBackdropState() }
+    var backdropRefreshToken by remember(uri) { mutableIntStateOf(0) }
+    val copyScratchRef = remember(uri) { arrayOf<android.graphics.Bitmap?>(null) }
+
+    DisposableEffect(uri) {
+        onDispose {
+            copyScratchRef[0]?.let { bmp ->
+                if (!bmp.isRecycled) runCatching { bmp.recycle() }
+            }
+            copyScratchRef[0] = null
+            videoBackdropState.image = null
+        }
+    }
+
+    LaunchedEffect(useVideoGlassBackdrop) {
+        if (!useVideoGlassBackdrop) {
+            videoBackdropState.image = null
+        }
+    }
+
+    LaunchedEffect(
+        needVideoGlassSampling,
+        isPlaying,
+        useDvGlShader,
+        useSurfaceView,
+        isHdrOrDvVideo,
+        firstFrameRendered,
+        isLandscape,
+        normalizedUserRotation,
+        backdropRefreshToken
+    ) {
+        if (!needVideoGlassSampling) return@LaunchedEffect
+        val blurPixelsRef = arrayOf<IntArray?>(null)
+        val blurScratchRef = arrayOf<IntArray?>(null)
+
+        // 首帧未到达（或极少数 DRM 流暂无法 PixelCopy）时，先用已有封面缩略图种下首张模糊底图，杜绝首帧生硬黑底
+        if (videoBackdropState.image == null) {
+            val poster = posterBitmap
+            if (poster != null && !poster.isRecycled && poster.width > 0 && poster.height > 0) {
+                val seeded = withContext(Dispatchers.Default) {
+                    runCatching {
+                        val (sw, sh) = PlayerGlassBackdrop.computeMicroFrameSize(poster.width, poster.height, 160)
+                        val scaled = android.graphics.Bitmap.createScaledBitmap(poster, sw, sh, true)
+                        val count = sw * sh
+                        val px = IntArray(count)
+                        scaled.getPixels(px, 0, sw, 0, 0, sw, sh)
+                        if (scaled !== poster) scaled.recycle()
+                        PlayerGlassBackdrop.stackBlurPixels(px, sw, sh, radius = 6, passes = 2)
+                        android.graphics.Bitmap.createBitmap(px, sw, sh, android.graphics.Bitmap.Config.ARGB_8888)
+                            .asImageBitmap()
+                    }.getOrNull()
+                }
+                if (seeded != null && videoBackdropState.image == null) {
+                    videoBackdropState.image = seeded
+                    videoBackdropState.isFullRootBackdrop = false
+                }
+            }
+        }
+
+        var loggedSignature = ""
+        while (isActive) {
+            if (!firstFrameRendered) {
+                delay(60L)
+                continue
+            }
+            val rawFrame: android.graphics.Bitmap?
+            val videoBounds: android.graphics.RectF
+            val fullRoot: Boolean
+            val modeLabel: String
+
+            if (useDvGlShader) {
+                val dv = dvViewRef
+                rawFrame = dv?.captureMicroFrame(maxSide = 160, reuseTarget = copyScratchRef[0])
+                videoBounds = dv?.activeVideoBoundsInView() ?: android.graphics.RectF()
+                fullRoot = true
+                modeLabel = "DolbyVisionTextureView(DV5)"
+            } else {
+                val pv = playerViewRef
+                rawFrame = pv?.captureMicroFrame(maxSide = 160, timeoutMs = 60L, reuseTarget = copyScratchRef[0])
+                videoBounds = pv?.activeVideoBoundsInContainer() ?: android.graphics.RectF()
+                fullRoot = false
+                val baseMode = pv?.activeCaptureModeLabel() ?: if (useSurfaceView) "SurfaceView" else "TextureView"
+                modeLabel = if (isHdrOrDvVideo) "$baseMode(HDR)" else "$baseMode(SDR)"
+            }
+
+            if (rawFrame != null && !rawFrame.isRecycled && rawFrame.width > 0 && rawFrame.height > 0) {
+                if (rawFrame !== copyScratchRef[0] && rawFrame.isMutable && rawFrame.config == android.graphics.Bitmap.Config.ARGB_8888) {
+                    val prev = copyScratchRef[0]
+                    copyScratchRef[0] = rawFrame
+                    if (prev != null && !prev.isRecycled) runCatching { prev.recycle() }
+                }
+                val w = rawFrame.width
+                val h = rawFrame.height
+                val count = w * h
+                val px = blurPixelsRef[0]?.takeIf { it.size == count } ?: IntArray(count).also { blurPixelsRef[0] = it }
+                val tmp = blurScratchRef[0]?.takeIf { it.size == count } ?: IntArray(count).also { blurScratchRef[0] = it }
+
+                val t0 = android.os.SystemClock.elapsedRealtimeNanos()
+                val blurredImg = withContext(Dispatchers.Default) {
+                    runCatching {
+                        rawFrame.getPixels(px, 0, w, 0, 0, w, h)
+                        if (rawFrame !== copyScratchRef[0] && !rawFrame.isRecycled) {
+                            runCatching { rawFrame.recycle() }
+                        }
+                        PlayerGlassBackdrop.stackBlurPixels(px, w, h, radius = 6, passes = 2, scratch = tmp)
+                        android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                            .asImageBitmap()
+                    }.getOrNull()
+                }
+                val blurMs = (android.os.SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000f
+
+                if (blurredImg != null) {
+                    videoBackdropState.videoInRoot = PlayerGlassBackdrop.RectBounds(
+                        left = videoBounds.left,
+                        top = videoBounds.top,
+                        right = videoBounds.right,
+                        bottom = videoBounds.bottom
+                    )
+                    videoBackdropState.isFullRootBackdrop = fullRoot
+                    videoBackdropState.image = blurredImg
+                    val sig = "$modeLabel:${w}x$h"
+                    if (sig != loggedSignature) {
+                        loggedSignature = sig
+                        AppLog.i(
+                            "[PlayerGlass] backdrop active mode=$modeLabel size=${w}x${h} " +
+                                "blurMs=${"%.2f".format(blurMs)} playing=$isPlaying " +
+                                "videoRect=${videoBounds.left.toInt()},${videoBounds.top.toInt()}," +
+                                "${videoBounds.right.toInt()},${videoBounds.bottom.toInt()}"
                         )
                     }
                 }
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    displayName,
-                    color = scheme.onBackground,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 40.dp)
+                // 暂停态只抓 1 帧即停驻，彻底零闲置开销；播放态约 12.5fps 平滑跟帧
+                if (!isPlaying) break
+                delay(80L)
+            } else {
+                // 首帧刚启动时等待解码帧送达再重试，避免死循环忙等
+                if (!isPlaying && firstFrameRendered) break
+                delay(90L)
+            }
+        }
+    }
+
+    LaunchedEffect(glassSpec.style, glassSpec.blurActive, isHdrOrDvVideo, useSurfaceView, useDvGlShader, useVideoGlassBackdrop) {
+        if (info.hasVideo) {
+            AppLog.i(
+                "[Player] glass_mode style=${glassSpec.style} blurActive=${glassSpec.blurActive} " +
+                    "hdrOrDv=$isHdrOrDvVideo surfaceView=$useSurfaceView dvShader=$useDvGlShader " +
+                    "liveBlur=$canLiveBlurMedia videoBackdrop=$useVideoGlassBackdrop"
+            )
+        }
+    }
+
+    val playerHaze = remember { dev.chrisbanes.haze.HazeState() }
+    val rawPlayerGlassNeeded = canLiveBlurMedia && !inPip && (
+        (!locked && controlsVisible) ||
+            (locked && lockPillVisible) ||
+            showMoreMenu || showDecodeMenu || showSpeedMenu
+        )
+    var keepPlayerHaze by remember { mutableStateOf(rawPlayerGlassNeeded) }
+    LaunchedEffect(rawPlayerGlassNeeded) {
+        if (rawPlayerGlassNeeded) {
+            keepPlayerHaze = true
+        } else {
+            delay(420L)
+            keepPlayerHaze = false
+        }
+    }
+    val playerHazeActive = canLiveBlurMedia && (rawPlayerGlassNeeded || keepPlayerHaze)
+    val activePlayerHaze = if (playerHazeActive) playerHaze else null
+    val videoHazeThrottle = remember { mutableStateOf(false) }
+    LaunchedEffect(info.hasVideo, isPlaying) {
+        videoHazeThrottle.value = info.hasVideo && isPlaying
+    }
+
+    CompositionLocalProvider(LocalGlassScrolling provides videoHazeThrottle) {
+    // 根容器不叠加任何动态 graphicsLayer，确保 SurfaceView / DV TextureView 始终处于稳定零变换父链中
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(if (isAudioOnly) scheme.background else Color.Black)
+            .onGloballyPositioned { coords ->
+                videoBackdropState.rootCoords = coords
+                if (videoBackdropState.rootSize != coords.size) {
+                    videoBackdropState.rootSize = coords.size
+                }
+            }
+    ) {
+        PlayerVideoGlassOverlayContainer(
+            haze = activePlayerHaze,
+            useVideoGlassBackdrop = useVideoGlassBackdrop,
+            backdropState = videoBackdropState,
+            modifier = Modifier.fillMaxSize(),
+            solidMenuColor = scheme.surface
+        ) {
+        // 1. 媒体画布层：仅在允许实时模糊（普通 SDR TextureView / 纯音频）且玻璃浮层可见时才挂接 Haze 来源
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (canLiveBlurMedia) Modifier.glassSource(playerHaze, enabled = playerHazeActive) else Modifier)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = !inPip
+                ) {
+                    if (locked) {
+                        val next = PlayerLockLogic.onSurfaceTap(lockState)
+                        lockState = next
+                        AppLog.i(
+                            "[Player] lock_state locked=${next.locked} lockPillVisible=${next.lockPillVisible} " +
+                                "reason=${if (next.lockPillVisible) "tap_reveal" else "tap_hide"}"
+                        )
+                    } else {
+                        val nextVisible = !controlsVisible
+                        setControlsVisible(nextVisible)
+                        AppLog.i(
+                            "[Player] controls_toggle visible=$nextVisible locked=$locked " +
+                                "dvHw=$useHwDvPipeline dvShader=$useDvGlShader hdr=$isHdrOrDvVideo " +
+                                "surfaceView=$useSurfaceView liveBlur=$canLiveBlurMedia"
+                        )
+                    }
+                }
+        ) {
+            // 纯音频不需要 Video Surface：视频按稳定单一通道挂载（仅 DV Profile 5 软解走 GLES，其余全格式恒定单 SurfaceView，recreations=0）
+            if (info.hasVideo) {
+                when (surfaceChannel) {
+                    PlayerOpenPolicy.SurfaceChannel.DV_GL_SHADER -> {
+                        AndroidView(
+                            factory = { ctx ->
+                                surfaceCreationCount.intValue++
+                                DolbyVisionTextureView(ctx).apply {
+                                    dvViewRef = this
+                                    updateVideoSize(dvVideoW, dvVideoH, dvUnappliedRot, dvPixelRatio)
+                                    updateColorParams(dvColorStd, dvColorRange)
+                                    onDecoderSurfaceReady = { surf ->
+                                        if (!inBackgroundRef[0] && (attachedDvPairRef[0] !== player || attachedDvPairRef[1] !== surf)) {
+                                            attachedDvPairRef[0] = player
+                                            attachedDvPairRef[1] = surf
+                                            runCatching { player.setVideoSurface(surf) }
+                                            AppLog.i("[Player] surface_attach kind=DV_SHADER player=${System.identityHashCode(player)}")
+                                        }
+                                    }
+                                    onDecoderSurfaceDestroyed = { surf ->
+                                        if (attachedDvPairRef[1] === surf) {
+                                            attachedDvPairRef[0] = null
+                                            attachedDvPairRef[1] = null
+                                        }
+                                        runCatching { player.clearVideoSurface(surf) }
+                                    }
+                                    onFirstFrameRendered = {
+                                        if (!firstFrameRendered) {
+                                            firstFrameRendered = true
+                                            val took = (android.os.SystemClock.elapsedRealtime() - openStart).coerceAtLeast(0L)
+                                            AppLog.i("[Player] first-frame took=${took}ms kind=VIDEO_DV5 poster=${posterBitmap != null} name=$displayName")
+                                        }
+                                    }
+                                }
+                            },
+                            update = { view ->
+                                dvViewRef = view
+                                view.onDecoderSurfaceReady = { surf ->
+                                    if (!inBackgroundRef[0] && (attachedDvPairRef[0] !== player || attachedDvPairRef[1] !== surf)) {
+                                        attachedDvPairRef[0] = player
+                                        attachedDvPairRef[1] = surf
+                                        runCatching { player.setVideoSurface(surf) }
+                                        AppLog.i("[Player] surface_attach kind=DV_SHADER player=${System.identityHashCode(player)}")
+                                    }
+                                }
+                                view.onDecoderSurfaceDestroyed = { surf ->
+                                    if (attachedDvPairRef[1] === surf) {
+                                        attachedDvPairRef[0] = null
+                                        attachedDvPairRef[1] = null
+                                    }
+                                    runCatching { player.clearVideoSurface(surf) }
+                                }
+                                view.onFirstFrameRendered = {
+                                    if (!firstFrameRendered) {
+                                        firstFrameRendered = true
+                                        val took = (android.os.SystemClock.elapsedRealtime() - openStart).coerceAtLeast(0L)
+                                        AppLog.i("[Player] first-frame took=${took}ms kind=VIDEO_DV5 poster=${posterBitmap != null} name=$displayName")
+                                    }
+                                }
+                                view.updateVideoSize(dvVideoW, dvVideoH, dvUnappliedRot, dvPixelRatio)
+                                view.updateColorParams(dvColorStd, dvColorRange)
+                                view.setAnimatedRotation(userRotationDeg, reduceMotion)
+                                val surf = view.currentDecoderSurface()
+                                if (!inBackgroundRef[0] && surf != null && (attachedDvPairRef[0] !== player || attachedDvPairRef[1] !== surf)) {
+                                    attachedDvPairRef[0] = player
+                                    attachedDvPairRef[1] = surf
+                                    runCatching { player.setVideoSurface(surf) }
+                                    AppLog.i("[Player] surface_attach kind=DV_SHADER_UPDATE player=${System.identityHashCode(player)}")
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    PlayerOpenPolicy.SurfaceChannel.SURFACE_VIEW -> {
+                        // SDR / HDR10 / HDR10+ / HLG / 硬件杜比视界统一走单一 SurfaceView 硬件直出管线：
+                        // 彻底杜绝后台 MediaProbe 返回后 TextureView <-> SurfaceView 重建闪屏，零 HWUI 拷贝、零抽动。
+                        AndroidView(
+                            factory = { ctx ->
+                                surfaceCreationCount.intValue++
+                                VideoSurfaceContainer(ctx, useTextureView = false).apply {
+                                    playerViewRef = this
+                                    if (!inBackgroundRef[0]) this.player = player
+                                    AppLog.i("[Player] surface_attach kind=SURFACE_VIEW created=${surfaceCreationCount.intValue} player=${System.identityHashCode(player)}")
+                                }
+                            },
+                            update = {
+                                playerViewRef = it
+                                if (!inBackgroundRef[0] && it.player !== player) {
+                                    it.player = player
+                                    AppLog.i("[Player] surface_attach kind=SURFACE_VIEW_UPDATE player=${System.identityHashCode(player)}")
+                                }
+                                it.setAnimatedRotation(userRotationDeg, reduceMotion)
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    null -> Unit
+                }
+                if (subtitleLines.isNotEmpty() && !inPip) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(
+                                start = 20.dp + barStartInset,
+                                end = 20.dp + barEndInset,
+                                bottom = if (controlsVisible && !locked) 136.dp + barBottomInset else 24.dp + barBottomInset
+                            )
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = subtitleLines.joinToString("\n"),
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+                }
+                // 2.4.2 (#2)：全黑底 + 缩略图封面幕布，直到首帧渲染且经过 1 帧 vsync 稳态上屏（firstFrameLatched）后
+                // 再柔和淡出，彻底遮蔽空白 SurfaceView 初始化打穿与尺寸变化，无论浅/深色主题或有无封面均零闪屏。
+                val curtainAlpha by animateFloatAsState(
+                    targetValue = if (PlayerOpenPolicy.shouldShowOpeningCurtain(info.hasVideo, firstFrameLatched)) 1f else 0f,
+                    animationSpec = Motion.standard(if (reduceMotion) Motion.REDUCE else 160),
+                    label = "videoOpeningCurtainAlpha"
                 )
+                if (curtainAlpha > 0.01f) {
+                    val posterImg = remember(posterBitmap) { posterBitmap?.asImageBitmap() }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = curtainAlpha }
+                            .background(Color.Black),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (posterImg != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = posterImg,
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
+                // 2.2.0：横竖屏切换临时帧快照旋转弧覆盖层（仅旋转动画期存在，非旋转态零组件零合成开销）
+                val activeSnap = rotationSnapBmp
+                if (rotArcActive && activeSnap != null && !activeSnap.isRecycled && rotArcAlpha.value > 0.01f) {
+                    val snapImg = remember(activeSnap) { activeSnap.asImageBitmap() }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = rotArcAlpha.value }
+                            .background(Color.Black),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        androidx.compose.foundation.Image(
+                            bitmap = snapImg,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    rotationZ = rotArcDeg.value
+                                    scaleX = rotArcScale.value
+                                    scaleY = rotArcScale.value
+                                }
+                        )
+                    }
+                }
+            }
+
+            // 音频：柔和主题氛围光晕背景（drawWithCache 缓存渐变 Brush，零逐帧对象分配）+ 光学玻璃圆盘音符/波形
+            if (isAudioOnly && !inPip) {
+                val primaryGlow = scheme.primary.copy(alpha = 0.28f)
+                val tertiaryGlow = scheme.tertiary.copy(alpha = 0.26f)
+                val secondaryGlow = scheme.secondary.copy(alpha = 0.18f)
+                val bgColor = scheme.background
+                val stageScale by animateFloatAsState(
+                    targetValue = if (isPlaying && !reduceMotion) 1.03f else 0.98f,
+                    animationSpec = Motion.gentleSpring(),
+                    label = "audioStageScale"
+                )
+                val stageInteraction = remember { MutableInteractionSource() }
+                Spacer(
+                    Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val w = size.width.coerceAtLeast(1f)
+                            val h = size.height.coerceAtLeast(1f)
+                            val b1 = Brush.radialGradient(
+                                colors = listOf(primaryGlow, Color.Transparent),
+                                center = Offset(0.22f * w, 0.18f * h),
+                                radius = 0.85f * w
+                            )
+                            val b2 = Brush.radialGradient(
+                                colors = listOf(tertiaryGlow, Color.Transparent),
+                                center = Offset(0.82f * w, 0.84f * h),
+                                radius = 0.90f * w
+                            )
+                            val b3 = Brush.radialGradient(
+                                colors = listOf(secondaryGlow, Color.Transparent),
+                                center = Offset(0.50f * w, 0.50f * h),
+                                radius = 0.70f * w
+                            )
+                            onDrawBehind {
+                                drawRect(bgColor)
+                                drawRect(b1)
+                                drawRect(b2)
+                                drawRect(b3)
+                            }
+                        }
+                )
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.Center)
+                        .padding(bottom = 52.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        Modifier
+                            .size(156.dp)
+                            .graphicsLayer {
+                                scaleX = stageScale
+                                scaleY = stageScale
+                            }
+                            .pressScale(stageInteraction, pressed = 0.94f, enabled = !reduceMotion)
+                            .glassCard(CircleShape)
+                            .background(scheme.primaryContainer.copy(alpha = 0.26f), CircleShape)
+                            .clickable(
+                                interactionSource = stageInteraction,
+                                indication = null
+                            ) { showWaveform = !showWaveform },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AnimatedContent(
+                            targetState = showWaveform,
+                            transitionSpec = { Motion.fadeThrough() },
+                            label = "audioVisualMode"
+                        ) { wave ->
+                            if (wave) {
+                                Waveform(playing = isPlaying, color = scheme.primary)
+                            } else {
+                                Icon(
+                                    AppIcons.MusicNote,
+                                    contentDescription = "切换到波形",
+                                    tint = scheme.primary,
+                                    modifier = Modifier.size(72.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        text = displayName,
+                        color = scheme.onBackground,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 32.dp)
+                    )
+                }
             }
         }
 
         error?.let { message ->
-            Surface(
-                modifier = Modifier.align(Alignment.Center).padding(24.dp),
-                color = scheme.surface,
-                shape = RoundedCornerShape(14.dp)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp)
+                    .widthIn(max = 360.dp)
+                    .glassCard(GalleryTokens.CardShape)
+                    .padding(20.dp)
             ) {
-                Column(Modifier.padding(20.dp)) {
-                    Text("无法播放", color = scheme.onSurface, fontWeight = FontWeight.SemiBold)
+                Column {
+                    Text(
+                        "无法播放",
+                        color = scheme.onSurface,
+                        style = MaterialTheme.typography.titleMedium
+                    )
                     Spacer(Modifier.height(8.dp))
-                    Text(message, color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                    Spacer(Modifier.height(12.dp))
-                    Row {
+                    Text(
+                        message,
+                        color = scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                         Text(
                             "试软解",
                             color = scheme.primary,
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.labelLarge,
                             modifier = Modifier.clickable {
                                 rebuild(MediaCapability.Channel.SOFTWARE, subtitleUri, subtitleName)
                             }
                         )
-                        Spacer(Modifier.width(20.dp))
                         Text(
                             "试硬解",
                             color = scheme.primary,
-                            fontSize = 13.sp,
+                            style = MaterialTheme.typography.labelLarge,
                             modifier = Modifier.clickable {
                                 rebuild(MediaCapability.Channel.HARDWARE, subtitleUri, subtitleName)
                             }
@@ -637,38 +2063,110 @@ fun PlayerScreen(
             }
         }
 
-        // 实时信息叠加层：无底色，控制条隐藏时也不消失
+        // 实时信息叠加层：无底色，控制条隐藏时也不消失（动态跳动的实时帧率 / 视频码率 / 音频码率）
         if (showStats && !inPip) {
             Column(
                 Modifier
                     .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .padding(start = 14.dp, top = if (controlsVisible) 76.dp else 14.dp)
+                    .padding(
+                        start = 14.dp + barStartInset,
+                        top = barTopInset + if (controlsVisible) 96.dp else 14.dp
+                    )
             ) {
                 if (info.hasVideo) {
                     StatLine("帧率", if (fps > 0.05f) "%.1f fps".format(fps) else "—")
-                    StatLine("视频码率", if (videoKbps > 0) "$videoKbps kbps" else "—")
+                    StatLine("视频码率", formatLiveBitrate(videoBps))
                 }
-                StatLine("音频码率", if (audioKbps > 0) "$audioKbps kbps" else "—")
+                StatLine("音频码率", formatLiveBitrate(audioBps))
             }
         }
 
-        // 锁：解锁时是两侧的半透明小锁；锁上后只留一个解锁按钮
+        // 需求 #2：锁屏控件自动沉浸
+        // - 解锁且控件栏可见时，左侧优雅浮现「锁定交互」毛玻璃圆钮；
+        // - 锁定后短暂停留约 2.5s 自动丝滑淡出进入完全无遮挡沉浸态，点击画面重新唤出解锁胶囊并重启计时。
         if (!inPip) {
-            val lockModifier = Modifier
-                .align(if (isAudioOnly) Alignment.CenterStart else Alignment.CenterStart)
-                .padding(12.dp)
-            if (locked) {
-                Surface(color = scheme.surface, shape = CircleShape, modifier = lockModifier) {
-                    IconButton(onClick = { locked = false; controlsVisible = true }) {
-                        Icon(Icons.Default.Lock, contentDescription = "解锁", tint = scheme.onSurface)
-                    }
+            val lockOrigin = TransformOrigin(0f, 0.5f)
+            val lockAnchorModifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 14.dp + barStartInset, top = 12.dp, bottom = 12.dp, end = 12.dp)
+
+            AnimatedVisibility(
+                visible = locked && lockPillVisible,
+                enter = Motion.pillEnter(reduceMotion, lockOrigin),
+                exit = Motion.pillExit(reduceMotion, lockOrigin),
+                modifier = lockAnchorModifier,
+                label = "playerUnlockPill"
+            ) {
+                val unlockInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .pressScale(unlockInteraction, pressed = 0.93f, enabled = !reduceMotion)
+                        .playerGlassSurface(
+                            haze = activePlayerHaze,
+                            shape = GalleryTokens.PillShape,
+                            solidColor = scheme.surface,
+                            edge = GlassEdge.Outline,
+                            useVideoGlassBackdrop = useVideoGlassBackdrop,
+                            backdropState = videoBackdropState
+                        )
+                        .clickable(
+                            interactionSource = unlockInteraction,
+                            indication = null
+                        ) {
+                            val next = PlayerLockLogic.onUnlock(lockState)
+                            lockState = next
+                            setControlsVisible(true)
+                            AppLog.i("[Player] lock_state locked=${next.locked} lockPillVisible=${next.lockPillVisible} reason=user_unlock")
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = "解锁",
+                        tint = scheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "解锁",
+                        color = scheme.onSurface,
+                        style = MaterialTheme.typography.labelLarge
+                    )
                 }
-            } else if (controlsVisible) {
-                Surface(color = scheme.surfaceVariant, shape = CircleShape, modifier = lockModifier) {
-                    IconButton(onClick = { locked = true; controlsVisible = false }) {
+            }
+
+            AnimatedVisibility(
+                visible = !locked && controlsVisible,
+                enter = Motion.pillEnter(reduceMotion, lockOrigin),
+                exit = Motion.pillExit(reduceMotion, lockOrigin),
+                modifier = lockAnchorModifier,
+                label = "playerLockButton"
+            ) {
+                val lockInteraction = remember { MutableInteractionSource() }
+                Box(
+                    modifier = Modifier
+                        .pressScale(lockInteraction, pressed = 0.92f, enabled = !reduceMotion)
+                        .playerGlassSurface(
+                            haze = activePlayerHaze,
+                            shape = CircleShape,
+                            solidColor = scheme.surfaceVariant,
+                            edge = GlassEdge.Outline,
+                            useVideoGlassBackdrop = useVideoGlassBackdrop,
+                            backdropState = videoBackdropState
+                        )
+                ) {
+                    IconButton(
+                        interactionSource = lockInteraction,
+                        onClick = {
+                            val next = PlayerLockLogic.onLock(lockState)
+                            lockState = next
+                            setControlsVisible(false)
+                            AppLog.i("[Player] lock_state locked=${next.locked} lockPillVisible=${next.lockPillVisible} reason=user_lock")
+                        }
+                    ) {
                         Icon(
-                            Icons.Default.LockOpen,
+                            AppIcons.LockOpen,
                             contentDescription = "锁定交互",
                             tint = scheme.onSurfaceVariant
                         )
@@ -677,23 +2175,31 @@ fun PlayerScreen(
             }
         }
 
-        if (locked) return@Box
-
-        // 控件显隐：淡入淡出（统一的 Motion 令牌）；毛玻璃下是不模糊的半透明着色（视频每帧都变，不做实时模糊）
-        androidx.compose.animation.AnimatedVisibility(
-            visible = controlsVisible && !inPip,
-            enter = androidx.compose.animation.fadeIn(com.agallary.ui.theme.Motion.standard(com.agallary.ui.theme.Motion.SHORT)),
-            exit = androidx.compose.animation.fadeOut(com.agallary.ui.theme.Motion.exit()),
-            modifier = Modifier.fillMaxSize(),
-            label = "playerChrome"
+        // 顶部光学毛玻璃栏：缓慢非线性滑入/滑出，背景铺满全宽（含刘海区）并实时模糊背后画面
+        AnimatedVisibility(
+            visible = !locked && controlsVisible && !inPip,
+            enter = Motion.chromeTopEnter(),
+            exit = Motion.chromeTopExit(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .graphicsLayer {
+                    val p = orientationSettle.value
+                    if (p < 0.999f) alpha = 0.72f + 0.28f * p
+                },
+            label = "playerTopBar"
         ) {
-        Box(Modifier.fillMaxSize()) {
-            // 顶部：第一行只放文件名；第二行左边是格式/编码/解码方式，右边是交互按钮
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .glassSurface(null, solidColor = scheme.surface)
-                    .statusBarsPadding()
+                    .playerGlassSurface(
+                        haze = activePlayerHaze,
+                        shape = RectangleShape,
+                        solidColor = scheme.surface,
+                        edge = GlassEdge.Bottom,
+                        useVideoGlassBackdrop = useVideoGlassBackdrop,
+                        backdropState = videoBackdropState
+                    )
+                    .padding(top = barTopInset, start = barStartInset, end = barEndInset)
             ) {
                 Row(
                     Modifier
@@ -702,14 +2208,18 @@ fun PlayerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "返回", tint = scheme.onSurface)
+                        Icon(
+                            AppIcons.ArrowBack,
+                            contentDescription = stringResource(com.agallary.R.string.cd_back),
+                            tint = scheme.onSurface
+                        )
                     }
                     Text(
                         displayName,
                         color = scheme.onSurface,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                        maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
@@ -718,7 +2228,7 @@ fun PlayerScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 2.dp, bottom = 2.dp),
+                        .padding(start = 12.dp, end = 2.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
@@ -727,50 +2237,51 @@ fun PlayerScreen(
                             .clickable { showStats = !showStats },
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            buildString {
-                                append(info.container)
-                                info.video?.let {
-                                    append(" · ").append(MediaCapability.codecLabel(it.mime))
-                                    // 杜比视界：设备没有 DV 解码器时普通 HEVC 解出来会偏绿，先如实标注
-                                    if (it.dolbyVision) append(" · 杜比视界")
-                                }
-                                info.audioTracks.firstOrNull()?.let {
-                                    append(" · ").append(MediaCapability.codecLabel(it.mime))
-                                }
-                                subtitleName?.let { append(" · 字幕: ").append(it) }
-                            },
-                            color = scheme.onSurfaceVariant,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Spacer(Modifier.width(8.dp))
+                        val topBadgeText = if (isAudioOnly) {
+                            AudioFormatFormatter.formatTopBadge(
+                                info = effectiveInfo,
+                                liveAudioTracks = liveAudioTracks,
+                                displayName = displayName,
+                                subtitleName = subtitleName,
+                                isProvisional = isProvisional
+                            )
+                        } else {
+                            VideoBadgeFormatter.formatTopBadge(effectiveInfo, subtitleName)
+                        }
+                        if (topBadgeText.isNotEmpty()) {
+                            Text(
+                                text = topBadgeText,
+                                color = scheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Box {
                             Text(
                                 decodeLabel(
+                                    context,
                                     decision,
                                     if (info.hasVideo) actualDecoder else actualAudioDecoder
                                 ),
                                 color = scheme.primary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(scheme.surfaceVariant)
+                                    .clip(RoundedCornerShape(GalleryTokens.Radius.Micro))
+                                    .background(scheme.surfaceVariant.copy(alpha = 0.85f))
                                     .clickable { showDecodeMenu = true }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
                             )
-                            DropdownMenu(
+                            com.agallary.ui.components.GlassDropdownMenu(
                                 expanded = showDecodeMenu,
-                                onDismissRequest = { showDecodeMenu = false },
-                                containerColor = scheme.surface
+                                onDismissRequest = { showDecodeMenu = false }
                             ) {
                                 listOf(
-                                    "自动判断" to null,
-                                    "硬件解码" to MediaCapability.Channel.HARDWARE,
-                                    "软件解码" to MediaCapability.Channel.SOFTWARE
+                                    stringResource(com.agallary.R.string.media_decode_auto) to null,
+                                    stringResource(com.agallary.R.string.media_decode_hw) to MediaCapability.Channel.HARDWARE,
+                                    stringResource(com.agallary.R.string.media_decode_sw) to MediaCapability.Channel.SOFTWARE
                                 ).forEach { (label, channel) ->
                                     DropdownMenuItem(
                                         text = { Text(label) },
@@ -783,32 +2294,48 @@ fun PlayerScreen(
                             }
                         }
                     }
-                    IconButton(onClick = {
-                        ShareUtil.share(
-                            context, uri,
-                            if (info.hasVideo) "video/*" else "audio/*",
-                            displayName
-                        )
-                    }) {
-                        Icon(Icons.Default.Share, contentDescription = "分享", tint = scheme.onSurface)
-                    }
-                    if (settings.bookmarksEnabled) {
+                    if (showShare) {
                         IconButton(onClick = {
+                            ShareUtil.share(
+                                context, uri,
+                                if (info.hasVideo) "video/*" else "audio/*",
+                                displayName
+                            )
+                        }) {
+                            Icon(Icons.Default.Share, contentDescription = "分享", tint = scheme.onSurface)
+                        }
+                    }
+                    if (showRestore) {
+                        IconButton(onClick = { onRestoreItem?.invoke() }) {
+                            Icon(
+                                if (isTrash) AppIcons.RestoreFromTrash else AppIcons.Restore,
+                                contentDescription = "恢复",
+                                tint = scheme.primary
+                            )
+                        }
+                    } else if (showBookmark) {
+                        IconButton(onClick = {
+                            val wasBookmarked = bookmarked
                             vm.toggleBookmark(
                                 Bookmark(
-                                    uri = uri.toString(),
+                                    uri = bookmarkUriStr,
                                     displayName = displayName,
                                     kind = if (info.hasVideo) "VIDEO" else "AUDIO",
                                     positionMs = player.currentPosition,
                                     durationMs = durationMs,
                                     sizeBytes = info.sizeBytes
                                 ),
-                                if (bookmarked) uri.toString() else null
+                                if (wasBookmarked) bookmarkUriStr else null
                             )
+                            android.widget.Toast.makeText(
+                                context,
+                                if (wasBookmarked) "已取消书签" else "已添加书签",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
                         }) {
                             Icon(
-                                if (bookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                contentDescription = if (bookmarked) "取消收藏" else "收藏",
+                                if (bookmarked) AppIcons.Bookmark else AppIcons.BookmarkBorder,
+                                contentDescription = if (bookmarked) "取消书签" else "添加书签",
                                 tint = if (bookmarked) Color(0xFFFFC857) else scheme.onSurface
                             )
                         }
@@ -816,15 +2343,41 @@ fun PlayerScreen(
                     IconButton(onClick = { showInfo = true }) {
                         Icon(Icons.Default.Info, contentDescription = "媒体信息", tint = scheme.onSurface)
                     }
+                    if (info.hasVideo && !suppressHistory) {
+                        IconButton(onClick = { showDeleteDialog = true }) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = stringResource(com.agallary.R.string.media_delete),
+                                tint = scheme.onSurface
+                            )
+                        }
+                    }
                     Box {
                         IconButton(onClick = { showMoreMenu = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "更多", tint = scheme.onSurface)
                         }
-                        DropdownMenu(
+                        com.agallary.ui.components.GlassDropdownMenu(
                             expanded = showMoreMenu,
-                            onDismissRequest = { showMoreMenu = false },
-                            containerColor = scheme.surface
+                            onDismissRequest = { showMoreMenu = false }
                         ) {
+                            if (!isHidden && !isTrash && onAddToLibrary != null) {
+                                DropdownMenuItem(
+                                    text = { Text("加入媒体库") },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onAddToLibrary()
+                                    }
+                                )
+                            }
+                            if (!isHidden && !isTrash && onHideItem != null) {
+                                DropdownMenuItem(
+                                    text = { Text("隐藏") },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onHideItem()
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("音轨") },
                                 onClick = {
@@ -855,120 +2408,248 @@ fun PlayerScreen(
                                     showSleepDialog = true
                                 }
                             )
-                            DropdownMenuItem(
-                                text = { Text("使用其它软件打开") },
-                                onClick = {
-                                    showMoreMenu = false
-                                    openWithOtherApp(context, uri)
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("复制文件地址") },
-                                onClick = {
-                                    showMoreMenu = false
-                                    copyText(context, uri.toString())
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 底部：进度 + 主控（不透明）
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .glassSurface(null, solidColor = scheme.surface, edge = com.agallary.ui.theme.GlassEdge.Top)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Slider(
-                    value = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
-                    onValueChange = { fraction ->
-                        if (durationMs > 0) {
-                            val target = (fraction * durationMs).toLong()
-                            positionMs = target
-                            player.seekTo(target)
-                            extraPlayers.forEach { runCatching { it.seekTo(target) } }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("${fmt(positionMs)} / ${fmt(durationMs)}", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                    if (sleepLeftSec > 0) {
-                        Text("睡眠 ${fmtShort(sleepLeftSec)}", color = scheme.onSurfaceVariant, fontSize = 12.sp)
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    if (info.hasVideo) {
-                        RotateChip(rotation) { rotation = (rotation + 90) % 360 }
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    IconButton(onClick = {
-                        val target = (player.currentPosition - 10_000).coerceAtLeast(0)
-                        player.seekTo(target)
-                        extraPlayers.forEach { runCatching { it.seekTo(target) } }
-                    }) {
-                        Icon(Icons.Default.Replay10, contentDescription = "后退 10 秒", tint = scheme.onSurface)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Box(
-                        Modifier
-                            .size(52.dp)
-                            .clip(CircleShape)
-                            .background(scheme.surfaceVariant)
-                            .clickable {
-                                if (player.isPlaying) {
-                                    player.pause()
-                                } else {
-                                    // 播到结尾后按播放键要从头放，否则画面停在最后一帧不动
-                                    if (player.playbackState == Player.STATE_ENDED) {
-                                        player.seekTo(0)
-                                        extraPlayers.forEach { runCatching { it.seekTo(0) } }
+                            if (!suppressHistory) {
+                                DropdownMenuItem(
+                                    text = { Text("使用其它软件打开") },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        openWithOtherApp(context, uri)
                                     }
-                                    player.play()
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "暂停" else "播放",
-                            tint = scheme.onSurface,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    IconButton(onClick = {
-                        val target = player.currentPosition + 10_000
-                        player.seekTo(target)
-                        extraPlayers.forEach { runCatching { it.seekTo(target) } }
-                    }) {
-                        Icon(Icons.Default.Forward10, contentDescription = "前进 10 秒", tint = scheme.onSurface)
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    SpeedChip(speed) { newSpeed ->
-                        speed = newSpeed
-                        player.setPlaybackSpeed(newSpeed)
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("复制文件地址") },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        copyText(context, bookmarkUriStr)
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+
+        // 底部悬浮毛玻璃胶囊 Dock：缓慢非线性上浮显现，统一 33dp 光学玻璃高光边缘
+        AnimatedVisibility(
+            visible = !locked && controlsVisible && !inPip,
+            enter = Motion.chromeBottomEnter(),
+            exit = Motion.chromeBottomExit(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .graphicsLayer {
+                    val p = orientationSettle.value
+                    if (p < 0.999f) alpha = 0.72f + 0.28f * p
+                }
+                .padding(
+                    start = 16.dp + barStartInset,
+                    end = 16.dp + barEndInset,
+                    bottom = 14.dp + barBottomInset
+                ),
+            label = "playerBottomDock"
+        ) {
+            // 将毛玻璃背景层与动态刷新的进度条 Column 拆成兄弟节点：
+            // 音频/暂停态 500ms 进度刻度仅重绘文字与滑块，不触发毛玻璃层重新执行全宽 GPU 模糊。
+            Box(
+                Modifier
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth()
+            ) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .playerGlassSurface(
+                            haze = activePlayerHaze,
+                            shape = GalleryTokens.DockShape,
+                            solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
+                            edge = GlassEdge.Outline,
+                            useVideoGlassBackdrop = useVideoGlassBackdrop,
+                            backdropState = videoBackdropState
+                        )
+                )
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    PlayerSeekBarRow(
+                        positionState = positionState,
+                        durationMs = durationMs,
+                        sleepLeftSec = sleepLeftSec,
+                        scheme = scheme,
+                        reduceMotion = reduceMotion,
+                        onSeekFraction = { fraction ->
+                            if (durationMs > 0) {
+                                val target = (fraction * durationMs).toLong()
+                                positionState.longValue = target
+                                lastKnownPositionMs = target
+                                pendingSeek = target
+                                hasPlaybackOrSeekProgress = true
+                                player.seekTo(target)
+                                extraPlayers.forEach { runCatching { it.seekTo(target) } }
+                                backdropRefreshToken++
+                            }
+                        }
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        if (info.hasVideo) {
+                            val useInViewRotateChip = isLargeScreen
+                            RotateChip(
+                                isLandscape = isLandscape,
+                                inViewMode = useInViewRotateChip,
+                                userRotationDeg = normalizedUserRotation,
+                                reduceMotion = reduceMotion
+                            ) {
+                                if (useInViewRotateChip) {
+                                    userRotationDeg += 90
+                                    val norm = ((userRotationDeg % 360) + 360) % 360
+                                    AppLog.i(
+                                        "[Player] rotate_in_view_chip angle=$userRotationDeg normalized=$norm " +
+                                            "screen=${configuration.screenWidthDp}x${configuration.screenHeightDp}dp " +
+                                            "dvShader=$useDvGlShader hwDv=$useHwDvPipeline"
+                                    )
+                                } else if (!rotationPending) {
+                                    rotationPending = true
+                                    val target = PlayerOrientationLogic.toggleTargetOrientation(isLandscape)
+                                    scope.launch {
+                                        val snap = if (!reduceMotion) {
+                                            if (useDvGlShader) dvViewRef?.captureFrameSnapshot()
+                                            else playerViewRef?.captureFrameSnapshot(timeoutMs = 35L)
+                                        } else null
+                                        rotationSnapBmp?.let { prev ->
+                                            if (prev !== snap && !prev.isRecycled) runCatching { prev.recycle() }
+                                        }
+                                        rotationSnapBmp = snap
+                                        activity?.requestedOrientation = target
+                                        playerOrientationOverridden = true
+                                        AppLog.i(
+                                            "[Player] rotate fromLandscape=$isLandscape targetOrientation=$target " +
+                                                "snapshot=${snap != null} screen=${configuration.screenWidthDp}x${configuration.screenHeightDp}dp " +
+                                                "dvShader=$useDvGlShader hwDv=$useHwDvPipeline"
+                                        )
+                                        delay(700L)
+                                        if (rotationPending) {
+                                            rotationPending = false
+                                            if (!rotArcActive) {
+                                                rotationSnapBmp?.let { if (!it.isRecycled) runCatching { it.recycle() } }
+                                                rotationSnapBmp = null
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        val replayInteraction = remember { MutableInteractionSource() }
+                        IconButton(
+                            interactionSource = replayInteraction,
+                            modifier = Modifier.pressScale(replayInteraction, pressed = 0.90f, enabled = !reduceMotion),
+                            onClick = {
+                                val target = (player.currentPosition - 10_000).coerceAtLeast(0)
+                                lastKnownPositionMs = target
+                                pendingSeek = target
+                                hasPlaybackOrSeekProgress = true
+                                player.seekTo(target)
+                                extraPlayers.forEach { runCatching { it.seekTo(target) } }
+                                backdropRefreshToken++
+                            }
+                        ) {
+                            Icon(AppIcons.Replay10, contentDescription = "后退 10 秒", tint = scheme.onSurface)
+                        }
+                        val playInteraction = remember { MutableInteractionSource() }
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .pressScale(playInteraction, pressed = 0.90f, enabled = !reduceMotion)
+                                .clip(CircleShape)
+                                .background(scheme.primary.copy(alpha = 0.22f))
+                                .clickable(
+                                    interactionSource = playInteraction,
+                                    indication = null
+                                ) {
+                                    if (player.isPlaying) {
+                                        player.pause()
+                                    } else {
+                                        // 播到结尾后按播放键要从头放，否则画面停在最后一帧不动
+                                        if (player.playbackState == Player.STATE_ENDED) {
+                                            player.seekTo(0)
+                                            extraPlayers.forEach { runCatching { it.seekTo(0) } }
+                                        }
+                                        player.play()
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (isPlaying) AppIcons.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (isPlaying) "暂停" else "播放",
+                                tint = scheme.onSurface,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        val forwardInteraction = remember { MutableInteractionSource() }
+                        IconButton(
+                            interactionSource = forwardInteraction,
+                            modifier = Modifier.pressScale(forwardInteraction, pressed = 0.90f, enabled = !reduceMotion),
+                            onClick = {
+                                val target = player.currentPosition + 10_000
+                                lastKnownPositionMs = target
+                                pendingSeek = target
+                                hasPlaybackOrSeekProgress = true
+                                player.seekTo(target)
+                                extraPlayers.forEach { runCatching { it.seekTo(target) } }
+                                backdropRefreshToken++
+                            }
+                        ) {
+                            Icon(AppIcons.Forward10, contentDescription = "前进 10 秒", tint = scheme.onSurface)
+                        }
+                        SpeedChip(
+                            current = speed,
+                            expanded = showSpeedMenu,
+                            onExpandedChange = { showSpeedMenu = it },
+                            reduceMotion = reduceMotion
+                        ) { newSpeed ->
+                            speed = newSpeed
+                            player.setPlaybackSpeed(newSpeed)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 仅当媒体信息/音轨/弹窗打开覆盖视频时，在底层放一张已模糊的微缩视频画布，让半透明 GlassBottomSheet / GlassAlertDialog
+        // 透出真实流动模糊视频色彩；关闭弹窗瞬间即刻卸载，正常播放态绝不遮挡真 HDR / DV SurfaceView。
+        if (useVideoGlassBackdrop && hasModalOverVideo) {
+            val modalBackdrop = videoBackdropState.image
+            if (modalBackdrop != null) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val dstW = size.width.roundToInt().coerceAtLeast(1)
+                    val dstH = size.height.roundToInt().coerceAtLeast(1)
+                    drawImage(
+                        image = modalBackdrop,
+                        srcOffset = IntOffset.Zero,
+                        srcSize = IntSize(modalBackdrop.width, modalBackdrop.height),
+                        dstOffset = IntOffset.Zero,
+                        dstSize = IntSize(dstW, dstH),
+                        filterQuality = FilterQuality.Medium
+                    )
+                }
+            }
         }
 
         if (showInfo) {
             MediaInfoSheet(
-                info = info,
+                info = effectiveInfo,
                 decision = decision,
                 actualDecoder = actualDecoder,
                 name = displayName,
-                onDismiss = { showInfo = false }
+                onDismiss = { showInfo = false },
+                liveCameraModel = liveCameraModel,
+                actualAudioDecoder = actualAudioDecoder
             )
         }
 
@@ -976,7 +2657,7 @@ fun PlayerScreen(
             AudioTrackSheet(
                 player = player,
                 tracksVersion = tracksVersion,
-                selected = selectedAudio,
+                selected = remember(selectedAudio) { selectedAudio.toImmutableList() },
                 extraVolume = extraVolume,
                 onVolume = { v ->
                     extraVolume = v
@@ -999,6 +2680,49 @@ fun PlayerScreen(
             )
         }
 
+        if (showDeleteDialog) {
+            val isTrashCapable = isMediaStore && android.os.Build.VERSION.SDK_INT >= 30
+            com.agallary.ui.components.GlassAlertDialog(
+                onDismissRequest = { showDeleteDialog = false },
+                title = {
+                    Text(
+                        stringResource(
+                            if (permanentDelete) com.agallary.R.string.media_delete_video_permanent_title
+                            else com.agallary.R.string.media_delete_video_title
+                        )
+                    )
+                },
+                text = {
+                    Text(
+                        when {
+                            permanentDelete -> "系统会弹出确认框。永久删除后将无法恢复。"
+                            isTrashCapable -> stringResource(com.agallary.R.string.dialog_delete_msg_trash)
+                            isMediaStore -> stringResource(com.agallary.R.string.dialog_delete_msg_android10)
+                            else -> "文件会从设备上删除，不进回收站，无法恢复。"
+                        }
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showDeleteDialog = false
+                        deleteMediaNow()
+                    }) {
+                        Text(
+                            stringResource(
+                                if (permanentDelete) com.agallary.R.string.action_delete_permanently
+                                else com.agallary.R.string.action_delete
+                            )
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDeleteDialog = false }) {
+                        Text(stringResource(com.agallary.R.string.action_cancel))
+                    }
+                }
+            )
+        }
+
         // 睡眠定时：用户自己填分钟数，不预设
         if (showSleepDialog) {
             com.agallary.ui.components.GlassAlertDialog(
@@ -1008,7 +2732,7 @@ fun PlayerScreen(
                     Column {
                         Text(
                             if (sleepLeftSec > 0) "当前剩余 ${fmtShort(sleepLeftSec)}" else "到点会暂停播放并退出",
-                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.bodySmall.tabular(),
                             color = scheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(10.dp))
@@ -1023,7 +2747,7 @@ fun PlayerScreen(
                             Text(
                                 "取消定时",
                                 color = scheme.error,
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.labelLarge,
                                 modifier = Modifier.clickable {
                                     sleepEndAt = null
                                     sleepLeftSec = 0
@@ -1049,9 +2773,24 @@ fun PlayerScreen(
         }
         }
     }
+    }
 }
 
 // ---------------------------------------------------------------- 媒体项（含外挂字幕）
+
+/**
+ * FFmpeg 解封装库（libffdemux.so）仅随 arm64-v8a 打包；
+ * FfmpegMediaSourceFactory 延迟到 Loader 线程才调 nativeOpen()，提前校验可用性防止闪退。
+ */
+private val hasFfmpegDemux: Boolean by lazy {
+    runCatching {
+        System.loadLibrary("ffdemux")
+        true
+    }.getOrElse {
+        AppLog.i("[Player] libffdemux 不可用，回退 Media3 默认解封装：${it.message}")
+        false
+    }
+}
 
 private fun buildMediaItem(uri: Uri, subtitle: Uri?): MediaItem {
     val builder = MediaItem.Builder().setUri(uri)
@@ -1082,15 +2821,16 @@ private fun buildMediaItem(uri: Uri, subtitle: Uri?): MediaItem {
 private fun AudioTrackSheet(
     player: Player,
     tracksVersion: Int,
-    selected: List<Int>,
+    selected: ImmutableList<Int>,
     extraVolume: Float,
     onVolume: (Float) -> Unit,
     onApply: (List<Int>) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val tracks = remember(tracksVersion) { AudioMix.flatten(player.currentTracks) }
-    var picked by remember(selected) { mutableStateOf(selected) }
+    var picked by remember(selected) { mutableStateOf<List<Int>>(selected) }
 
     com.agallary.ui.components.GlassBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -1100,49 +2840,65 @@ private fun AudioTrackSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp)
         ) {
-            Text("音轨", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
+            Text(stringResource(com.agallary.R.string.media_audio_tracks_title), style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(4.dp))
             Text(
-                "可多选：勾选多条会同时播放（系统混音），最多 ${1 + AudioMix.MAX_EXTRA_TRACKS} 条",
-                fontSize = 11.sp,
+                stringResource(com.agallary.R.string.media_audio_tracks_hint, 1 + AudioMix.MAX_EXTRA_TRACKS),
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
 
             if (tracks.isEmpty()) {
-                Text("这个文件没有可切换的音轨", fontSize = 13.sp)
-            }
-
-            tracks.forEachIndexed { index, ref ->
-                val format = ref.format
-                val checked = picked.contains(index)
-                val label = buildString {
-                    append(format.label ?: format.language ?: "音轨 ${index + 1}")
-                    if (format.channelCount > 0) append(" · ${format.channelCount} 声道")
-                    format.sampleMimeType?.let { append(" · ").append(MediaCapability.codecLabel(it)) }
-                }
-                Row(
+                Text(stringResource(com.agallary.R.string.media_audio_tracks_empty), style = MaterialTheme.typography.bodyMedium)
+            } else {
+                Column(
                     Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            picked = when {
-                                checked -> picked - index
-                                picked.size >= 1 + AudioMix.MAX_EXTRA_TRACKS -> picked
-                                else -> picked + index
-                            }
-                        }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .glassCard(GalleryTokens.CardShape)
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Checkbox(checked = checked, onCheckedChange = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(label, fontSize = 14.sp)
+                    tracks.forEachIndexed { index, ref ->
+                        val format = ref.format
+                        val checked = picked.contains(index)
+                        val label = buildString {
+                            append(format.label ?: format.language ?: context.getString(com.agallary.R.string.media_audio_track_n, index + 1))
+                            if (format.channelCount > 0) append(" · ").append(context.getString(com.agallary.R.string.media_channel_n, format.channelCount))
+                            val codecText = MediaCapability.codecLabel(
+                                format.sampleMimeType.orEmpty(),
+                                format.codecs,
+                                format.pcmEncoding
+                            )
+                            if (codecText.isNotBlank()) append(" · ").append(codecText)
+                        }
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(GalleryTokens.ThumbShape)
+                                .clickable {
+                                    picked = when {
+                                        checked -> picked - index
+                                        picked.size >= 1 + AudioMix.MAX_EXTRA_TRACKS -> picked
+                                        else -> picked + index
+                                    }
+                                }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = checked, onCheckedChange = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
                 }
             }
 
             if (picked.size > 1) {
-                Spacer(Modifier.height(10.dp))
-                Text("附加音轨音量 ${(extraVolume * 100).toInt()}%", fontSize = 12.sp)
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    stringResource(com.agallary.R.string.media_audio_extra_volume, (extraVolume * 100).toInt()),
+                    style = MaterialTheme.typography.labelMedium.tabular()
+                )
                 Slider(
                     value = extraVolume,
                     onValueChange = onVolume,
@@ -1151,7 +2907,7 @@ private fun AudioTrackSheet(
                 )
                 Text(
                     "多条音轨同时播放容易削顶，附加轨默认压到 70%",
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -1173,20 +2929,22 @@ private fun StatLine(label: String, value: String) {
     Row {
         Text(
             "$label ",
-            color = Color.White.copy(alpha = 0.75f),
-            fontSize = 12.sp,
-            style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(
-                color = Color.Black, offset = Offset(1f, 1f), blurRadius = 3f
-            ))
+            color = Color.White.copy(alpha = 0.78f),
+            style = MaterialTheme.typography.labelMedium.copy(
+                shadow = androidx.compose.ui.graphics.Shadow(
+                    color = Color.Black, offset = Offset(1f, 1f), blurRadius = 3f
+                )
+            )
         )
         Text(
             value,
             color = Color.White,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(
-                color = Color.Black, offset = Offset(1f, 1f), blurRadius = 3f
-            ))
+            style = MaterialTheme.typography.labelMedium.tabular().copy(
+                fontWeight = FontWeight.SemiBold,
+                shadow = androidx.compose.ui.graphics.Shadow(
+                    color = Color.Black, offset = Offset(1f, 1f), blurRadius = 3f
+                )
+            )
         )
     }
 }
@@ -1225,46 +2983,108 @@ private fun Waveform(playing: Boolean, color: Color) {
 }
 
 @Composable
-private fun RotateChip(rotation: Int, onClick: () -> Unit) {
+private fun RotateChip(
+    isLandscape: Boolean,
+    inViewMode: Boolean,
+    userRotationDeg: Int,
+    reduceMotion: Boolean,
+    onClick: () -> Unit
+) {
     val scheme = MaterialTheme.colorScheme
-    Text(
-        text = if (rotation == 0) "旋转" else "${rotation}°",
-        color = scheme.onSurface,
-        fontSize = 13.sp,
+    val interaction = remember { MutableInteractionSource() }
+    val active = if (inViewMode) userRotationDeg != 0 else isLandscape
+    val desc = when {
+        inViewMode && userRotationDeg != 0 -> stringResource(com.agallary.R.string.player_rotate_90_angle, userRotationDeg)
+        inViewMode -> stringResource(com.agallary.R.string.player_rotate_90)
+        isLandscape -> stringResource(com.agallary.R.string.player_switch_portrait)
+        else -> stringResource(com.agallary.R.string.player_switch_landscape)
+    }
+    val label = when {
+        inViewMode && userRotationDeg != 0 -> "${userRotationDeg}°"
+        inViewMode -> stringResource(com.agallary.R.string.player_rotate_90)
+        isLandscape -> stringResource(com.agallary.R.string.player_portrait)
+        else -> stringResource(com.agallary.R.string.player_landscape)
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(scheme.surfaceVariant)
-            .clickable(onClick = onClick)
+            .semantics { contentDescription = desc }
+            .pressScale(interaction, pressed = 0.92f, enabled = !reduceMotion)
+            .clip(GalleryTokens.ControlShape)
+            .background(
+                if (active) scheme.primary.copy(alpha = 0.22f)
+                else scheme.surface.copy(alpha = 0.42f)
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 10.dp, vertical = 6.dp)
-    )
+    ) {
+        Icon(
+            AppIcons.Rotate90DegreesCcw,
+            contentDescription = null,
+            tint = if (active) scheme.primary else scheme.onSurface,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = label,
+            color = if (active) scheme.primary else scheme.onSurface,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }
 
 @Composable
-private fun SpeedChip(current: Float, onPick: (Float) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
+private fun SpeedChip(
+    current: Float,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    reduceMotion: Boolean,
+    onPick: (Float) -> Unit
+) {
     val presets = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
     val scheme = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
     Box {
         Text(
             if (current == 1f) "倍速" else "${trimSpeed(current)}×",
-            color = scheme.onSurface,
-            fontSize = 13.sp,
+            color = if (current == 1f) scheme.onSurface else scheme.primary,
+            style = MaterialTheme.typography.labelMedium.tabular(),
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(scheme.surfaceVariant)
-                .clickable { expanded = true }
+                .pressScale(interaction, pressed = 0.92f, enabled = !reduceMotion)
+                .clip(GalleryTokens.ControlShape)
+                .background(
+                    if (current == 1f) scheme.surface.copy(alpha = 0.42f)
+                    else scheme.primary.copy(alpha = 0.22f)
+                )
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null
+                ) {
+                    onExpandedChange(!expanded)
+                }
                 .padding(horizontal = 10.dp, vertical = 6.dp)
         )
-        DropdownMenu(
+        com.agallary.ui.components.GlassDropdownMenu(
             expanded = expanded,
-            onDismissRequest = { expanded = false },
-            containerColor = scheme.surface
+            onDismissRequest = { onExpandedChange(false) }
         ) {
             presets.forEach { s ->
                 DropdownMenuItem(
-                    text = { Text(if (s == 1f) "1×（正常）" else "${trimSpeed(s)}×") },
+                    text = {
+                        Text(
+                            if (s == 1f) "1×（正常）" else "${trimSpeed(s)}×",
+                            style = MaterialTheme.typography.bodyMedium.tabular(),
+                            color = if (s == current) scheme.primary else scheme.onSurface
+                        )
+                    },
                     onClick = {
-                        expanded = false
+                        onExpandedChange(false)
                         onPick(s)
                     }
                 )
@@ -1273,21 +3093,108 @@ private fun SpeedChip(current: Float, onPick: (Float) -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayerSeekBarRow(
+    positionState: androidx.compose.runtime.MutableLongState,
+    durationMs: Long,
+    sleepLeftSec: Long,
+    scheme: androidx.compose.material3.ColorScheme,
+    reduceMotion: Boolean,
+    onSeekFraction: (Float) -> Unit
+) {
+    val positionMs = positionState.longValue
+    val sliderInteraction = remember { MutableInteractionSource() }
+    val dragged by sliderInteraction.collectIsDraggedAsState()
+    val pressed by sliderInteraction.collectIsPressedAsState()
+    val thumbScale by animateFloatAsState(
+        targetValue = if ((dragged || pressed) && !reduceMotion) 1.32f else 1f,
+        animationSpec = Motion.tactileSpring(),
+        label = "seekThumbScale"
+    )
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            fmt(positionMs),
+            color = scheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall.tabular()
+        )
+        Slider(
+            value = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+            onValueChange = onSeekFraction,
+            interactionSource = sliderInteraction,
+            modifier = Modifier
+                .weight(1f)
+                .height(28.dp),
+            thumb = {
+                // 需求 R3-7：纯色实心圆点光标，零描边、零白边、零阴影间隙；拖动时在 graphicsLayer 层柔和放大
+                Box(
+                    Modifier
+                        .size(14.dp)
+                        .graphicsLayer {
+                            scaleX = thumbScale
+                            scaleY = thumbScale
+                        }
+                        .background(scheme.primary, CircleShape)
+                )
+            },
+            track = { sliderState ->
+                androidx.compose.material3.SliderDefaults.Track(
+                    sliderState = sliderState,
+                    modifier = Modifier.height(4.dp),
+                    thumbTrackGapSize = 0.dp,
+                    drawStopIndicator = null,
+                    trackInsideCornerSize = 2.dp,
+                    colors = androidx.compose.material3.SliderDefaults.colors(
+                        activeTrackColor = scheme.primary,
+                        inactiveTrackColor = scheme.onSurface.copy(alpha = 0.22f)
+                    )
+                )
+            }
+        )
+        Text(
+            if (sleepLeftSec > 0) "${fmt(durationMs)} · ${fmtShort(sleepLeftSec)}" else fmt(durationMs),
+            color = scheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall.tabular()
+        )
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun formatLiveBitrate(bps: Int): String = when {
+    bps <= 0 -> "—"
+    bps >= 1_000_000 -> String.format("%.2f Mbps", bps / 1_000_000f)
+    bps >= 1_000 -> "${bps / 1000} kbps"
+    else -> "$bps bps"
+}
+
 private fun trimSpeed(v: Float): String =
     if (v == v.toInt().toFloat()) v.toInt().toString() else v.toString()
 
 /**
  * 解码方式只显示"真实"结果：拿到实际解码器名就按它判断，拿不到才退回判定结果。
  */
-private fun decodeLabel(decision: MediaCapability.Decision, actual: String?): String {
+private fun decodeLabel(
+    context: Context,
+    decision: MediaCapability.Decision,
+    actual: String?
+): String {
     val name = actual
     return when {
-        name != null && isSoftwareCodec(name) -> "软件解码"
-        name != null -> "硬件解码"
-        decision.channel == MediaCapability.Channel.SOFTWARE -> "软件解码"
-        decision.channel == MediaCapability.Channel.HARDWARE -> "硬件解码"
-        decision.channel == MediaCapability.Channel.NONE -> "无需解码"
-        else -> "无法解码"
+        name != null && isSoftwareCodec(name) -> context.getString(com.agallary.R.string.media_decode_sw)
+        name != null -> context.getString(com.agallary.R.string.media_decode_hw)
+        decision.channel == MediaCapability.Channel.SOFTWARE -> context.getString(com.agallary.R.string.media_decode_sw)
+        decision.channel == MediaCapability.Channel.HARDWARE -> context.getString(com.agallary.R.string.media_decode_hw)
+        decision.channel == MediaCapability.Channel.NONE -> context.getString(com.agallary.R.string.media_decode_none)
+        else -> context.getString(com.agallary.R.string.media_decode_unsupported)
     }
 }
 
@@ -1309,6 +3216,10 @@ private fun copyText(context: Context, text: String) {
 }
 
 private fun openWithOtherApp(context: Context, uri: Uri) {
+    if (ShareUtil.isPrivateUri(context, uri)) {
+        android.widget.Toast.makeText(context, "不能把应用私有文件交给其他应用", android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
     val mime = context.contentResolver.getType(uri)
         ?: if (uri.toString().contains("audio", true)) "audio/*" else "video/*"
     val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
@@ -1335,4 +3246,702 @@ internal fun fmtShort(sec: Long): String {
     val m = sec / 60
     val s = sec % 60
     return if (m > 0) "${m}分${s}秒" else "${s}秒"
+}
+
+/**
+ * 2.4.2 (#2)：视频打开零闪屏表面与幕布策略（纯逻辑，支持 JVM 单元测试）：
+ * - 除杜比视界 Profile 5 软解着色器外，SDR / HDR10 / HDR10+ / HLG / 硬件 DV 全部恒定单一 `SurfaceView`，
+ *   从根源消除后台 `MediaProbe` 返回后 `TextureView <-> SurfaceView` 销毁重建闪屏（`recreations = 0`）；
+ * - 仅在首帧渲染并经 1 帧 vsync 稳态落屏（`firstFrameLatched == true`）后才淡出全黑+封面幕布。
+ */
+internal object PlayerOpenPolicy {
+    enum class SurfaceChannel { SURFACE_VIEW, DV_GL_SHADER }
+
+    fun resolveSurfaceChannel(hasVideo: Boolean, useDvGlShader: Boolean): SurfaceChannel? = when {
+        !hasVideo -> null
+        useDvGlShader -> SurfaceChannel.DV_GL_SHADER
+        else -> SurfaceChannel.SURFACE_VIEW
+    }
+
+    fun shouldShowOpeningCurtain(hasVideo: Boolean, firstFrameLatched: Boolean): Boolean =
+        hasVideo && !firstFrameLatched
+}
+
+/**
+ * 2.4.1 (#3)：视频实时模糊毛玻璃底图状态（在 Draw 阶段读取 `image`，~12fps 刷新零重组、零重排）。
+ */
+@Stable
+private class PlayerBackdropState {
+    var image by mutableStateOf<ImageBitmap?>(null)
+    var videoInRoot by mutableStateOf(PlayerGlassBackdrop.RectBounds(0f, 0f, 0f, 0f))
+    var rootSize by mutableStateOf(IntSize.Zero)
+    var rootCoords: LayoutCoordinates? = null
+    var isFullRootBackdrop by mutableStateOf(false)
+}
+
+/**
+ * 2.4.1 (#3)：纯 Kotlin 播放器实时毛玻璃核心引擎（零 Android 依赖，100% JVM 可单测）：
+ * - [computeMicroFrameSize]：按原画幅缩放至长边 160px 微缩尺寸（~57KB）；
+ * - [stackBlurPixels]：2-Pass 可分离钳位滑动窗高斯近似模糊（160×90 耗时 <0.4ms，无暗边、无亮度漂移）；
+ * - [computeBackdropSrcRect]：把任意毛玻璃控件在屏幕上的绝对坐标精确映射为模糊底图中的裁切子矩形；
+ * - [shouldSampleBackdrop]：严格门控仅在毛玻璃风格 + 视频 + 控件/菜单/面板可见时激活，隐藏/省电/纯色零开销。
+ */
+internal object PlayerGlassBackdrop {
+
+    data class RectBounds(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+        val width: Float get() = (right - left).coerceAtLeast(0f)
+        val height: Float get() = (bottom - top).coerceAtLeast(0f)
+    }
+
+    data class SrcCrop(val x: Int, val y: Int, val width: Int, val height: Int)
+
+    fun shouldSampleBackdrop(
+        hasVideo: Boolean,
+        isLiveBlurStyle: Boolean,
+        inPip: Boolean,
+        controlsOrOverlayVisible: Boolean
+    ): Boolean = hasVideo && isLiveBlurStyle && !inPip && controlsOrOverlayVisible
+
+    fun computeMicroFrameSize(width: Int, height: Int, maxSide: Int = 160): Pair<Int, Int> {
+        val side = maxSide.coerceAtLeast(32)
+        if (width <= 0 || height <= 0) return side to (side * 9 / 16).coerceAtLeast(32)
+        val aspect = (width.toFloat() / height.toFloat()).coerceIn(0.1f, 10f)
+        return if (aspect >= 1f) {
+            side to (side / aspect).roundToInt().coerceIn(16, side)
+        } else {
+            (side * aspect).roundToInt().coerceIn(16, side) to side
+        }
+    }
+
+    /**
+     * 极速 2-Pass 可分离钳位滑动窗模糊（ARGB_8888 像素数组原地模糊）：
+     * - 钳位边界（CLAMP）杜绝四周黑边；
+     * - 整数四舍五入（`+ halfDiv`）杜绝多次迭代亮度衰减；
+     * - 160×90 仅 14,400 像素，2-Pass 耗时 <0.4ms，全版本 Android 10–17 稳定呈现真实光学高斯柔焦。
+     */
+    fun stackBlurPixels(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        radius: Int = 6,
+        passes: Int = 2,
+        scratch: IntArray? = null
+    ) {
+        if (width <= 1 || height <= 1 || radius <= 0 || passes <= 0) return
+        if (pixels.size < width * height) return
+        val tmp = if (scratch != null && scratch.size >= width * height) scratch else IntArray(width * height)
+        val rx = radius.coerceAtMost((width - 1).coerceAtLeast(1))
+        val ry = radius.coerceAtMost((height - 1).coerceAtLeast(1))
+        val divX = rx * 2 + 1
+        val halfX = divX / 2
+        val divY = ry * 2 + 1
+        val halfY = divY / 2
+
+        repeat(passes) {
+            // Horizontal pass: pixels -> tmp
+            val maxX = width - 1
+            for (y in 0 until height) {
+                val rowOff = y * width
+                var rSum = 0
+                var gSum = 0
+                var bSum = 0
+                for (i in -rx..rx) {
+                    val p = pixels[rowOff + i.coerceIn(0, maxX)]
+                    rSum += (p ushr 16) and 0xFF
+                    gSum += (p ushr 8) and 0xFF
+                    bSum += p and 0xFF
+                }
+                for (x in 0 until width) {
+                    val r = (rSum + halfX) / divX
+                    val g = (gSum + halfX) / divX
+                    val b = (bSum + halfX) / divX
+                    tmp[rowOff + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    val outIdx = (x - rx).coerceIn(0, maxX)
+                    val inIdx = (x + rx + 1).coerceIn(0, maxX)
+                    val pOut = pixels[rowOff + outIdx]
+                    val pIn = pixels[rowOff + inIdx]
+                    rSum += ((pIn ushr 16) and 0xFF) - ((pOut ushr 16) and 0xFF)
+                    gSum += ((pIn ushr 8) and 0xFF) - ((pOut ushr 8) and 0xFF)
+                    bSum += (pIn and 0xFF) - (pOut and 0xFF)
+                }
+            }
+
+            // Vertical pass: tmp -> pixels
+            val maxY = height - 1
+            for (x in 0 until width) {
+                var rSum = 0
+                var gSum = 0
+                var bSum = 0
+                for (i in -ry..ry) {
+                    val p = tmp[i.coerceIn(0, maxY) * width + x]
+                    rSum += (p ushr 16) and 0xFF
+                    gSum += (p ushr 8) and 0xFF
+                    bSum += p and 0xFF
+                }
+                for (y in 0 until height) {
+                    val r = (rSum + halfY) / divY
+                    val g = (gSum + halfY) / divY
+                    val b = (bSum + halfY) / divY
+                    pixels[y * width + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                    val outIdx = (y - ry).coerceIn(0, maxY)
+                    val inIdx = (y + ry + 1).coerceIn(0, maxY)
+                    val pOut = tmp[outIdx * width + x]
+                    val pIn = tmp[inIdx * width + x]
+                    rSum += ((pIn ushr 16) and 0xFF) - ((pOut ushr 16) and 0xFF)
+                    gSum += ((pIn ushr 8) and 0xFF) - ((pOut ushr 8) and 0xFF)
+                    bSum += (pIn and 0xFF) - (pOut and 0xFF)
+                }
+            }
+        }
+    }
+
+    /**
+     * 将控件在播放器根容器中的坐标矩形 [ctrlInRoot] 映射为模糊底图中的精确像素裁切区：
+     * - 当控件位于视频画面上方（横屏播放、竖屏 9:16、锁屏钮、下拉菜单等）时，1:1 精确裁切背后对应位置的模糊画面；
+     * - 当控件位于竖屏 16:9 的上下黑边（或左右黑边）区时，平滑折射视频最近 18% 边缘柔焦色带，避免退化为纯黑平板。
+     */
+    fun computeBackdropSrcRect(
+        ctrlInRoot: RectBounds?,
+        videoInRoot: RectBounds,
+        rootW: Float,
+        rootH: Float,
+        bmpW: Int,
+        bmpH: Int,
+        isFullRootBackdrop: Boolean
+    ): SrcCrop {
+        val safeW = bmpW.coerceAtLeast(1)
+        val safeH = bmpH.coerceAtLeast(1)
+        if (ctrlInRoot == null || ctrlInRoot.width <= 0.5f || ctrlInRoot.height <= 0.5f) {
+            return SrcCrop(0, 0, safeW, safeH)
+        }
+        val refRect = if (videoInRoot.width > 1f && videoInRoot.height > 1f) {
+            videoInRoot
+        } else if (rootW > 1f && rootH > 1f) {
+            RectBounds(0f, 0f, rootW, rootH)
+        } else {
+            return SrcCrop(0, 0, safeW, safeH)
+        }
+
+        val edgeBand = 0.18f
+        var u0 = ((ctrlInRoot.left - refRect.left) / refRect.width).coerceIn(0f, 1f)
+        var u1 = ((ctrlInRoot.right - refRect.left) / refRect.width).coerceIn(0f, 1f)
+        var v0 = ((ctrlInRoot.top - refRect.top) / refRect.height).coerceIn(0f, 1f)
+        var v1 = ((ctrlInRoot.bottom - refRect.top) / refRect.height).coerceIn(0f, 1f)
+
+        if (u1 - u0 < 0.04f) {
+            if (u1 <= 0.04f) {
+                u0 = 0f; u1 = edgeBand
+            } else {
+                u0 = 1f - edgeBand; u1 = 1f
+            }
+        }
+        if (v1 - v0 < 0.04f) {
+            if (v1 <= 0.04f) {
+                v0 = 0f; v1 = edgeBand
+            } else {
+                v0 = 1f - edgeBand; v1 = 1f
+            }
+        }
+
+        // 若微缩底图覆盖完整根容器（如 DolbyVisionTextureView 含黑边），再映射回视频在完整底图内的归一化子区
+        val finalU0: Float
+        val finalU1: Float
+        val finalV0: Float
+        val finalV1: Float
+        if (isFullRootBackdrop && rootW > 1f && rootH > 1f && videoInRoot.width > 1f && videoInRoot.height > 1f) {
+            val vu0 = (videoInRoot.left / rootW).coerceIn(0f, 1f)
+            val vu1 = (videoInRoot.right / rootW).coerceIn(0f, 1f)
+            val vv0 = (videoInRoot.top / rootH).coerceIn(0f, 1f)
+            val vv1 = (videoInRoot.bottom / rootH).coerceIn(0f, 1f)
+            finalU0 = vu0 + u0 * (vu1 - vu0)
+            finalU1 = vu0 + u1 * (vu1 - vu0)
+            finalV0 = vv0 + v0 * (vv1 - vv0)
+            finalV1 = vv0 + v1 * (vv1 - vv0)
+        } else {
+            finalU0 = u0
+            finalU1 = u1
+            finalV0 = v0
+            finalV1 = v1
+        }
+
+        val x0 = (finalU0 * safeW).toInt().coerceIn(0, safeW - 1)
+        val y0 = (finalV0 * safeH).toInt().coerceIn(0, safeH - 1)
+        val x1 = (finalU1 * safeW).roundToInt().coerceIn(x0 + 1, safeW)
+        val y1 = (finalV1 * safeH).roundToInt().coerceIn(y0 + 1, safeH)
+        return SrcCrop(x = x0, y = y0, width = (x1 - x0).coerceAtLeast(1), height = (y1 - y0).coerceAtLeast(1))
+    }
+}
+
+/**
+ * 2.4.1 (#3)：播放器光学毛玻璃修饰符（支持 HDR / 杜比视界 / HDR10+ / SDR 全格式实时动态模糊）：
+ * - 纯音频 / 透明模式（含省电自动切透明）/ 纯色模式：完全沿用统一 [glassSurface]；
+ * - 视频 + 毛玻璃模式（`useVideoGlassBackdrop == true`）：在每个控件自身 `clip(shape)` 内按屏幕精确坐标
+ *   绘制已实时 StackBlur 的底层视频画布，叠加通透光学雾面与方向性折射高光描边——绝不覆盖裸露的视频播放区，
+ *   100% 保持 HDR / DV 硬件直出高亮与零抽动。
+ */
+@Composable
+private fun Modifier.playerGlassSurface(
+    haze: dev.chrisbanes.haze.HazeState?,
+    shape: Shape,
+    solidColor: Color,
+    edge: GlassEdge,
+    useVideoGlassBackdrop: Boolean,
+    backdropState: PlayerBackdropState
+): Modifier {
+    if (!useVideoGlassBackdrop) {
+        return this.glassSurface(state = haze, shape = shape, solidColor = solidColor, edge = edge)
+    }
+    val spec = LocalGlass.current
+    val dark = spec.dark
+    val ctrlBounds = remember { mutableStateOf<PlayerGlassBackdrop.RectBounds?>(null) }
+
+    // 有实时模糊视频底图时采用通透磨砂雾层（让背后 HDR 视频模糊色光清晰透出），无底图兜底时略微加深确保可读性
+    val liveTopFrost = if (dark) Color(0xFF141B24).copy(alpha = 0.38f) else Color(0xFFF6FAF8).copy(alpha = 0.48f)
+    val liveMidFrost = if (dark) Color(0xFF10161E).copy(alpha = 0.44f) else Color(0xFFEEF5F2).copy(alpha = 0.54f)
+    val liveBotFrost = if (dark) Color(0xFF0C1219).copy(alpha = 0.50f) else Color(0xFFE7F0EC).copy(alpha = 0.60f)
+
+    val fallbackTopFrost = if (dark) Color(0xFF1F2835).copy(alpha = 0.58f) else Color(0xFFF3F8F6).copy(alpha = 0.68f)
+    val fallbackBotFrost = if (dark) Color(0xFF0E141B).copy(alpha = 0.72f) else Color(0xFFE4EFEA).copy(alpha = 0.80f)
+
+    val sheenTop = Color.White.copy(alpha = if (dark) 0.14f else 0.36f)
+    val sheenMid = Color.White.copy(alpha = if (dark) 0.03f else 0.10f)
+    val rimTop = Color.White.copy(alpha = if (dark) 0.40f else 0.92f)
+    val rimMid = Color.White.copy(alpha = if (dark) 0.18f else 0.45f)
+    val rimBot = if (dark) Color.White.copy(alpha = 0.11f) else Color(0xFF0E1B18).copy(alpha = 0.14f)
+
+    return this
+        .onGloballyPositioned { coords ->
+            val root = backdropState.rootCoords
+            val bounds = if (root != null && root.isAttached && coords.isAttached) {
+                runCatching { root.localBoundingBoxOf(coords, clipBounds = false) }.getOrNull()?.let { r ->
+                    PlayerGlassBackdrop.RectBounds(r.left, r.top, r.right, r.bottom)
+                }
+            } else null
+            if (bounds != null && bounds != ctrlBounds.value) {
+                ctrlBounds.value = bounds
+            }
+        }
+        .clip(shape)
+        .drawWithCache {
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val w = size.width.coerceAtLeast(1f)
+            val h = size.height.coerceAtLeast(1f)
+            val dstSize = IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1))
+            val strokePx = (1.0f * density).coerceAtLeast(1f)
+            val stroke = Stroke(width = strokePx)
+            val liveFrostBrush = Brush.verticalGradient(
+                0f to liveTopFrost,
+                0.48f to liveMidFrost,
+                1f to liveBotFrost,
+                startY = 0f,
+                endY = h
+            )
+            val fallbackFrostBrush = Brush.verticalGradient(
+                0f to fallbackTopFrost,
+                1f to fallbackBotFrost,
+                startY = 0f,
+                endY = h
+            )
+            val sheenBrush = Brush.linearGradient(
+                0f to sheenTop,
+                0.35f to sheenMid,
+                0.75f to Color.Transparent,
+                start = Offset(0f, 0f),
+                end = Offset(w * 0.65f, h)
+            )
+            val rimBrush = Brush.linearGradient(
+                0f to rimTop,
+                0.42f to rimMid,
+                1f to rimBot,
+                start = Offset(0f, 0f),
+                end = Offset(w * 0.85f, h)
+            )
+            onDrawWithContent {
+                val img = backdropState.image
+                if (img != null) {
+                    val crop = PlayerGlassBackdrop.computeBackdropSrcRect(
+                        ctrlInRoot = ctrlBounds.value,
+                        videoInRoot = backdropState.videoInRoot,
+                        rootW = backdropState.rootSize.width.toFloat(),
+                        rootH = backdropState.rootSize.height.toFloat(),
+                        bmpW = img.width,
+                        bmpH = img.height,
+                        isFullRootBackdrop = backdropState.isFullRootBackdrop
+                    )
+                    drawImage(
+                        image = img,
+                        srcOffset = IntOffset(crop.x, crop.y),
+                        srcSize = IntSize(crop.width, crop.height),
+                        dstOffset = IntOffset.Zero,
+                        dstSize = dstSize,
+                        filterQuality = FilterQuality.Medium
+                    )
+                    drawOutline(outline, liveFrostBrush)
+                } else {
+                    drawOutline(outline, fallbackFrostBrush)
+                }
+                drawOutline(outline, sheenBrush)
+                drawContent()
+                when (edge) {
+                    GlassEdge.Outline -> drawOutline(outline, rimBrush, style = stroke)
+                    GlassEdge.Bottom -> drawLine(rimMid, Offset(0f, h - strokePx / 2f), Offset(w, h - strokePx / 2f), strokePx)
+                    GlassEdge.Top -> drawLine(rimTop, Offset(0f, strokePx / 2f), Offset(w, strokePx / 2f), strokePx)
+                    GlassEdge.None -> Unit
+                }
+            }
+        }
+}
+
+/**
+ * 2.4.1 (#3)：播放器二级菜单容器（视频毛玻璃模式下让更多/解码/倍速下拉菜单同步呈现真实实时视频模糊底图；
+ * 纯音频/透明/纯色模式完全委托通用 [com.agallary.ui.theme.GlassOverlayContainer]）。
+ */
+@Composable
+private fun PlayerVideoGlassOverlayContainer(
+    haze: dev.chrisbanes.haze.HazeState?,
+    useVideoGlassBackdrop: Boolean,
+    backdropState: PlayerBackdropState,
+    modifier: Modifier = Modifier,
+    solidMenuColor: Color? = null,
+    content: @Composable BoxScope.() -> Unit
+) {
+    if (!useVideoGlassBackdrop) {
+        com.agallary.ui.theme.GlassOverlayContainer(
+            haze = haze,
+            modifier = modifier,
+            solidMenuColor = solidMenuColor,
+            content = content
+        )
+        return
+    }
+    val menuHost = remember { GlassMenuHost() }
+    CompositionLocalProvider(LocalGlassMenuHost provides menuHost) {
+        Box(
+            modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    menuHost.rootCoords = coords
+                    val origin = coords.positionInWindow()
+                    if (menuHost.rootOrigin != origin) menuHost.rootOrigin = origin
+                    if (menuHost.rootSize != coords.size) menuHost.rootSize = coords.size
+                }
+        ) {
+            content()
+            PlayerVideoGlassMenuOverlay(
+                menuHost = menuHost,
+                backdropState = backdropState,
+                solidTopColor = solidMenuColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlayerVideoGlassMenuOverlay(
+    menuHost: GlassMenuHost,
+    backdropState: PlayerBackdropState,
+    solidTopColor: Color? = null
+) {
+    val active = menuHost.active
+    var lastEntry by remember { mutableStateOf<GlassMenuEntry?>(null) }
+    if (active != null) lastEntry = active
+    val visibleState = remember { MutableTransitionState(false) }
+    visibleState.targetState = active != null
+
+    LaunchedEffect(visibleState.isIdle, visibleState.currentState, active) {
+        if (visibleState.isIdle && !visibleState.currentState && active == null && lastEntry != null) {
+            lastEntry = null
+        }
+    }
+
+    val shown = active ?: lastEntry
+    val spec = LocalGlass.current
+    val solidBg = solidTopColor ?: MaterialTheme.colorScheme.surfaceContainerHigh
+    val density = LocalDensity.current
+    val shape = GalleryTokens.MenuShape
+
+    if (active != null) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(active) {
+                    detectTapGestures { active.onDismiss() }
+                }
+        )
+    }
+
+    if (shown == null) return
+
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val marginPx = with(density) { 10.dp.roundToPx() }
+    val gapPx = with(density) { 6.dp.roundToPx() }
+    val landscapeBottomSafePx = with(density) { 88.dp.roundToPx() }
+    val anchorCenterXApprox = run {
+        val local = shown.anchorInHost
+        when {
+            local != null && local != Rect.Zero -> (local.left + local.right) * 0.5f
+            shown.anchorInWindow != Rect.Zero -> ((shown.anchorInWindow.left + shown.anchorInWindow.right) * 0.5f) - menuHost.rootOrigin.x
+            else -> -1f
+        }
+    }
+    val anchorCenterYApprox = run {
+        val local = shown.anchorInHost
+        when {
+            local != null && local != Rect.Zero -> (local.top + local.bottom) * 0.5f
+            shown.anchorInWindow != Rect.Zero -> ((shown.anchorInWindow.top + shown.anchorInWindow.bottom) * 0.5f) - menuHost.rootOrigin.y
+            else -> 0f
+        }
+    }
+    val expandUpward = menuHost.rootSize.height > 0 && anchorCenterYApprox > menuHost.rootSize.height * 0.5f
+    val originX = when {
+        anchorCenterXApprox >= 0f && menuHost.rootSize.width > 0 ->
+            if (anchorCenterXApprox < menuHost.rootSize.width * 0.5f) 0.05f else 0.95f
+        isRtl -> 0.05f
+        else -> 0.95f
+    }
+    val menuOrigin = if (expandUpward) TransformOrigin(originX, 1f) else TransformOrigin(originX, 0f)
+    Box(
+        Modifier
+            .fillMaxSize()
+            .layout { measurable, constraints ->
+                val maxW = constraints.maxWidth
+                val maxH = constraints.maxHeight
+                val isLandscape = maxW > maxH
+                val bottomLimit = if (isLandscape) (maxH - landscapeBottomSafePx).coerceAtLeast(marginPx * 2) else (maxH - marginPx)
+                val localAnchor = shown.anchorInHost
+                val hasAnchor: Boolean
+                val anchorLeft: Int
+                val anchorRight: Int
+                val anchorBottom: Int
+                val anchorTop: Int
+                if (localAnchor != null && localAnchor != Rect.Zero) {
+                    hasAnchor = true
+                    anchorLeft = localAnchor.left.roundToInt()
+                    anchorRight = localAnchor.right.roundToInt()
+                    anchorBottom = localAnchor.bottom.roundToInt()
+                    anchorTop = localAnchor.top.roundToInt()
+                } else if (shown.anchorInWindow != Rect.Zero) {
+                    hasAnchor = true
+                    val origin = menuHost.rootOrigin
+                    anchorLeft = (shown.anchorInWindow.left - origin.x).roundToInt()
+                    anchorRight = (shown.anchorInWindow.right - origin.x).roundToInt()
+                    anchorBottom = (shown.anchorInWindow.bottom - origin.y).roundToInt()
+                    anchorTop = (shown.anchorInWindow.top - origin.y).roundToInt()
+                } else {
+                    hasAnchor = false
+                    anchorLeft = 0; anchorRight = 0; anchorBottom = 0; anchorTop = 0
+                }
+                val openAbove = hasAnchor && ((anchorTop + anchorBottom) / 2 > maxH / 2)
+                val availMaxH = if (openAbove) {
+                    (anchorTop - gapPx - marginPx).coerceAtLeast(120)
+                } else if (isLandscape) {
+                    val yBelowStart = if (hasAnchor) (anchorBottom + gapPx).coerceAtLeast(marginPx) else marginPx
+                    (bottomLimit - yBelowStart).coerceAtLeast(120)
+                } else {
+                    (maxH - marginPx * 2).coerceAtLeast(120)
+                }
+                val loose = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = availMaxH)
+                val placeable = measurable.measure(loose)
+                val maxX = (maxW - placeable.width - marginPx).coerceAtLeast(marginPx)
+                val x = if (!hasAnchor) {
+                    if (isRtl) marginPx else maxX
+                } else if (isRtl) {
+                    anchorLeft.coerceIn(marginPx, maxX)
+                } else {
+                    (anchorRight - placeable.width).coerceIn(marginPx, maxX)
+                }
+                val yBelowStart = (anchorBottom + gapPx).coerceAtLeast(marginPx)
+                val yAbove = anchorTop - placeable.height - gapPx
+                val y = when {
+                    !hasAnchor -> marginPx
+                    openAbove -> yAbove.coerceIn(marginPx, (maxH - placeable.height - marginPx).coerceAtLeast(marginPx))
+                    yBelowStart + placeable.height <= bottomLimit -> yBelowStart
+                    !isLandscape -> yAbove.coerceIn(marginPx, (maxH - placeable.height - marginPx).coerceAtLeast(marginPx))
+                    else -> yBelowStart.coerceAtMost((bottomLimit - placeable.height).coerceAtLeast(marginPx))
+                }
+                layout(maxW, maxH) { placeable.place(x, y) }
+            }
+    ) {
+        AnimatedVisibility(
+            visibleState = visibleState,
+            enter = Motion.menuEnter(spec.reduceMotion, menuOrigin),
+            exit = Motion.menuExit(spec.reduceMotion, menuOrigin),
+            label = "playerVideoGlassMenuOverlay"
+        ) {
+            val menuModifier = if (spec.isGlass) {
+                Modifier
+                    .width(IntrinsicSize.Max)
+                    .widthIn(min = 180.dp, max = 280.dp)
+                    .playerGlassSurface(
+                        haze = null,
+                        shape = shape,
+                        solidColor = solidBg,
+                        edge = GlassEdge.Outline,
+                        useVideoGlassBackdrop = true,
+                        backdropState = backdropState
+                    )
+            } else {
+                Modifier
+                    .width(IntrinsicSize.Max)
+                    .widthIn(min = 180.dp, max = 280.dp)
+                    .shadow(8.dp, shape, ambientColor = Color.Black.copy(alpha = 0.22f))
+                    .clip(shape)
+                    .background(solidBg, shape)
+                    .border(0.75.dp, spec.solidBorder, shape)
+            }
+            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                Column(
+                    modifier = menuModifier
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp),
+                    content = shown.content
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 2.4.0 (#21)：纯音频左上角格式徽标格式化器（纯逻辑，支持 JVM 单元测试）。
+ * 彻底杜绝非 MP3 音频（FLAC/WAV/OGG/OPUS/M4A/AAC/ALAC/APE/WMA/AC-3/DTS/DSF 等）误显示为 `MP3`：
+ * - 优先取 ExoPlayer `onTracksChanged` 运行期真实编码；
+ * - 其次取 `MediaProbe` 真实容器与音轨信息；
+ * - 在第 0 帧初始态（`isProvisional == true`）不盲信泛化回退 MIME `audio/mpeg`，优先按真实后缀与容器识别。
+ */
+internal object AudioFormatFormatter {
+
+    fun formatTopBadge(
+        info: MediaInfo,
+        liveAudioTracks: List<com.agallary.av.media.TrackInfo>,
+        displayName: String,
+        subtitleName: String? = null,
+        isProvisional: Boolean = false
+    ): String {
+        val ext = displayName.substringAfterLast('.', "").trim().lowercase(java.util.Locale.ROOT)
+        val liveTrack = liveAudioTracks.firstOrNull { !MediaCapability.isUnknownMime(it.mime) }
+        val probedTrack = info.audioTracks.firstOrNull { !MediaCapability.isUnknownMime(it.mime) }
+        val chosenTrack = when {
+            liveTrack != null -> liveTrack
+            !isProvisional && probedTrack != null -> probedTrack
+            probedTrack != null && (!probedTrack.mime.equals("audio/mpeg", true) || ext == "mp3" || ext.isEmpty()) ->
+                probedTrack
+            else -> null
+        }
+
+        val extDetected = com.agallary.av.media.MediaProbe.audioFormatFromExtension(ext)
+        val rawContainer = info.container.trim()
+        val containerIsGeneric = rawContainer.isEmpty() ||
+            rawContainer.equals("AUDIO", true) ||
+            rawContainer.equals("音频", true) ||
+            rawContainer.equals("未知容器", true) ||
+            rawContainer.equals("未知", true) ||
+            rawContainer.equals("MP4 音频", true) ||
+            (rawContainer.equals("MP3", true) && chosenTrack != null && !chosenTrack.mime.equals("audio/mpeg", true))
+
+        val containerLabel = when {
+            !containerIsGeneric -> normalizeContainerLabel(rawContainer)
+            chosenTrack != null -> com.agallary.av.media.MediaProbe.audioFormatFromMime(chosenTrack.mime, ext)?.first
+                ?: extDetected?.first
+                ?: ""
+            extDetected != null -> extDetected.first
+            else -> ""
+        }
+
+        val codecLabel = chosenTrack?.let {
+            MediaCapability.codecLabel(it.mime, it.codecTag, it.pcmEncoding)
+        }.orEmpty()
+
+        val parts = ArrayList<String>(3)
+        if (containerLabel.isNotBlank()) parts.add(containerLabel)
+        if (codecLabel.isNotBlank() && parts.none { it.equals(codecLabel, ignoreCase = true) }) {
+            parts.add(codecLabel)
+        }
+        if (parts.isEmpty() && extDetected != null) {
+            parts.add(extDetected.first)
+        }
+        if (!subtitleName.isNullOrBlank()) {
+            parts.add("字幕: $subtitleName")
+        }
+        return parts.joinToString(" · ")
+    }
+
+    private fun normalizeContainerLabel(raw: String): String = when (raw.trim().lowercase(java.util.Locale.ROOT)) {
+        "mp4 音频", "m4a", "m4b" -> "M4A"
+        "ogg (opus)", "opus" -> "OPUS"
+        "ogg (vorbis)", "ogg" -> "OGG"
+        "asf (wma)", "wma" -> "WMA"
+        "dsd (dsf)", "dsf" -> "DSF"
+        "dsd (dff)", "dff" -> "DFF"
+        "ac-3 / e-ac-3", "ac3" -> "AC-3"
+        "flac" -> "FLAC"
+        "wav" -> "WAV"
+        "aac" -> "AAC"
+        "alac" -> "ALAC"
+        "ape" -> "APE"
+        "dts" -> "DTS"
+        "mp3" -> "MP3"
+        else -> raw.trim().uppercase(java.util.Locale.ROOT)
+    }
+}
+
+private fun playerMediaStoreDeleteSender(
+    context: Context,
+    uri: Uri,
+    isVideo: Boolean,
+    permanent: Boolean
+): Result<android.content.IntentSender?> = runCatching {
+    val collectionUri = playerMediaCollectionUri(uri, isVideo)
+    if (android.os.Build.VERSION.SDK_INT >= 30) {
+        val list = listOf(collectionUri)
+        if (permanent) {
+            android.provider.MediaStore.createDeleteRequest(context.contentResolver, list).intentSender
+        } else {
+            android.provider.MediaStore.createTrashRequest(context.contentResolver, list, true).intentSender
+        }
+    } else {
+        try {
+            if (context.contentResolver.delete(uri, null, null) > 0) null
+            else throw IllegalStateException("系统未删除该文件")
+        } catch (e: android.app.RecoverableSecurityException) {
+            e.userAction.actionIntent.intentSender
+        }
+    }
+}
+
+/** 将 files 集合 Uri（content://media/<vol>/file/<id>）映射为 video / audio 集合 Uri 以兼容 createTrashRequest */
+private fun playerMediaCollectionUri(uri: Uri, isVideo: Boolean): Uri {
+    val seg = uri.pathSegments
+    if (seg.size >= 3 && seg[1] == "file") {
+        val id = seg.last().toLongOrNull() ?: return uri
+        val base = if (isVideo) {
+            android.provider.MediaStore.Video.Media.getContentUri(seg[0])
+        } else {
+            android.provider.MediaStore.Audio.Media.getContentUri(seg[0])
+        }
+        return android.content.ContentUris.withAppendedId(base, id)
+    }
+    return uri
+}
+
+private fun deletePlayerDocument(context: Context, uri: Uri): Result<Unit> = runCatching {
+    when (uri.scheme) {
+        "content" -> {
+            val resolver = context.contentResolver
+            var deleted = runCatching { resolver.delete(uri, null, null) }.getOrDefault(0)
+            if (deleted <= 0 && android.provider.DocumentsContract.isDocumentUri(context, uri)) {
+                deleted = if (android.provider.DocumentsContract.deleteDocument(resolver, uri)) 1 else 0
+            }
+            if (deleted <= 0) throw IllegalStateException("系统未授权删除该文件")
+        }
+        "file" -> {
+            val file = java.io.File(uri.path ?: throw IllegalStateException("路径无效"))
+            if (!file.delete()) throw IllegalStateException("无法删除文件")
+        }
+        else -> throw IllegalStateException("不支持删除该来源")
+    }
 }

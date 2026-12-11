@@ -7,8 +7,10 @@ import android.os.Environment
 import android.os.storage.StorageManager
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.agallary.util.ActiveLoadCoordinator
 import com.agallary.util.AppLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
@@ -53,9 +55,28 @@ class LocalIndexStore(context: Context) :
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX idx_local_mtime ON local_media(mtime DESC)")
+        db.execSQL("CREATE INDEX idx_local_kind_mtime ON local_media(kind, mtime DESC)")
+    }
+
+    override fun onOpen(db: android.database.sqlite.SQLiteDatabase) {
+        super.onOpen(db)
+        if (!db.isReadOnly) {
+            runCatching {
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_local_kind_mtime ON local_media(kind, mtime DESC)")
+            }
+        }
     }
 
     override fun onUpgrade(db: android.database.sqlite.SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+    private fun cursorToEntry(c: android.database.Cursor): LocalEntry = LocalEntry(
+        path = c.getString(0),
+        name = c.getString(1),
+        mime = c.getString(2),
+        kind = runCatching { MediaKind.valueOf(c.getString(3)) }.getOrDefault(MediaKind.IMAGE),
+        sizeBytes = c.getLong(4),
+        mtime = c.getLong(5)
+    )
 
     suspend fun all(): List<LocalEntry> = withContext(Dispatchers.IO) {
         val out = ArrayList<LocalEntry>(4096)
@@ -63,18 +84,57 @@ class LocalIndexStore(context: Context) :
             "SELECT path,name,mime,kind,size,mtime FROM local_media ORDER BY mtime DESC",
             null
         ).use { c ->
-            while (c.moveToNext()) {
-                out += LocalEntry(
-                    path = c.getString(0),
-                    name = c.getString(1),
-                    mime = c.getString(2),
-                    kind = runCatching { MediaKind.valueOf(c.getString(3)) }.getOrDefault(MediaKind.IMAGE),
-                    sizeBytes = c.getLong(4),
-                    mtime = c.getLong(5)
-                )
+            while (c.moveToNext()) out += cursorToEntry(c)
+        }
+        out
+    }
+
+    suspend fun queryByKind(kind: MediaKind): List<LocalEntry> = withContext(Dispatchers.IO) {
+        val out = ArrayList<LocalEntry>(256)
+        readableDatabase.rawQuery(
+            "SELECT path,name,mime,kind,size,mtime FROM local_media WHERE kind=? ORDER BY mtime DESC",
+            arrayOf(kind.name)
+        ).use { c ->
+            while (c.moveToNext()) out += cursorToEntry(c)
+        }
+        out
+    }
+
+    suspend fun queryByNames(names: Collection<String>): List<LocalEntry> = withContext(Dispatchers.IO) {
+        val distinct = names.filter { it.isNotEmpty() }.distinct()
+        if (distinct.isEmpty()) return@withContext emptyList()
+        val out = ArrayList<LocalEntry>(distinct.size)
+        distinct.chunked(400).forEach { chunk ->
+            val ph = chunk.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                "SELECT path,name,mime,kind,size,mtime FROM local_media WHERE name IN ($ph) ORDER BY mtime DESC",
+                chunk.toTypedArray()
+            ).use { c ->
+                while (c.moveToNext()) out += cursorToEntry(c)
             }
         }
         out
+    }
+
+    suspend fun queryPage(offset: Int, limit: Int): List<LocalEntry> = withContext(Dispatchers.IO) {
+        if (limit <= 0) return@withContext emptyList()
+        val out = ArrayList<LocalEntry>(limit)
+        readableDatabase.rawQuery(
+            "SELECT path,name,mime,kind,size,mtime FROM local_media ORDER BY mtime DESC LIMIT ? OFFSET ?",
+            arrayOf(limit.toString(), offset.coerceAtLeast(0).toString())
+        ).use { c ->
+            while (c.moveToNext()) out += cursorToEntry(c)
+        }
+        out
+    }
+
+    suspend fun forEachEntry(consumer: (LocalEntry) -> Unit) = withContext(Dispatchers.IO) {
+        readableDatabase.rawQuery(
+            "SELECT path,name,mime,kind,size,mtime FROM local_media ORDER BY mtime DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) consumer(cursorToEntry(c))
+        }
     }
 
     suspend fun count(): Int = withContext(Dispatchers.IO) {
@@ -111,80 +171,199 @@ class LocalIndexStore(context: Context) :
     suspend fun clear() = withContext(Dispatchers.IO) {
         writableDatabase.delete("local_media", null, null)
     }
+
+    suspend fun removeByPaths(paths: Collection<String>) = withContext(Dispatchers.IO) {
+        if (paths.isEmpty()) return@withContext
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            paths.forEach { db.delete("local_media", "path=?", arrayOf(it)) }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
 }
 
 object FullScanner {
 
-    private val IMAGE_EXT = setOf(
-        "jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic", "heif", "jxl",
-        "tif", "tiff", "svg", "dng", "cr2", "nef", "arw", "raf", "orf", "rw2"
-    )
-    private val VIDEO_EXT = setOf(
-        "mp4", "mkv", "mov", "avi", "ts", "m2ts", "flv", "webm", "3gp", "m4v", "wmv", "mpg", "mpeg"
-    )
-    private val AUDIO_EXT = setOf(
-        "mp3", "flac", "wav", "ogg", "oga", "opus", "m4a", "aac", "amr", "wma", "ape", "dsf", "dff"
-    )
+    private val IMAGE_EXT = MediaExtensions.IMAGE_EXTS
+    private val VIDEO_EXT = MediaExtensions.VIDEO_EXTS
+    private val AUDIO_EXT = MediaExtensions.AUDIO_EXTS
 
     private const val MAX_FILES = 200_000
 
     /**
      * 执行一次全量扫描。
+     * @param excludedDirs 用户在设置页排除的文件夹路径集合（需求 #8）
      * @param onProgress 已处理的文件数 / 已找到的媒体数
      */
     suspend fun scan(
         context: Context,
+        excludedDirs: Set<String> = emptySet(),
         onProgress: (scanned: Int, found: Int) -> Unit = { _, _ -> }
     ): List<LocalEntry> = withContext(Dispatchers.IO) {
         val started = System.currentTimeMillis()
         val roots = scanRoots(context)
         val mediaPaths = mediaStorePaths(context)
-        AppLog.i("[Scan] 开始：${roots.size} 个卷，MediaStore 已知路径 ${mediaPaths.size} 条")
+        val normalizedExcluded = expandExcludedPrefixes(excludedDirs)
+        AppLog.i(
+            "[Scan] 开始：${roots.size} 个卷，MediaStore 已知路径 ${mediaPaths.size} 条，" +
+                "排除目录 ${normalizedExcluded.size} 个"
+        )
 
         val found = ArrayList<LocalEntry>(4096)
         var scanned = 0
-        // walkTopDown 本身不看协程取消：每 500 个文件检查一次，用户关掉开关后立刻停止 IO
+        var skippedDots = 0
+        var skippedExcluded = 0
+        val extRoot = externalRootPath()
+        // 使用显式目录栈 + listFiles() + 纯词法前缀排除，避免 walkTopDown 20 万次 canonicalPath 系统调用；
+        // 降到 BACKGROUND 优先级并在高负载滚动/看图时协作让步。
         val job = kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-
-        roots.forEach { root ->
-            if (!root.exists() || !root.canRead()) return@forEach
-            root.walkTopDown()
-                .onEnter { dir ->
-                    val n = dir.name
-                    !n.startsWith(".") && n != "Android" && n != "LOST.DIR" && scanned < MAX_FILES
+        val tid = android.os.Process.myTid()
+        val prevPrio = runCatching { android.os.Process.getThreadPriority(tid) }
+            .getOrDefault(android.os.Process.THREAD_PRIORITY_DEFAULT)
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+        try {
+            val stack = ArrayDeque<File>(64)
+            for (i in roots.lastIndex downTo 0) {
+                val root = roots[i]
+                if (root.exists() && root.canRead()) stack.addLast(root)
+            }
+            while (stack.isNotEmpty() && scanned < MAX_FILES) {
+                val dir = stack.removeLast()
+                val dirName = dir.name
+                if (dirName.startsWith(".") || dirName == "Android" || dirName == "LOST.DIR") continue
+                if (normalizedExcluded.isNotEmpty() && isExcludedLexical(dir.absolutePath, normalizedExcluded, extRoot)) {
+                    skippedExcluded++
+                    continue
                 }
-                .forEach { file ->
-                    scanned++
-                    if (scanned % 500 == 0) {
-                        job?.ensureActive()
-                        onProgress(scanned, found.size)
+                val children = dir.listFiles() ?: continue
+                for (child in children) {
+                    if (scanned >= MAX_FILES) break
+                    if (child.isDirectory) {
+                        val cn = child.name
+                        if (!cn.startsWith(".") && cn != "Android" && cn != "LOST.DIR") {
+                            stack.addLast(child)
+                        }
+                        continue
                     }
-                    if (!file.isFile) return@forEach
-                    val ext = file.extension.lowercase()
+                    scanned++
+                    if (scanned % 250 == 0) {
+                        job?.ensureActive()
+                        if (ActiveLoadCoordinator.shouldYield()) delay(16L)
+                        if (scanned % 500 == 0) onProgress(scanned, found.size)
+                    }
+                    if (!child.isFile) continue
+                    // 需求 #8：严格过滤点开头隐藏文件（安卓默认隐藏规则）
+                    if (child.name.startsWith(".")) {
+                        skippedDots++
+                        continue
+                    }
+                    val abs = child.absolutePath
+                    if (normalizedExcluded.isNotEmpty() && isExcludedLexical(abs, normalizedExcluded, extRoot)) {
+                        skippedExcluded++
+                        continue
+                    }
+                    val ext = child.extension.lowercase()
                     val kind = when (ext) {
                         in IMAGE_EXT -> MediaKind.IMAGE
                         in VIDEO_EXT -> MediaKind.VIDEO
                         in AUDIO_EXT -> MediaKind.AUDIO
-                        else -> return@forEach
+                        else -> continue
                     }
                     // MediaStore 已经有的，不重复收
-                    if (file.absolutePath in mediaPaths) return@forEach
+                    if (abs in mediaPaths) continue
                     found += LocalEntry(
-                        path = file.absolutePath,
-                        name = file.name,
+                        path = abs,
+                        name = child.name,
                         mime = mimeOf(ext, kind),
                         kind = kind,
-                        sizeBytes = file.length(),
-                        mtime = file.lastModified()
+                        sizeBytes = child.length(),
+                        mtime = child.lastModified()
                     )
                 }
+            }
+        } finally {
+            runCatching { android.os.Process.setThreadPriority(prevPrio) }
         }
         onProgress(scanned, found.size)
+        val audioCount = found.count { it.kind == MediaKind.AUDIO }
         AppLog.i(
-            "[Scan] 完成：遍历 $scanned 个文件，补充 ${found.size} 条，" +
-                "耗时 ${System.currentTimeMillis() - started}ms"
+            "[Scan] 完成：遍历 $scanned 个文件，补充 ${found.size} 条（含音频 $audioCount 条），" +
+                "跳过点文件 $skippedDots / 排除命中 $skippedExcluded，耗时 ${System.currentTimeMillis() - started}ms"
         )
         found
+    }
+
+    /** 外部存储主根目录（一般为 /storage/emulated/0） */
+    fun externalRootPath(): String =
+        runCatching { Environment.getExternalStorageDirectory().absolutePath.trimEnd('/') }
+            .getOrDefault("/storage/emulated/0")
+
+    /** 归一化排除路径：兼容 /sdcard/... 与 /storage/emulated/0/...，同时保留 canonicalPath */
+    fun normalizePath(raw: String): String {
+        val extRoot = externalRootPath()
+        val trimmed = raw.trim().trimEnd('/')
+        val mapped = when {
+            trimmed == "/sdcard" -> extRoot
+            trimmed.startsWith("/sdcard/") -> extRoot + trimmed.removePrefix("/sdcard")
+            else -> trimmed
+        }
+        return runCatching { File(mapped).canonicalPath.trimEnd('/') }.getOrDefault(mapped)
+    }
+
+    /** 展开排除目录集合：同时包含原始写法、/storage/emulated/0 与 /sdcard 别名，便于全局快速前缀匹配 */
+    fun expandExcludedPrefixes(dirs: Set<String>): Set<String> {
+        if (dirs.isEmpty()) return emptySet()
+        val extRoot = externalRootPath()
+        val out = LinkedHashSet<String>(dirs.size * 3)
+        dirs.forEach { raw ->
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isNotEmpty()) {
+                out += trimmed
+                val norm = normalizePath(trimmed)
+                out += norm
+                if (norm == extRoot) {
+                    out += "/sdcard"
+                } else if (norm.startsWith("$extRoot/")) {
+                    out += "/sdcard" + norm.removePrefix(extRoot)
+                }
+            }
+        }
+        return out
+    }
+
+    /** 判断某条媒体（绝对路径 path 或 MediaStore relativePath）是否命中排除文件夹及其子目录 */
+    fun isMediaExcluded(path: String, relativePath: String, prefixes: Set<String>): Boolean {
+        if (prefixes.isEmpty()) return false
+        val p = path.trim().trimEnd('/')
+        if (p.isNotEmpty() && prefixes.any { ex -> p == ex || p.startsWith("$ex/") }) return true
+        val rel = relativePath.trim().trimStart('/').trimEnd('/')
+        if (rel.isNotEmpty()) {
+            val absFromRel = "${externalRootPath()}/$rel"
+            if (prefixes.any { ex -> absFromRel == ex || absFromRel.startsWith("$ex/") }) return true
+        }
+        return false
+    }
+
+    internal fun isExcludedLexical(
+        absPath: String,
+        normalizedExcluded: Set<String>,
+        extRoot: String = externalRootPath()
+    ): Boolean {
+        if (normalizedExcluded.isEmpty()) return false
+        val clean = absPath.trimEnd('/')
+        if (clean.isEmpty()) return false
+        if (normalizedExcluded.any { ex -> clean == ex || clean.startsWith("$ex/") }) return true
+        val cleanRoot = extRoot.trimEnd('/')
+        if (cleanRoot.isNotEmpty() && clean.startsWith("$cleanRoot/")) {
+            val sdAlias = "/sdcard" + clean.removePrefix(cleanRoot)
+            if (normalizedExcluded.any { ex -> sdAlias == ex || sdAlias.startsWith("$ex/") }) return true
+        } else if (clean == cleanRoot && "/sdcard" in normalizedExcluded) {
+            return true
+        }
+        return false
     }
 
     /** 全盘扫描需要读取其它应用的目录，Android 11+ 必须给「所有文件访问」 */
@@ -224,33 +403,8 @@ object FullScanner {
         return set
     }
 
-    private fun mimeOf(ext: String, kind: MediaKind): String = when (ext) {
-        "jpg", "jpeg" -> "image/jpeg"
-        "png" -> "image/png"
-        "webp" -> "image/webp"
-        "gif" -> "image/gif"
-        "bmp" -> "image/bmp"
-        "avif" -> "image/avif"
-        "heic", "heif" -> "image/heic"
-        "jxl" -> "image/jxl"
-        "tif", "tiff" -> "image/tiff"
-        "svg" -> "image/svg+xml"
-        "mp4", "m4v" -> "video/mp4"
-        "mkv" -> "video/x-matroska"
-        "mov" -> "video/quicktime"
-        "avi" -> "video/x-msvideo"
-        "ts", "m2ts" -> "video/mp2t"
-        "webm" -> "video/webm"
-        "3gp" -> "video/3gpp"
-        "flv" -> "video/x-flv"
-        "mp3" -> "audio/mpeg"
-        "flac" -> "audio/flac"
-        "wav" -> "audio/wav"
-        "ogg", "oga" -> "audio/ogg"
-        "opus" -> "audio/opus"
-        "m4a", "aac" -> "audio/mp4"
-        else -> if (kind == MediaKind.IMAGE) "image/*" else "application/octet-stream"
-    }
+    private fun mimeOf(ext: String, kind: MediaKind): String =
+        MediaExtensions.mimeForExtension(ext, kind)
 
     /** 本地文件 → 可被 ContentResolver / FileProvider 读取的 Uri */
     fun fileUri(context: Context, path: String): Uri = runCatching {

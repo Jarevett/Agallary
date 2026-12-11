@@ -203,7 +203,7 @@ internal object IsoBmffExif {
     }
 }
 
-/** 从 TIFF 结构里读出来的拍摄信息 */
+/** 从 TIFF / RAW / EXIF 结构里读出来的拍摄信息 */
 internal data class TiffData(
     val make: String? = null,
     val model: String? = null,
@@ -217,13 +217,53 @@ internal data class TiffData(
     val focalLength35: String? = null,
     val lensModel: String? = null,
     val latitude: Double? = null,
-    val longitude: Double? = null
+    val longitude: Double? = null,
+    val exposureBias: String? = null,
+    val whiteBalance: String? = null,
+    val meteringMode: String? = null,
+    val flash: String? = null,
+    val orientation: Int = 0
 ) {
     val isEmpty: Boolean
         get() = listOf(
             make, model, software, dateTime, dateTimeOriginal, exposureTime,
-            fNumber, iso, focalLength, lensModel, latitude?.toString(), longitude?.toString()
+            fNumber, iso, focalLength, focalLength35, lensModel,
+            exposureBias, whiteBalance, meteringMode, flash,
+            latitude?.toString(), longitude?.toString()
         ).all { it.isNullOrBlank() }
+
+    fun populatedFieldCount(): Int = listOf(
+        make, model, software, dateTime, dateTimeOriginal, exposureTime,
+        fNumber, iso, focalLength, focalLength35, lensModel,
+        exposureBias, whiteBalance, meteringMode, flash,
+        latitude?.takeIf { it != 0.0 }?.toString(),
+        longitude?.takeIf { it != 0.0 }?.toString()
+    ).count { !it.isNullOrBlank() }
+
+    /** 用备用解析结果补齐缺失字段，绝不覆盖已有非空字段 */
+    fun merge(fallback: TiffData?): TiffData {
+        if (fallback == null) return this
+        return TiffData(
+            make = make?.takeIf { it.isNotBlank() } ?: fallback.make?.takeIf { it.isNotBlank() },
+            model = model?.takeIf { it.isNotBlank() } ?: fallback.model?.takeIf { it.isNotBlank() },
+            software = software?.takeIf { it.isNotBlank() } ?: fallback.software?.takeIf { it.isNotBlank() },
+            dateTime = dateTime?.takeIf { it.isNotBlank() } ?: fallback.dateTime?.takeIf { it.isNotBlank() },
+            dateTimeOriginal = dateTimeOriginal?.takeIf { it.isNotBlank() } ?: fallback.dateTimeOriginal?.takeIf { it.isNotBlank() },
+            exposureTime = exposureTime?.takeIf { it.isNotBlank() } ?: fallback.exposureTime?.takeIf { it.isNotBlank() },
+            fNumber = fNumber?.takeIf { it.isNotBlank() } ?: fallback.fNumber?.takeIf { it.isNotBlank() },
+            iso = iso?.takeIf { it.isNotBlank() } ?: fallback.iso?.takeIf { it.isNotBlank() },
+            focalLength = focalLength?.takeIf { it.isNotBlank() } ?: fallback.focalLength?.takeIf { it.isNotBlank() },
+            focalLength35 = focalLength35?.takeIf { it.isNotBlank() } ?: fallback.focalLength35?.takeIf { it.isNotBlank() },
+            lensModel = lensModel?.takeIf { it.isNotBlank() } ?: fallback.lensModel?.takeIf { it.isNotBlank() },
+            latitude = latitude?.takeIf { it != 0.0 } ?: fallback.latitude?.takeIf { it != 0.0 },
+            longitude = longitude?.takeIf { it != 0.0 } ?: fallback.longitude?.takeIf { it != 0.0 },
+            exposureBias = exposureBias?.takeIf { it.isNotBlank() } ?: fallback.exposureBias?.takeIf { it.isNotBlank() },
+            whiteBalance = whiteBalance?.takeIf { it.isNotBlank() } ?: fallback.whiteBalance?.takeIf { it.isNotBlank() },
+            meteringMode = meteringMode?.takeIf { it.isNotBlank() } ?: fallback.meteringMode?.takeIf { it.isNotBlank() },
+            flash = flash?.takeIf { it.isNotBlank() } ?: fallback.flash?.takeIf { it.isNotBlank() },
+            orientation = if (orientation in 1..8) orientation else fallback.orientation
+        )
+    }
 }
 
 /** 极简 TIFF/EXIF 读取器（只读本 App 需要的那十几个标签） */
