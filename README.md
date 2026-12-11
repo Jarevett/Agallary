@@ -63,19 +63,3 @@ gradle assembleLiteDebug        # Lite Debug
 gradle assembleFullRelease      # Full AI Release (arm64-v8a)
 gradle assembleLiteRelease      # Lite Release (arm64-v8a)
 ```
-
----
-
-## Project Structure & Documentation
-
-```text
-app/                  Kotlin / Compose source & C++ JNI decoders (hdrjni / jxljni / jxrjni / rawjni)
-app/src/test/         JVM unit tests
-docs/                 Detailed architecture, setup guides, and development logs (in Chinese)
-tools/                Icon generator, E2E scripts, and Baseline Profile / benchmark tools
-```
-
-- **[Full Development Docs](docs/A相册-开发文档.md)** (Chinese)
-- **[Environment Setup & Handover](docs/环境搭建与交接.md)** (Chinese)
-- **[Development Log](docs/开发记录.md)** (Chinese)
-- **[Detailed Quickstart & Changelog](docs/快速开始与版本详录.md)** (Chinese)

@@ -63,19 +63,3 @@ gradle assembleLiteDebug        # 轻量版 Debug
 gradle assembleFullRelease      # AI 完整版 Release（arm64-v8a）
 gradle assembleLiteRelease      # 轻量版 Release（arm64-v8a）
 ```
-
----
-
-## 项目结构与文档
-
-```text
-app/                  Kotlin / Compose 源码与 C++ JNI 解码器（hdrjni / jxljni / jxrjni / rawjni）
-app/src/test/         JVM 单元测试
-docs/                 详细开发文档、环境搭建与历史记录
-tools/                图标生成、E2E 脚本与性能/Baseline Profile 工具
-```
-
-- **[完整开发文档](docs/A相册-开发文档.md)**：需求规格、架构设计、数据层与性能方法
-- **[环境搭建与交接](docs/环境搭建与交接.md)**：Windows 从零配置工具链与原生库重建指南
-- **[开发记录](docs/开发记录.md)**：各版本迭代决策、打包与验证记录
-- **[快速开始与版本详录](docs/快速开始与版本详录.md)**：v1.x – v2.4.2 详细更新日志与模拟器配置说明
