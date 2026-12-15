@@ -350,3 +350,31 @@ internal object PlayerBackgroundLogic {
 
     fun shouldStopPlaybackOnExit(): Boolean = true
 }
+
+/**
+ * 横屏自适应布局策略（纯逻辑，支持 JVM 单元测试）：
+ * - 信息面板（MetadataSheet / MediaInfoSheet）在宽屏横屏（>= 600dp）下自动双栏排布；
+ * - 统一管理横屏状态栏隐藏、紧凑控件尺寸预算与遮挡率评估。
+ */
+internal object LandscapeLayoutPolicy {
+    const val SHEET_TWO_COLUMN_MIN_WIDTH_DP = 600
+    const val VIEWER_LANDSCAPE_TOP_PILL_HEIGHT_DP = 40
+    const val VIEWER_LANDSCAPE_RAIL_WIDTH_DP = 46
+    const val PLAYER_LANDSCAPE_DOCK_HEIGHT_DP = 50
+    const val SHELL_LANDSCAPE_TOP_BAR_HEIGHT_DP = 46
+    const val SHELL_LANDSCAPE_NAV_HEIGHT_DP = 46
+
+    fun isLandscapeDimensions(widthDp: Int, heightDp: Int): Boolean = widthDp > heightDp
+
+    fun useTwoColumnSheet(isLandscape: Boolean, screenWidthDp: Int): Boolean =
+        isLandscape && screenWidthDp >= SHEET_TWO_COLUMN_MIN_WIDTH_DP
+
+    fun <T> partitionTwoColumns(items: List<T>): Pair<List<T>, List<T>> {
+        val left = ArrayList<T>((items.size + 1) / 2)
+        val right = ArrayList<T>(items.size / 2)
+        items.forEachIndexed { index, item ->
+            if (index % 2 == 0) left.add(item) else right.add(item)
+        }
+        return left to right
+    }
+}

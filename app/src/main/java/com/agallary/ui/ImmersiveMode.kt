@@ -21,9 +21,45 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.agallary.util.AppLog
+import java.util.WeakHashMap
 
 /**
- * 全屏隐藏系统栏（状态栏 + 导航栏）并允许内容铺满刘海/挖孔区，用于"媒体铺满屏幕"的看图/播片页。
+ * 窗口级沉浸式栏位掩码协调器：
+ * - 多层叠加（如首页横屏隐藏状态栏 + 查看器/播放器全沉浸）时求位掩码并集；
+ * - 任一层退出/销毁时仅恢复「不再被任何活跃层请求隐藏」的系统栏位，彻底消除转场闪现系统栏的竞态。
+ */
+internal object ImmersiveMaskCoordinator {
+    data class Transition(val toHide: Int, val toShow: Int, val nextMask: Int)
+
+    private val windowOwners = WeakHashMap<Window, LinkedHashMap<Any, Int>>()
+    private val windowAppliedMask = WeakHashMap<Window, Int>()
+
+    fun computeTransition(prevMask: Int, activeMasks: Collection<Int>): Transition {
+        var desired = 0
+        for (m in activeMasks) desired = desired or m
+        val toShow = prevMask and desired.inv()
+        return Transition(toHide = desired, toShow = toShow, nextMask = desired)
+    }
+
+    fun updateOwner(window: Window, token: Any, enabled: Boolean, types: Int): Transition {
+        val owners = windowOwners.getOrPut(window) { LinkedHashMap() }
+        if (enabled && types != 0) {
+            owners[token] = types
+        } else {
+            owners.remove(token)
+        }
+        val prevMask = windowAppliedMask[window] ?: 0
+        val tr = computeTransition(prevMask, owners.values)
+        windowAppliedMask[window] = tr.nextMask
+        if (owners.isEmpty()) {
+            windowOwners.remove(window)
+        }
+        return tr
+    }
+}
+
+/**
+ * 全屏隐藏系统栏（状态栏 / 导航栏）并允许内容铺满刘海/挖孔区。
  *
  * 要点：
  * 1. 用 `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE` —— 边缘滑动只临时浮现半透明系统栏，
@@ -31,17 +67,21 @@ import com.agallary.util.AppLog
  * 2. 强制窗口启用 `LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS`（API 30+）/ `SHORT_EDGES`（API 28-29），
  *    避免横屏或旋转播放时刘海一侧被系统裁出黑边；
  * 3. `LaunchedEffect` 随 `orientation` 重新确认隐藏态，旋转屏幕不会先 `show()` 再 `hide()` 闪一下；
- * 4. 离开页面时在 `DisposableEffect.onDispose` 里 `show()` 恢复系统栏。
+ * 4. 通过 [ImmersiveMaskCoordinator] 协调多层宿主（如主页横屏隐藏状态栏与查看器全屏），离开时只恢复不再需要的栏位。
  */
 @Composable
-fun ImmersiveMode(enabled: Boolean = true) {
+fun ImmersiveMode(
+    enabled: Boolean = true,
+    types: Int = WindowInsetsCompat.Type.systemBars()
+) {
     val view = LocalView.current
     val context = LocalContext.current
     val orientation = LocalConfiguration.current.orientation
     val latestEnabled by rememberUpdatedState(enabled)
+    val token = remember(view) { Any() }
     var prevApplied by remember(view) { mutableStateOf<Boolean?>(null) }
 
-    LaunchedEffect(view, enabled, orientation) {
+    LaunchedEffect(view, enabled, types, orientation) {
         val activity = context.findActivity() ?: view.context.findActivity()
         val window = activity?.window ?: return@LaunchedEffect
         applyDisplayCutoutEdgeToEdge(window)
@@ -51,16 +91,18 @@ fun ImmersiveMode(enabled: Boolean = true) {
             prevApplied = false
             return@LaunchedEffect
         }
+        val tr = ImmersiveMaskCoordinator.updateOwner(window, token, enabled, types)
         // 用 decorView 而不是 Compose 的 LocalView：后者在部分机型上还没 attach 到窗口，
         // InsetsController 拿不到，hide() 会静默失败。
         val controller = WindowCompat.getInsetsController(window, window.decorView)
-        if (enabled) {
+        if (tr.toShow != 0) {
+            controller.show(tr.toShow)
+        }
+        if (tr.toHide != 0) {
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-            AppLog.i("[Immersive] 隐藏系统栏 orientation=$orientation")
-        } else if (prevApplied == true) {
-            controller.show(WindowInsetsCompat.Type.systemBars())
+            controller.hide(tr.toHide)
+            AppLog.i("[Immersive] 隐藏系统栏 mask=${tr.toHide} orientation=$orientation")
         }
         prevApplied = enabled
     }
@@ -70,8 +112,16 @@ fun ImmersiveMode(enabled: Boolean = true) {
             if (!latestEnabled) return@onDispose
             val activity = context.findActivity() ?: view.context.findActivity()
             val window = activity?.window ?: return@onDispose
-            WindowCompat.getInsetsController(window, window.decorView)
-                .show(WindowInsetsCompat.Type.systemBars())
+            val tr = ImmersiveMaskCoordinator.updateOwner(window, token, enabled = false, types = 0)
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            if (tr.toShow != 0) {
+                controller.show(tr.toShow)
+            }
+            if (tr.toHide != 0) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(tr.toHide)
+            }
         }
     }
 }

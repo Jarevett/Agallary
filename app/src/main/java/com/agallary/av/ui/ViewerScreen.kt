@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -12,6 +13,12 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,17 +29,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -77,9 +87,11 @@ import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.asImageBitmap
@@ -87,6 +99,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -1688,11 +1702,12 @@ fun ViewerScreen(
 
     // 图片页同样全屏：媒体铺满时状态栏留着会切掉一截
     val configuration = LocalConfiguration.current
-    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        configuration.screenWidthDp > configuration.screenHeightDp
 
-    // 控件（顶栏/底栏）可见时保留状态栏，隐藏控件时全屏（仅活跃页控制，避免相邻离屏页互抢系统栏）
+    // 控件（顶栏/底栏）可见时竖屏保留状态栏、隐藏控件时全屏；横屏始终隐藏系统栏（边缘滑动可临时呼出）
     if (isActivePage) {
-        ImmersiveMode(enabled = !chromeVisible)
+        ImmersiveMode(enabled = !chromeVisible || isLandscape)
     }
 
     // 需求 #3 & 2.2.6：结合 DisplayHdrCapability 精准门控 COLOR_MODE_HDR：
@@ -2146,13 +2161,34 @@ fun ViewerScreen(
 
         }
 
+        val density = LocalDensity.current
+        val layoutDir = LocalLayoutDirection.current
+        val cutoutInsets = WindowInsets.displayCutout
+        val sysBarInsets = WindowInsets.systemBars
+        val safeTopInset = with(density) {
+            maxOf(cutoutInsets.getTop(density), if (isLandscape) 0 else sysBarInsets.getTop(density)).toDp()
+        }
+        val safeBottomInset = with(density) {
+            maxOf(cutoutInsets.getBottom(density), if (isLandscape) 0 else sysBarInsets.getBottom(density)).toDp()
+        }
+        val safeStartInset = with(density) {
+            maxOf(cutoutInsets.getLeft(density, layoutDir), sysBarInsets.getLeft(density, layoutDir)).toDp()
+        }
+        val safeEndInset = with(density) {
+            maxOf(cutoutInsets.getRight(density, layoutDir), sysBarInsets.getRight(density, layoutDir)).toDp()
+        }
+
         // 需求 #9：点击左上角「动图」徽标切换实时帧率/码率叠加层（逻辑与视频一致，白字 + 黑阴影，无底色）
         if (showLiveInfo && (motionPlaying || animatedDrawable != null || motionSegment != null)) {
             Column(
                 Modifier
                     .align(Alignment.TopStart)
-                    .statusBarsPadding()
-                    .padding(start = 14.dp, top = if (chromeVisible) 112.dp else 14.dp)
+                    .then(if (isLandscape) Modifier else Modifier.statusBarsPadding())
+                    .padding(
+                        start = if (isLandscape) safeStartInset + 14.dp else 14.dp,
+                        top = if (isLandscape) safeTopInset + (if (chromeVisible) 58.dp else 14.dp)
+                        else (if (chromeVisible) 112.dp else 14.dp)
+                    )
             ) {
                 if (motionPlaying) {
                     StatLine("帧率", if (motionFps > 0.05f) "%.1f fps".format(motionFps) else "—")
@@ -2172,8 +2208,114 @@ fun ViewerScreen(
             }
         }
 
-        // 顶部工具条：毛玻璃（实况视频播放时退回不模糊的着色，TextureView 每帧都变），纯色下与原来一样不透明。
-        // 第一行只放文件名（独占一行），第二行左边状态徽标、右边交互按钮。单击画面时滑入/滑出。
+        val isAnimatedPhoto = motionSegment != null || animatedDrawable != null || outcome?.animated == true
+        fun toggleMotionStats() {
+            showLiveInfo = !showLiveInfo
+            AppLog.i("[Viewer] 动图实时信息开关：showLiveInfo=$showLiveInfo")
+            val seg = motionSegment
+            if (showLiveInfo && seg != null && motionVideoInfo == null) {
+                val data = motionBytes
+                scope.launch {
+                    val vUri = withContext(Dispatchers.IO) {
+                        runCatching {
+                            if (data != null) com.agallary.av.media.MotionPhoto.extract(context, data, seg)
+                            else com.agallary.av.media.MotionPhoto.extract(context, uri, seg)
+                        }.getOrNull()
+                    }
+                    if (vUri != null) {
+                        motionVideoInfo = withContext(Dispatchers.IO) {
+                            runCatching { com.agallary.av.media.MediaProbe.probe(context, vUri, "MP4") }.getOrNull()
+                        }
+                    }
+                }
+            }
+        }
+
+        @Composable
+        fun ViewerMoreMenuDropdown() {
+            com.agallary.ui.components.GlassDropdownMenu(
+                expanded = showMoreMenu,
+                onDismissRequest = { showMoreMenu = false }
+            ) {
+                if (!suppressHistory && !isTrash && onAddToLibrary != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.media_add_to_library)) },
+                        onClick = {
+                            showMoreMenu = false
+                            onAddToLibrary()
+                        }
+                    )
+                }
+                if (!suppressHistory && !isTrash) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.media_save_as)) },
+                        onClick = {
+                            showMoreMenu = false
+                            showSaveSheet = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.media_rename)) },
+                        onClick = {
+                            showMoreMenu = false
+                            renameText = fileName.substringBeforeLast('.', fileName)
+                            showRenameDialog = true
+                        }
+                    )
+                }
+                if (aiAvailable) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.ai_ocr_action)) },
+                        onClick = {
+                            showMoreMenu = false
+                            startOcrRecognition()
+                        }
+                    )
+                }
+                if (!suppressHistory) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_open_with_other)) },
+                        onClick = {
+                            showMoreMenu = false
+                            openWithOtherApp(context, uri, mediaItem?.mime)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.media_copy_image)) },
+                        onClick = {
+                            showMoreMenu = false
+                            scope.launch {
+                                val ok = copyImageToClipboard(context, outcome?.bitmap, uri)
+                                toast(
+                                    context,
+                                    context.getString(if (ok) R.string.media_copied_image else R.string.media_copy_failed)
+                                )
+                            }
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.media_copy_path)) },
+                        onClick = {
+                            showMoreMenu = false
+                            copyToClipboard(context, uri.toString())
+                            toast(context, context.getString(R.string.media_copied_path))
+                        }
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.media_redecode)) },
+                    onClick = {
+                        showMoreMenu = false
+                        vm.decodeCache.evictByUri(uri)
+                        reloadToken++
+                    }
+                )
+            }
+        }
+
+        // 顶部控件：
+        // - 横屏：去掉全宽大顶栏模糊，拆为左上（返回+标题+状态徽标）与右上（旋转+更多）局部玻璃胶囊，避开刘海/挖孔安全区；
+        // - 竖屏：保持原有双行光学毛玻璃顶栏。
         androidx.compose.animation.AnimatedVisibility(
             visible = chromeVisible,
             enter = Motion.chromeTopEnter(),
@@ -2183,44 +2325,54 @@ fun ViewerScreen(
                 .graphicsLayer { alpha = (1f - dismissProgress.floatValue * 2.2f).coerceIn(0f, 1f) },
             label = "viewerTop"
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .glassSurface(activeViewerHaze, solidColor = scheme.surface, edge = GlassEdge.Bottom)
-                    .statusBarsPadding()
-            ) {
+            if (isLandscape) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 2.dp, end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(
+                            top = safeTopInset + 10.dp,
+                            start = safeStartInset + 14.dp,
+                            end = safeEndInset + 14.dp
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    IconButton(onClick = onBack) {
-                        Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.media_back), tint = scheme.onSurface)
-                    }
-                    Text(
-                        text = fileName.ifBlank { stringResource(R.string.media_photo) },
-                        color = scheme.onSurface,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val isAnimatedPhoto = motionSegment != null || animatedDrawable != null || outcome?.animated == true
                     Row(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.weight(1f, fill = false),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .height(40.dp)
+                                .glassSurface(
+                                    state = activeViewerHaze,
+                                    shape = CircleShape,
+                                    solidColor = scheme.surface.copy(alpha = 0.94f),
+                                    edge = GlassEdge.Outline
+                                )
+                                .padding(start = 2.dp, end = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    AppIcons.ArrowBack,
+                                    contentDescription = stringResource(R.string.media_back),
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Text(
+                                text = fileName.ifBlank { stringResource(R.string.media_photo) },
+                                color = scheme.onSurface,
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 260.dp)
+                            )
+                        }
                         if (isHdrContent) {
                             Badge(text = if (hdrAllowed) "HDR" else stringResource(R.string.media_badge_hdr_off))
                         }
@@ -2250,155 +2402,140 @@ fun ViewerScreen(
                             Badge(
                                 text = stringResource(R.string.media_badge_motion),
                                 active = showLiveInfo,
-                                onClick = {
-                                    showLiveInfo = !showLiveInfo
-                                    AppLog.i("[Viewer] 动图实时信息开关：showLiveInfo=$showLiveInfo")
-                                    val seg = motionSegment
-                                    if (showLiveInfo && seg != null && motionVideoInfo == null) {
-                                        val data = motionBytes
-                                        scope.launch {
-                                            val vUri = withContext(Dispatchers.IO) {
-                                                runCatching {
-                                                    if (data != null) com.agallary.av.media.MotionPhoto.extract(context, data, seg)
-                                                    else com.agallary.av.media.MotionPhoto.extract(context, uri, seg)
-                                                }.getOrNull()
-                                            }
-                                            if (vUri != null) {
-                                                motionVideoInfo = withContext(Dispatchers.IO) {
-                                                    runCatching { com.agallary.av.media.MediaProbe.probe(context, vUri, "MP4") }.getOrNull()
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                onClick = { toggleMotionStats() }
                             )
                         }
                     }
-                    val showEditAction = isEditableStaticImage(
-                        hasEditCallback = onEdit != null,
-                        hasMediaItem = mediaItem != null,
-                        isHidden = isHidden,
-                        isTrash = isTrash,
-                        motionPlaying = motionPlaying,
-                        isAnimated = animatedDrawable != null || outcome?.animated == true,
-                        format = decodedFormat
-                    )
-                    if (isLandscape) {
-                        // 横屏没有底栏，操作全部收进右上角（删除随同操作组居中，绝不重复）
-                        MediaActionIcons(
-                            isMotion = motionSegment != null,
-                            isAnimated = animatedDrawable != null,
-                            animRunning = animRunning,
-                            motionPlaying = motionPlaying,
-                            showShare = showShare,
-                            showEdit = showEditAction,
-                            showDelete = !suppressHistory,
-                            showBookmark = showBookmark,
-                            showRestore = showRestore,
-                            isTrash = isTrash,
-                            bookmarked = bookmarked,
-                            onShare = { ShareUtilCompat.share(context, uri, fileName.ifBlank { "图片" }) },
-                            onEdit = { mediaItem?.let { onEdit?.invoke(it) } },
-                            onDelete = { showDeleteDialog = true },
-                            onToggleBookmark = { toggleBookmarkNow() },
-                            onRestore = { onRestoreItem?.invoke() },
-                            onInfo = { openMetaSheet() },
-                            onPlayMotion = { startMotionPlayback() },
-                            onToggleAnim = { toggleAnim() }
-                        )
-                    }
-                    IconButton(onClick = {
-                        rotation += 90
-                        val norm = ((rotation % 360) + 360) % 360
-                        AppLog.i("[Viewer] rotate angle=$rotation normalized=$norm")
-                    }) {
-                        Icon(
-                            AppIcons.Rotate90DegreesCcw,
-                            contentDescription = stringResource(R.string.media_rotate_90),
-                            tint = if (normalizedRotation == 0) scheme.onSurface else scheme.primary
-                        )
-                    }
-                    Box {
-                        IconButton(onClick = { showMoreMenu = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.media_more), tint = scheme.onSurface)
-                        }
-                        com.agallary.ui.components.GlassDropdownMenu(
-                            expanded = showMoreMenu,
-                            onDismissRequest = { showMoreMenu = false }
+
+                    Spacer(Modifier.width(10.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .height(40.dp)
+                            .glassSurface(
+                                state = activeViewerHaze,
+                                shape = CircleShape,
+                                solidColor = scheme.surface.copy(alpha = 0.94f),
+                                edge = GlassEdge.Outline
+                            )
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = {
+                                rotation += 90
+                                val norm = ((rotation % 360) + 360) % 360
+                                AppLog.i("[Viewer] rotate angle=$rotation normalized=$norm")
+                            },
+                            modifier = Modifier.size(38.dp)
                         ) {
-                            if (!suppressHistory && !isTrash && onAddToLibrary != null) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.media_add_to_library)) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        onAddToLibrary()
-                                    }
-                                )
-                            }
-                            if (!suppressHistory && !isTrash) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.media_save_as)) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        showSaveSheet = true
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.media_rename)) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        renameText = fileName.substringBeforeLast('.', fileName)
-                                        showRenameDialog = true
-                                    }
-                                )
-                            }
-                            if (aiAvailable) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.ai_ocr_action)) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        startOcrRecognition()
-                                    }
-                                )
-                            }
-                            if (!suppressHistory) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.action_open_with_other)) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        openWithOtherApp(context, uri, mediaItem?.mime)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.media_copy_image)) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        scope.launch {
-                                            val ok = copyImageToClipboard(context, outcome?.bitmap, uri)
-                                            toast(
-                                                context,
-                                                context.getString(if (ok) R.string.media_copied_image else R.string.media_copy_failed)
-                                            )
-                                        }
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.media_copy_path)) },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        copyToClipboard(context, uri.toString())
-                                        toast(context, context.getString(R.string.media_copied_path))
-                                    }
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.media_redecode)) },
-                                onClick = {
-                                    showMoreMenu = false
-                                    vm.decodeCache.evictByUri(uri)
-                                    reloadToken++
-                                }
+                            Icon(
+                                AppIcons.Rotate90DegreesCcw,
+                                contentDescription = stringResource(R.string.media_rotate_90),
+                                tint = if (normalizedRotation == 0) scheme.onSurface else scheme.primary,
+                                modifier = Modifier.size(20.dp)
                             )
+                        }
+                        Box {
+                            IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = stringResource(R.string.media_more),
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            ViewerMoreMenuDropdown()
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .glassSurface(activeViewerHaze, solidColor = scheme.surface, edge = GlassEdge.Bottom)
+                        .statusBarsPadding()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 2.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onBack) {
+                            Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.media_back), tint = scheme.onSurface)
+                        }
+                        Text(
+                            text = fileName.ifBlank { stringResource(R.string.media_photo) },
+                            color = scheme.onSurface,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isHdrContent) {
+                                Badge(text = if (hdrAllowed) "HDR" else stringResource(R.string.media_badge_hdr_off))
+                            }
+                            if (panoramaInfo?.canEnter360 == true && outcome?.bitmap != null && animatedDrawable == null) {
+                                Badge(
+                                    text = stringResource(R.string.media_badge_360),
+                                    active = in360Mode,
+                                    onClick = {
+                                        panoUserToggled = true
+                                        in360Mode = !in360Mode
+                                        if (!in360Mode) panoGyroEnabled = false
+                                        AppLog.i("[Pano360] toggle mode in360Mode=$in360Mode")
+                                    }
+                                )
+                                if (in360Mode && hasGyroSensor) {
+                                    Badge(
+                                        text = stringResource(R.string.media_badge_gyro),
+                                        active = panoGyroEnabled,
+                                        onClick = {
+                                            panoGyroEnabled = !panoGyroEnabled
+                                            AppLog.i("[Pano360] toggle gyro=$panoGyroEnabled")
+                                        }
+                                    )
+                                }
+                            }
+                            if (isAnimatedPhoto) {
+                                Badge(
+                                    text = stringResource(R.string.media_badge_motion),
+                                    active = showLiveInfo,
+                                    onClick = { toggleMotionStats() }
+                                )
+                            }
+                        }
+                        IconButton(onClick = {
+                            rotation += 90
+                            val norm = ((rotation % 360) + 360) % 360
+                            AppLog.i("[Viewer] rotate angle=$rotation normalized=$norm")
+                        }) {
+                            Icon(
+                                AppIcons.Rotate90DegreesCcw,
+                                contentDescription = stringResource(R.string.media_rotate_90),
+                                tint = if (normalizedRotation == 0) scheme.onSurface else scheme.primary
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { showMoreMenu = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.media_more), tint = scheme.onSurface)
+                            }
+                            ViewerMoreMenuDropdown()
                         }
                     }
                 }
@@ -2430,8 +2567,106 @@ fun ViewerScreen(
             hasAnimated = animatedDrawable != null
         )
         val compactDock = dockSlots.size >= 6
+        val showDockChrome = chromeVisible && !motionPlaying && (imageBitmap != null || animatedDrawable != null || (loading && previewBitmap != null))
+
+        // 横屏右侧极简竖向操作胶囊（无标签纯图标，贴右侧安全边距，16:9/4:3 照片侧边几乎零遮挡）
         androidx.compose.animation.AnimatedVisibility(
-            visible = !isLandscape && chromeVisible && !motionPlaying && (imageBitmap != null || animatedDrawable != null || (loading && previewBitmap != null)),
+            visible = isLandscape && showDockChrome,
+            enter = if (reduceMotion) fadeIn(Motion.standard(Motion.REDUCE))
+            else fadeIn(Motion.smooth(Motion.MEDIUM)) +
+                slideInHorizontally(Motion.smooth(Motion.LONG - 40)) { it / 2 } +
+                scaleIn(Motion.smooth(Motion.LONG - 40), initialScale = 0.92f, transformOrigin = TransformOrigin(1f, 0.5f)),
+            exit = if (reduceMotion) fadeOut(Motion.exit(Motion.REDUCE))
+            else fadeOut(Motion.exit(Motion.SHORT)) +
+                slideOutHorizontally(Motion.exit(Motion.SHORT)) { it / 2 } +
+                scaleOut(Motion.exit(Motion.SHORT), targetScale = 0.94f, transformOrigin = TransformOrigin(1f, 0.5f)),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(
+                    end = safeEndInset + 12.dp,
+                    top = safeTopInset + 56.dp,
+                    bottom = safeBottomInset + 12.dp
+                )
+                .graphicsLayer { alpha = (1f - dismissProgress.floatValue * 2.2f).coerceIn(0f, 1f) },
+            label = "viewerLandscapeRail"
+        ) {
+            Box(
+                Modifier
+                    .width(46.dp)
+                    .glassSurface(
+                        state = activeViewerHaze,
+                        shape = CircleShape,
+                        solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
+                        edge = GlassEdge.Outline
+                    )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    for (slot in dockSlots) {
+                        when (slot) {
+                            ViewerDockSlot.SHARE -> RailIcon(
+                                icon = Icons.Default.Share,
+                                contentDesc = stringResource(R.string.media_share),
+                                reduceMotion = reduceMotion
+                            ) {
+                                ShareUtilCompat.share(context, uri, fileName.ifBlank { context.getString(R.string.media_photo) })
+                            }
+                            ViewerDockSlot.EDIT -> RailIcon(
+                                icon = Icons.Default.Edit,
+                                contentDesc = stringResource(R.string.action_edit),
+                                reduceMotion = reduceMotion
+                            ) {
+                                mediaItem?.let { onEdit?.invoke(it) }
+                            }
+                            ViewerDockSlot.DELETE -> RailIcon(
+                                icon = Icons.Default.Delete,
+                                contentDesc = stringResource(R.string.media_delete),
+                                tint = scheme.error,
+                                reduceMotion = reduceMotion
+                            ) {
+                                showDeleteDialog = true
+                            }
+                            ViewerDockSlot.RESTORE -> RailIcon(
+                                icon = if (isTrash) AppIcons.RestoreFromTrash else AppIcons.Restore,
+                                contentDesc = stringResource(R.string.media_restore),
+                                tint = scheme.primary,
+                                reduceMotion = reduceMotion
+                            ) { onRestoreItem?.invoke() }
+                            ViewerDockSlot.BOOKMARK -> RailIcon(
+                                icon = if (bookmarked) AppIcons.Bookmark else AppIcons.BookmarkBorder,
+                                contentDesc = stringResource(if (bookmarked) R.string.media_bookmark_remove else R.string.media_bookmark_add),
+                                tint = if (bookmarked) Color(0xFFFFC857) else scheme.onSurface,
+                                reduceMotion = reduceMotion
+                            ) { toggleBookmarkNow() }
+                            ViewerDockSlot.INFO -> RailIcon(
+                                icon = Icons.Default.Info,
+                                contentDesc = stringResource(R.string.media_more_info),
+                                reduceMotion = reduceMotion
+                            ) { openMetaSheet() }
+                            ViewerDockSlot.PLAY_MOTION -> RailIcon(
+                                icon = Icons.Default.PlayArrow,
+                                contentDesc = stringResource(R.string.media_play_motion),
+                                reduceMotion = reduceMotion
+                            ) { startMotionPlayback() }
+                            ViewerDockSlot.TOGGLE_ANIM -> RailIcon(
+                                icon = if (animRunning) AppIcons.Pause else Icons.Default.PlayArrow,
+                                contentDesc = stringResource(if (animRunning) R.string.media_pause_anim else R.string.media_play_anim),
+                                reduceMotion = reduceMotion
+                            ) { toggleAnim() }
+                        }
+                    }
+                }
+            }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !isLandscape && showDockChrome,
             enter = Motion.chromeBottomEnter(),
             exit = Motion.chromeBottomExit(),
             modifier = Modifier
@@ -3492,81 +3727,35 @@ internal fun isEditableStaticImage(
     !isAnimated &&
     format != ImageFormat.GIF
 
-/** 横屏右上角的紧凑操作图标（没有底栏，全收在这一行；删除居中放置且不与顶栏重复） */
+/** 横屏右侧竖向操作条的紧凑纯图标按钮（38dp 触控区 + 按压缩放） */
 @Composable
-private fun MediaActionIcons(
-    isMotion: Boolean,
-    isAnimated: Boolean,
-    animRunning: Boolean,
-    motionPlaying: Boolean,
-    showShare: Boolean,
-    showEdit: Boolean,
-    showDelete: Boolean,
-    showBookmark: Boolean,
-    showRestore: Boolean,
-    isTrash: Boolean,
-    bookmarked: Boolean,
-    onShare: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-    onToggleBookmark: () -> Unit,
-    onRestore: () -> Unit,
-    onInfo: () -> Unit,
-    onPlayMotion: () -> Unit,
-    onToggleAnim: () -> Unit
+private fun RailIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDesc: String,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    reduceMotion: Boolean = false,
+    onClick: () -> Unit
 ) {
-    val scheme = MaterialTheme.colorScheme
-    val tint = scheme.onSurface
-    if (showShare) {
-        IconButton(onClick = onShare) {
-            Icon(Icons.Default.Share, contentDescription = stringResource(R.string.media_share), tint = tint, modifier = Modifier.size(20.dp))
-        }
-    }
-    if (showEdit) {
-        IconButton(onClick = onEdit) {
-            Icon(Icons.Default.Edit, contentDescription = stringResource(R.string.action_edit), tint = tint, modifier = Modifier.size(20.dp))
-        }
-    }
-    if (showDelete) {
-        IconButton(onClick = onDelete) {
-            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.media_delete), tint = scheme.error, modifier = Modifier.size(20.dp))
-        }
-    }
-    if (showRestore) {
-        IconButton(onClick = onRestore) {
-            Icon(
-                if (isTrash) AppIcons.RestoreFromTrash else AppIcons.Restore,
-                contentDescription = stringResource(R.string.media_restore),
-                tint = scheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-    } else if (showBookmark) {
-        IconButton(onClick = onToggleBookmark) {
-            Icon(
-                if (bookmarked) AppIcons.Bookmark else AppIcons.BookmarkBorder,
-                contentDescription = stringResource(if (bookmarked) R.string.media_bookmark_remove else R.string.media_bookmark_add),
-                tint = if (bookmarked) Color(0xFFFFC857) else tint,
-                modifier = Modifier.size(20.dp)
-            )
-        }
-    }
-    IconButton(onClick = onInfo) {
-        Icon(Icons.Default.Info, contentDescription = stringResource(R.string.media_more_info), tint = tint, modifier = Modifier.size(20.dp))
-    }
-    if (isMotion) {
-        IconButton(onClick = onPlayMotion) {
-            Icon(Icons.Default.PlayArrow, contentDescription = stringResource(R.string.media_play_motion), tint = tint, modifier = Modifier.size(20.dp))
-        }
-    } else if (isAnimated) {
-        IconButton(onClick = onToggleAnim) {
-            Icon(
-                if (animRunning) AppIcons.Pause else Icons.Default.PlayArrow,
-                contentDescription = stringResource(if (animRunning) R.string.media_pause_anim else R.string.media_play_anim),
-                tint = tint,
-                modifier = Modifier.size(20.dp)
-            )
-        }
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .clip(CircleShape)
+            .pressScale(interaction, pressed = 0.88f, enabled = !reduceMotion)
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.material3.ripple(bounded = false, radius = 20.dp),
+                role = Role.Button,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDesc,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 

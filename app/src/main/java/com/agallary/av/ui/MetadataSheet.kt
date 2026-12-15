@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -59,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -109,6 +111,10 @@ fun MetadataSheet(
     onUpdateAiTags: ((Set<AiTag>) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val cfg = LocalConfiguration.current
+    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        cfg.screenWidthDp > cfg.screenHeightDp
+    val twoColumn = LandscapeLayoutPolicy.useTwoColumnSheet(isLandscape, cfg.screenWidthDp)
     val spec = LocalGlass.current
     val reduceMotion = spec.reduceMotion
     var showEditAiTagsDialog by remember { mutableStateOf(false) }
@@ -136,7 +142,7 @@ fun MetadataSheet(
             ) {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 720.dp)
+                        .widthIn(max = if (twoColumn) 880.dp else 720.dp)
                         .fillMaxSize()
                         .then(if (overlayBgBlur > 0.5.dp) Modifier.blur(overlayBgBlur) else Modifier)
                         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
@@ -147,20 +153,43 @@ fun MetadataSheet(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.media_photo_meta_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.height(GalleryTokens.Spacing.Xs))
-                        Text(
-                            text = fileName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (twoColumn) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(GalleryTokens.Spacing.Md)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.media_photo_meta_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = fileName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
+                    } else {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.media_photo_meta_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(Modifier.height(GalleryTokens.Spacing.Xs))
+                            Text(
+                                text = fileName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     val closeInteraction = remember { MutableInteractionSource() }
                     IconButton(
@@ -176,129 +205,159 @@ fun MetadataSheet(
                     }
                 }
 
-            var sectionIndex = 0
-            // 2.4.0：AI 影集分类标签卡片（严格由 BuildConfig.ENABLE_AI 门控，未分析或 Lite 版不显示；长按任意标签可手动增删分类）
-            if (BuildConfig.ENABLE_AI && aiTags.isNotEmpty()) {
-                AiTagsSectionCard(
-                    tags = aiTags,
-                    index = sectionIndex++,
-                    reduceMotion = reduceMotion,
-                    canEdit = onUpdateAiTags != null,
-                    onLongPressTag = {
-                        if (onUpdateAiTags != null) {
-                            AppLog.i("[MetadataSheet] ai_tags_overlay open=true style=${spec.style} blurActive=${spec.blurActive}")
-                            showEditAiTagsDialog = true
-                        }
+            val cards = buildList<@Composable (Int) -> Unit> {
+                if (BuildConfig.ENABLE_AI && aiTags.isNotEmpty()) {
+                    add { idx ->
+                        AiTagsSectionCard(
+                            tags = aiTags,
+                            index = idx,
+                            reduceMotion = reduceMotion,
+                            canEdit = onUpdateAiTags != null,
+                            onLongPressTag = {
+                                if (onUpdateAiTags != null) {
+                                    AppLog.i("[MetadataSheet] ai_tags_overlay open=true style=${spec.style} blurActive=${spec.blurActive}")
+                                    showEditAiTagsDialog = true
+                                }
+                            }
+                        )
                     }
-                )
-            }
-            if (meta.fileRows.isNotEmpty()) {
-                SectionCard(
-                    context.getString(R.string.media_section_file),
-                    meta.fileRows.toImmutableList(),
-                    sectionIndex++,
-                    reduceMotion
-                )
-            }
-            if (meta.imageRows.isNotEmpty() || panoramaInfo?.isConfirmed360 == true) {
-                val imgRows = buildList {
-                    addAll(meta.imageRows)
-                    if (panoramaInfo?.isConfirmed360 == true) {
-                        val projText = when (panoramaInfo.projectionType?.lowercase(Locale.ROOT)) {
-                            "cylindrical" -> context.getString(R.string.media_pano_cylinder)
-                            else -> context.getString(R.string.media_pano_sphere)
-                        }
-                        add(MetaRow(context.getString(R.string.media_label_pano_projection), projText))
-                        if (panoramaInfo.initialHeadingDeg != 0f || panoramaInfo.initialPitchDeg != 0f) {
-                            add(
-                                MetaRow(
-                                    context.getString(R.string.media_label_pano_initial_view),
-                                    context.getString(
-                                        R.string.media_pano_initial_view_fmt,
-                                        panoramaInfo.initialHeadingDeg,
-                                        panoramaInfo.initialPitchDeg
+                }
+                if (meta.fileRows.isNotEmpty()) {
+                    add { idx ->
+                        SectionCard(
+                            context.getString(R.string.media_section_file),
+                            meta.fileRows.toImmutableList(),
+                            idx,
+                            reduceMotion
+                        )
+                    }
+                }
+                if (meta.imageRows.isNotEmpty() || panoramaInfo?.isConfirmed360 == true) {
+                    val imgRows = buildList {
+                        addAll(meta.imageRows)
+                        if (panoramaInfo?.isConfirmed360 == true) {
+                            val projText = when (panoramaInfo.projectionType?.lowercase(Locale.ROOT)) {
+                                "cylindrical" -> context.getString(R.string.media_pano_cylinder)
+                                else -> context.getString(R.string.media_pano_sphere)
+                            }
+                            add(MetaRow(context.getString(R.string.media_label_pano_projection), projText))
+                            if (panoramaInfo.initialHeadingDeg != 0f || panoramaInfo.initialPitchDeg != 0f) {
+                                add(
+                                    MetaRow(
+                                        context.getString(R.string.media_label_pano_initial_view),
+                                        context.getString(
+                                            R.string.media_pano_initial_view_fmt,
+                                            panoramaInfo.initialHeadingDeg,
+                                            panoramaInfo.initialPitchDeg
+                                        )
                                     )
                                 )
+                            }
+                            panoramaInfo.stitchingSoftware?.takeIf { it.isNotBlank() }?.let { sw ->
+                                add(MetaRow(context.getString(R.string.media_label_pano_stitcher), sw))
+                            }
+                        }
+                    }
+                    if (imgRows.isNotEmpty()) {
+                        add { idx ->
+                            SectionCard(
+                                context.getString(R.string.media_section_image),
+                                imgRows.toImmutableList(),
+                                idx,
+                                reduceMotion
                             )
                         }
-                        panoramaInfo.stitchingSoftware?.takeIf { it.isNotBlank() }?.let { sw ->
-                            add(MetaRow(context.getString(R.string.media_label_pano_stitcher), sw))
+                    }
+                }
+                if (motionSegment != null || liveVideo != null) {
+                    val rows = buildList {
+                        motionSegment?.let { seg ->
+                            add(MetaRow(context.getString(R.string.media_label_motion_protocol), "${seg.brand.displayName} (${seg.protocol.name})"))
+                        }
+                        liveVideo?.let { info ->
+                            info.video?.let { v ->
+                                add(MetaRow(context.getString(R.string.media_label_codec), codecLabel(v.mime)))
+                                add(MetaRow(context.getString(R.string.media_label_dimensions), "${v.width}×${v.height}"))
+                                if (v.frameRate > 0f) {
+                                    add(MetaRow(context.getString(R.string.media_label_framerate), String.format(Locale.US, "%.1f fps", v.frameRate)))
+                                }
+                                if (v.bitrate > 0) {
+                                    add(MetaRow(context.getString(R.string.media_label_video_bitrate), bitrateText(v.bitrate)))
+                                }
+                            }
+                            info.audioTracks.firstOrNull()?.let { a ->
+                                add(MetaRow(context.getString(R.string.media_label_audio_codec), codecLabel(a.mime)))
+                                if (a.channels > 0) {
+                                    add(MetaRow(context.getString(R.string.media_label_channels), context.getString(R.string.media_channel_n, a.channels)))
+                                }
+                                if (a.bitrate > 0) {
+                                    add(MetaRow(context.getString(R.string.media_label_audio_bitrate), bitrateText(a.bitrate)))
+                                }
+                                if (a.sampleRate > 0) {
+                                    add(MetaRow(context.getString(R.string.media_label_samplerate), "${a.sampleRate} Hz"))
+                                }
+                            }
+                            if (info.durationMs > 0) {
+                                add(MetaRow(context.getString(R.string.media_label_duration), context.getString(R.string.media_duration_seconds, info.durationMs / 1000f)))
+                            }
+                            if (info.sizeBytes > 0) {
+                                add(MetaRow(context.getString(R.string.media_label_embedded_size), "${info.sizeBytes / 1024} KB"))
+                            }
+                        } ?: motionSegment?.let { seg ->
+                            if (seg.length > 0L) {
+                                add(MetaRow(context.getString(R.string.media_label_embedded_size), "${seg.length / 1024} KB"))
+                            }
+                        }
+                    }
+                    if (rows.isNotEmpty()) {
+                        add { idx ->
+                            SectionCard(
+                                context.getString(R.string.media_section_motion),
+                                rows.toImmutableList(),
+                                idx,
+                                reduceMotion
+                            )
                         }
                     }
                 }
-                if (imgRows.isNotEmpty()) {
-                    SectionCard(
-                        context.getString(R.string.media_section_image),
-                        imgRows.toImmutableList(),
-                        sectionIndex++,
-                        reduceMotion
-                    )
-                }
-            }
-            if (motionSegment != null || liveVideo != null) {
-                val rows = buildList {
-                    motionSegment?.let { seg ->
-                        add(MetaRow(context.getString(R.string.media_label_motion_protocol), "${seg.brand.displayName} (${seg.protocol.name})"))
-                    }
-                    liveVideo?.let { info ->
-                        info.video?.let { v ->
-                            add(MetaRow(context.getString(R.string.media_label_codec), codecLabel(v.mime)))
-                            add(MetaRow(context.getString(R.string.media_label_dimensions), "${v.width}×${v.height}"))
-                            if (v.frameRate > 0f) {
-                                add(MetaRow(context.getString(R.string.media_label_framerate), String.format(Locale.US, "%.1f fps", v.frameRate)))
-                            }
-                            if (v.bitrate > 0) {
-                                add(MetaRow(context.getString(R.string.media_label_video_bitrate), bitrateText(v.bitrate)))
-                            }
-                        }
-                        info.audioTracks.firstOrNull()?.let { a ->
-                            add(MetaRow(context.getString(R.string.media_label_audio_codec), codecLabel(a.mime)))
-                            if (a.channels > 0) {
-                                add(MetaRow(context.getString(R.string.media_label_channels), context.getString(R.string.media_channel_n, a.channels)))
-                            }
-                            if (a.bitrate > 0) {
-                                add(MetaRow(context.getString(R.string.media_label_audio_bitrate), bitrateText(a.bitrate)))
-                            }
-                            if (a.sampleRate > 0) {
-                                add(MetaRow(context.getString(R.string.media_label_samplerate), "${a.sampleRate} Hz"))
-                            }
-                        }
-                        if (info.durationMs > 0) {
-                            add(MetaRow(context.getString(R.string.media_label_duration), context.getString(R.string.media_duration_seconds, info.durationMs / 1000f)))
-                        }
-                        if (info.sizeBytes > 0) {
-                            add(MetaRow(context.getString(R.string.media_label_embedded_size), "${info.sizeBytes / 1024} KB"))
-                        }
-                    } ?: motionSegment?.let { seg ->
-                        if (seg.length > 0L) {
-                            add(MetaRow(context.getString(R.string.media_label_embedded_size), "${seg.length / 1024} KB"))
-                        }
+                if (meta.captureRows.isNotEmpty()) {
+                    add { idx ->
+                        SectionCard(
+                            context.getString(R.string.media_section_capture),
+                            meta.captureRows.toImmutableList(),
+                            idx,
+                            reduceMotion
+                        )
                     }
                 }
-                if (rows.isNotEmpty()) {
-                    SectionCard(
-                        context.getString(R.string.media_section_motion),
-                        rows.toImmutableList(),
-                        sectionIndex++,
-                        reduceMotion
-                    )
+                if (meta.locationRows.isNotEmpty()) {
+                    add { idx ->
+                        SectionCard(
+                            context.getString(R.string.media_section_location),
+                            meta.locationRows.toImmutableList(),
+                            idx,
+                            reduceMotion
+                        )
+                    }
                 }
             }
-            if (meta.captureRows.isNotEmpty()) {
-                SectionCard(
-                    context.getString(R.string.media_section_capture),
-                    meta.captureRows.toImmutableList(),
-                    sectionIndex++,
-                    reduceMotion
-                )
-            }
-            if (meta.locationRows.isNotEmpty()) {
-                SectionCard(
-                    context.getString(R.string.media_section_location),
-                    meta.locationRows.toImmutableList(),
-                    sectionIndex++,
-                    reduceMotion
-                )
+
+            if (twoColumn && cards.size >= 2) {
+                val (leftCards, rightCards) = LandscapeLayoutPolicy.partitionTwoColumns(cards.mapIndexed { i, c -> i to c })
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(GalleryTokens.Spacing.Lg),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        leftCards.forEach { (idx, card) -> card(idx) }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        rightCards.forEach { (idx, card) -> card(idx) }
+                    }
+                }
+            } else {
+                cards.forEachIndexed { idx, card -> card(idx) }
             }
 
             if (meta.captureRows.isEmpty()) {

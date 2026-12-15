@@ -1,6 +1,8 @@
 package com.agallary.av.ui
 
+import android.content.res.Configuration
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +74,10 @@ fun MediaInfoSheet(
     actualAudioDecoder: String? = null
 ) {
     val context = LocalContext.current
+    val cfg = LocalConfiguration.current
+    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        cfg.screenWidthDp > cfg.screenHeightDp
+    val twoColumn = LandscapeLayoutPolicy.useTwoColumnSheet(isLandscape, cfg.screenWidthDp)
     val cameraModel = liveCameraModel?.takeIf { it.isNotBlank() } ?: info.cameraModel
     val reduceMotion = LocalGlass.current.reduceMotion
 
@@ -84,7 +91,7 @@ fun MediaInfoSheet(
         ) {
             Column(
                 Modifier
-                    .widthIn(max = 720.dp)
+                    .widthIn(max = if (twoColumn) 880.dp else 720.dp)
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
                     .verticalScroll(rememberScrollState())
@@ -95,20 +102,43 @@ fun MediaInfoSheet(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            stringResource(R.string.media_info_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.height(GalleryTokens.Spacing.Xs))
-                        Text(
-                            name,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (twoColumn) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(GalleryTokens.Spacing.Md)
+                        ) {
+                            Text(
+                                stringResource(R.string.media_info_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                            Text(
+                                name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                        }
+                    } else {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                stringResource(R.string.media_info_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(Modifier.height(GalleryTokens.Spacing.Xs))
+                            Text(
+                                name,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     val closeInteraction = remember { MutableInteractionSource() }
                     IconButton(
@@ -124,101 +154,128 @@ fun MediaInfoSheet(
                     }
                 }
 
-            var sectionIndex = 0
-            val overviewRows = buildList {
-                add(context.getString(R.string.media_label_file) to name)
-                add(context.getString(R.string.media_label_container) to info.container)
-                add(context.getString(R.string.media_label_duration) to fmtDuration(context, info.durationMs))
-                add(context.getString(R.string.media_label_size) to fmtSize(context, info.sizeBytes))
-                if (!cameraModel.isNullOrBlank()) {
-                    add(context.getString(R.string.media_label_camera) to cameraModel)
-                }
-            }
-            MediaSectionCard(
-                context.getString(R.string.media_section_overview),
-                overviewRows.toImmutableList(),
-                sectionIndex++,
-                reduceMotion
-            )
-
-            info.video?.let { v ->
-                val vCodec = MediaCapability.codecLabel(v.mime, v.codecTag)
-                    .ifBlank { context.getString(R.string.media_unknown) }
-                val videoRows = buildList {
-                    add(context.getString(R.string.media_label_codec) to "$vCodec ${v.profileName}".trim())
-                    add(
-                        context.getString(R.string.media_label_resolution) to (
-                            "${v.width}×${v.height}" +
-                                (if (v.rotation != 0) context.getString(R.string.media_container_rotation, v.rotation) else "")
-                            )
-                    )
-                    if (v.frameRate > 0) {
-                        add(context.getString(R.string.media_label_framerate) to "%.2f fps".format(v.frameRate))
+            val cards = buildList<@Composable (Int) -> Unit> {
+                val overviewRows = buildList {
+                    add(context.getString(R.string.media_label_file) to name)
+                    add(context.getString(R.string.media_label_container) to info.container)
+                    add(context.getString(R.string.media_label_duration) to fmtDuration(context, info.durationMs))
+                    add(context.getString(R.string.media_label_size) to fmtSize(context, info.sizeBytes))
+                    if (!cameraModel.isNullOrBlank()) {
+                        add(context.getString(R.string.media_label_camera) to cameraModel)
                     }
-                    if (v.bitrate > 0) {
-                        add(context.getString(R.string.media_label_bitrate) to "${v.bitrate / 1000} kbps")
-                    }
-                    add(
-                        context.getString(R.string.media_label_bitdepth) to
-                            ("${v.bitDepth} bit" + if (v.hdr) " (HDR)" else "")
-                    )
-                    add(context.getString(R.string.media_label_colorspace) to colorText(context, v))
                 }
-                MediaSectionCard(
-                    context.getString(R.string.media_section_video),
-                    videoRows.toImmutableList(),
-                    sectionIndex++,
-                    reduceMotion
-                )
-            }
+                add { idx ->
+                    MediaSectionCard(
+                        context.getString(R.string.media_section_overview),
+                        overviewRows.toImmutableList(),
+                        idx,
+                        reduceMotion
+                    )
+                }
 
-            if (info.audioTracks.isNotEmpty()) {
-                val audioRows = buildList {
-                    info.audioTracks.forEachIndexed { index, a ->
-                        val aCodec = MediaCapability.codecLabel(a.mime, a.codecTag, a.pcmEncoding)
-                            .ifBlank { context.getString(R.string.media_audio) }
+                info.video?.let { v ->
+                    val vCodec = MediaCapability.codecLabel(v.mime, v.codecTag)
+                        .ifBlank { context.getString(R.string.media_unknown) }
+                    val videoRows = buildList {
+                        add(context.getString(R.string.media_label_codec) to "$vCodec ${v.profileName}".trim())
                         add(
-                            (if (info.audioTracks.size > 1) {
-                                context.getString(R.string.media_label_track_n, index + 1)
-                            } else {
-                                context.getString(R.string.media_label_codec)
-                            }) to
-                                (aCodec +
-                                    (if (a.channels > 0) " · ${channelTextOf(context, a)}" else ""))
+                            context.getString(R.string.media_label_resolution) to (
+                                "${v.width}×${v.height}" +
+                                    (if (v.rotation != 0) context.getString(R.string.media_container_rotation, v.rotation) else "")
+                                )
                         )
-                        if (a.sampleRate > 0) {
-                            add(context.getString(R.string.media_label_samplerate) to "${a.sampleRate} Hz")
+                        if (v.frameRate > 0) {
+                            add(context.getString(R.string.media_label_framerate) to "%.2f fps".format(v.frameRate))
                         }
-                        if (a.bitrate > 0) {
-                            add(context.getString(R.string.media_label_bitrate) to "${a.bitrate / 1000} kbps")
+                        if (v.bitrate > 0) {
+                            add(context.getString(R.string.media_label_bitrate) to "${v.bitrate / 1000} kbps")
                         }
+                        add(
+                            context.getString(R.string.media_label_bitdepth) to
+                                ("${v.bitDepth} bit" + if (v.hdr) " (HDR)" else "")
+                        )
+                        add(context.getString(R.string.media_label_colorspace) to colorText(context, v))
+                    }
+                    add { idx ->
+                        MediaSectionCard(
+                            context.getString(R.string.media_section_video),
+                            videoRows.toImmutableList(),
+                            idx,
+                            reduceMotion
+                        )
                     }
                 }
-                MediaSectionCard(
-                    context.getString(R.string.media_section_audio),
-                    audioRows.toImmutableList(),
-                    sectionIndex++,
-                    reduceMotion
-                )
-            }
 
-            val primaryDecoder = if (info.hasVideo) actualDecoder else (actualAudioDecoder ?: actualDecoder)
-            val decodeRows = buildList {
-                add(context.getString(R.string.media_label_decode_mode) to decodeModeText(context, decision, primaryDecoder))
-                add(
-                    context.getString(R.string.media_label_actual_decoder) to
-                        (primaryDecoder ?: context.getString(R.string.media_decoder_not_init))
-                )
-                if (info.hasVideo && !actualAudioDecoder.isNullOrBlank()) {
-                    add(context.getString(R.string.media_label_audio_decoder) to actualAudioDecoder)
+                if (info.audioTracks.isNotEmpty()) {
+                    val audioRows = buildList {
+                        info.audioTracks.forEachIndexed { index, a ->
+                            val aCodec = MediaCapability.codecLabel(a.mime, a.codecTag, a.pcmEncoding)
+                                .ifBlank { context.getString(R.string.media_audio) }
+                            add(
+                                (if (info.audioTracks.size > 1) {
+                                    context.getString(R.string.media_label_track_n, index + 1)
+                                } else {
+                                    context.getString(R.string.media_label_codec)
+                                }) to
+                                    (aCodec +
+                                        (if (a.channels > 0) " · ${channelTextOf(context, a)}" else ""))
+                            )
+                            if (a.sampleRate > 0) {
+                                add(context.getString(R.string.media_label_samplerate) to "${a.sampleRate} Hz")
+                            }
+                            if (a.bitrate > 0) {
+                                add(context.getString(R.string.media_label_bitrate) to "${a.bitrate / 1000} kbps")
+                            }
+                        }
+                    }
+                    add { idx ->
+                        MediaSectionCard(
+                            context.getString(R.string.media_section_audio),
+                            audioRows.toImmutableList(),
+                            idx,
+                            reduceMotion
+                        )
+                    }
+                }
+
+                val primaryDecoder = if (info.hasVideo) actualDecoder else (actualAudioDecoder ?: actualDecoder)
+                val decodeRows = buildList {
+                    add(context.getString(R.string.media_label_decode_mode) to decodeModeText(context, decision, primaryDecoder))
+                    add(
+                        context.getString(R.string.media_label_actual_decoder) to
+                            (primaryDecoder ?: context.getString(R.string.media_decoder_not_init))
+                    )
+                    if (info.hasVideo && !actualAudioDecoder.isNullOrBlank()) {
+                        add(context.getString(R.string.media_label_audio_decoder) to actualAudioDecoder)
+                    }
+                }
+                add { idx ->
+                    MediaSectionCard(
+                        context.getString(R.string.media_section_decode),
+                        decodeRows.toImmutableList(),
+                        idx,
+                        reduceMotion
+                    )
                 }
             }
-            MediaSectionCard(
-                context.getString(R.string.media_section_decode),
-                decodeRows.toImmutableList(),
-                sectionIndex,
-                reduceMotion
-            )
+
+            if (twoColumn && cards.size >= 2) {
+                val (leftCards, rightCards) = LandscapeLayoutPolicy.partitionTwoColumns(cards.mapIndexed { i, c -> i to c })
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(GalleryTokens.Spacing.Lg),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        leftCards.forEach { (idx, card) -> card(idx) }
+                    }
+                    Column(Modifier.weight(1f)) {
+                        rightCards.forEach { (idx, card) -> card(idx) }
+                    }
+                }
+            } else {
+                cards.forEachIndexed { idx, card -> card(idx) }
+            }
             }
         }
     }

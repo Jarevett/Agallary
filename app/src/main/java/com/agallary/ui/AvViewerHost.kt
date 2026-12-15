@@ -3,6 +3,7 @@ package com.agallary.ui
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Configuration
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -54,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -720,12 +723,19 @@ private fun VideoPreviewPage(
     onBack: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val cfg = LocalConfiguration.current
+    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        cfg.screenWidthDp > cfg.screenHeightDp
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val sysBars = WindowInsets.systemBars
     val cutouts = WindowInsets.displayCutout
-    val topInset = with(density) { maxOf(sysBars.getTop(density), cutouts.getTop(density)).toDp() }
-    val bottomInset = with(density) { maxOf(sysBars.getBottom(density), cutouts.getBottom(density)).toDp() }
+    val topInset = with(density) {
+        maxOf(if (isLandscape) 0 else sysBars.getTop(density), cutouts.getTop(density)).toDp()
+    }
+    val bottomInset = with(density) {
+        maxOf(if (isLandscape) 0 else sysBars.getBottom(density), cutouts.getBottom(density)).toDp()
+    }
     val startInset = with(density) { maxOf(cutouts.getLeft(density, layoutDirection), sysBars.getLeft(density, layoutDirection)).toDp() }
     val endInset = with(density) { maxOf(cutouts.getRight(density, layoutDirection), sysBars.getRight(density, layoutDirection)).toDp() }
 
@@ -743,68 +753,137 @@ private fun VideoPreviewPage(
             }
         }
         if (chromeVisible) {
-            Column(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .glassSurface(null, solidColor = scheme.surface, edge = GlassEdge.Bottom)
-                    .padding(top = topInset, start = startInset, end = endInset)
-            ) {
+            if (isLandscape) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 2.dp, end = 12.dp),
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = topInset + 10.dp, start = startInset + 14.dp, end = endInset + 14.dp)
+                        .height(40.dp)
+                        .glassSurface(null, shape = CircleShape, solidColor = scheme.surface.copy(alpha = 0.94f), edge = GlassEdge.Outline)
+                        .padding(start = 2.dp, end = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
-                        Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = scheme.onSurface)
+                    IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                        Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = scheme.onSurface, modifier = Modifier.size(20.dp))
                     }
                     Text(
                         name,
                         color = scheme.onSurface,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.widthIn(max = 220.dp)
                     )
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                    Spacer(Modifier.width(8.dp))
                     Text(container, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
-            }
 
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(start = 16.dp + startInset, end = 16.dp + endInset, bottom = 14.dp + bottomInset)
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-                    .glassSurface(
-                        state = null,
-                        shape = GalleryTokens.DockShape,
-                        solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
-                        edge = GlassEdge.Outline
-                    )
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 16.dp + startInset, end = 16.dp + endInset, bottom = 10.dp + bottomInset)
+                        .widthIn(max = 760.dp)
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .glassSurface(
+                            state = null,
+                            shape = CircleShape,
+                            solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
+                            edge = GlassEdge.Outline
+                        )
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text("00:00", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
-                    Box(
-                        Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(scheme.primary.copy(alpha = 0.22f)),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = scheme.onSurface, modifier = Modifier.size(28.dp))
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primary.copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = scheme.onSurface, modifier = Modifier.size(22.dp))
+                        }
+                        Text("00:00", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(scheme.onSurface.copy(alpha = 0.22f))
+                        )
+                        Text(formatPreviewDuration(durationMs), color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
                     }
-                    Text(formatPreviewDuration(durationMs), color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
+                }
+            } else {
+                Column(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .glassSurface(null, solidColor = scheme.surface, edge = GlassEdge.Bottom)
+                        .padding(top = topInset, start = startInset, end = endInset)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 2.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onBack) {
+                            Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = scheme.onSurface)
+                        }
+                        Text(
+                            name,
+                            color = scheme.onSurface,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(container, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                }
+
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 16.dp + startInset, end = 16.dp + endInset, bottom = 14.dp + bottomInset)
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .glassSurface(
+                            state = null,
+                            shape = GalleryTokens.DockShape,
+                            solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
+                            edge = GlassEdge.Outline
+                        )
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("00:00", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primary.copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = scheme.onSurface, modifier = Modifier.size(28.dp))
+                        }
+                        Text(formatPreviewDuration(durationMs), color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
+                    }
                 }
             }
         }
@@ -821,10 +900,19 @@ private fun AudioPreviewPage(
     onBack: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    val cfg = LocalConfiguration.current
+    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        cfg.screenWidthDp > cfg.screenHeightDp
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val sysBars = WindowInsets.systemBars
-    val topInset = with(density) { sysBars.getTop(density).toDp() }
-    val bottomInset = with(density) { sysBars.getBottom(density).toDp() }
+    val cutouts = WindowInsets.displayCutout
+    val topInset = with(density) {
+        maxOf(if (isLandscape) 0 else sysBars.getTop(density), cutouts.getTop(density)).toDp()
+    }
+    val bottomInset = with(density) { maxOf(sysBars.getBottom(density), cutouts.getBottom(density)).toDp() }
+    val startInset = with(density) { maxOf(cutouts.getLeft(density, layoutDirection), if (isLandscape) sysBars.getLeft(density, layoutDirection) else 0).toDp() }
+    val endInset = with(density) { maxOf(cutouts.getRight(density, layoutDirection), if (isLandscape) sysBars.getRight(density, layoutDirection) else 0).toDp() }
     val primaryGlow = scheme.primary.copy(alpha = 0.28f)
     val tertiaryGlow = scheme.tertiary.copy(alpha = 0.26f)
     val bgColor = scheme.background
@@ -854,83 +942,186 @@ private fun AudioPreviewPage(
                         }
                     }
             )
-            Box(
-                Modifier
-                    .align(Alignment.Center)
-                    .size(124.dp)
-                    .glassCard(CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    AppIcons.MusicNote,
-                    contentDescription = null,
-                    tint = scheme.primary,
-                    modifier = Modifier.size(54.dp)
-                )
+            if (isLandscape) {
+                Row(
+                    Modifier
+                        .align(Alignment.Center)
+                        .padding(start = 24.dp + startInset, end = 24.dp + endInset),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .size(116.dp)
+                            .glassCard(CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            AppIcons.MusicNote,
+                            contentDescription = null,
+                            tint = scheme.primary,
+                            modifier = Modifier.size(52.dp)
+                        )
+                    }
+                    Column(Modifier.widthIn(max = 320.dp)) {
+                        Text(
+                            name,
+                            color = scheme.onBackground,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(container, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            } else {
+                Box(
+                    Modifier
+                        .align(Alignment.Center)
+                        .size(124.dp)
+                        .glassCard(CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        AppIcons.MusicNote,
+                        contentDescription = null,
+                        tint = scheme.primary,
+                        modifier = Modifier.size(54.dp)
+                    )
+                }
             }
         }
         if (chromeVisible) {
-            Column(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .glassSurface(null, solidColor = scheme.surface, edge = GlassEdge.Bottom)
-                    .padding(top = topInset)
-            ) {
+            if (isLandscape) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 2.dp, end = 12.dp),
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = topInset + 10.dp, start = startInset + 14.dp, end = endInset + 14.dp)
+                        .height(40.dp)
+                        .glassSurface(null, shape = CircleShape, solidColor = scheme.surface.copy(alpha = 0.94f), edge = GlassEdge.Outline)
+                        .padding(start = 2.dp, end = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack) {
-                        Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = scheme.onSurface)
+                    IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                        Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = scheme.onSurface, modifier = Modifier.size(20.dp))
                     }
                     Text(
                         name,
                         color = scheme.onSurface,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.widthIn(max = 220.dp)
                     )
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                    Spacer(Modifier.width(8.dp))
                     Text(container, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                 }
-            }
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp + bottomInset)
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-                    .glassSurface(
-                        state = null,
-                        shape = GalleryTokens.DockShape,
-                        solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
-                        edge = GlassEdge.Outline
-                    )
-                    .padding(horizontal = 16.dp, vertical = 14.dp)
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 16.dp + startInset, end = 16.dp + endInset, bottom = 10.dp + bottomInset)
+                        .widthIn(max = 760.dp)
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .glassSurface(
+                            state = null,
+                            shape = CircleShape,
+                            solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
+                            edge = GlassEdge.Outline
+                        )
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text("00:00", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
-                    Box(
-                        Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(scheme.primary.copy(alpha = 0.22f)),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = scheme.onSurface, modifier = Modifier.size(28.dp))
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primary.copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = scheme.onSurface, modifier = Modifier.size(22.dp))
+                        }
+                        Text("00:00", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(scheme.onSurface.copy(alpha = 0.22f))
+                        )
+                        Text(formatPreviewDuration(durationMs), color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
                     }
-                    Text(formatPreviewDuration(durationMs), color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
+                }
+            } else {
+                Column(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .glassSurface(null, solidColor = scheme.surface, edge = GlassEdge.Bottom)
+                        .padding(top = topInset)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 2.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onBack) {
+                            Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = scheme.onSurface)
+                        }
+                        Text(
+                            name,
+                            color = scheme.onSurface,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(container, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                }
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 16.dp, end = 16.dp, bottom = 14.dp + bottomInset)
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                        .glassSurface(
+                            state = null,
+                            shape = GalleryTokens.DockShape,
+                            solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
+                            edge = GlassEdge.Outline
+                        )
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("00:00", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primary.copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = scheme.onSurface, modifier = Modifier.size(28.dp))
+                        }
+                        Text(formatPreviewDuration(durationMs), color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
+                    }
                 }
             }
         }

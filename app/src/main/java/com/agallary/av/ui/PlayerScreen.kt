@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,6 +41,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -1434,8 +1436,12 @@ fun PlayerScreen(
             }
         }
     }
-    // 视频锁屏/横屏/隐藏控件时始终沉浸全屏（铺满含刘海两端）；纯音频始终显示系统栏
-    ImmersiveMode(enabled = !isAudioOnly && (locked || !controlsVisible || isLandscape))
+    // 视频锁屏/横屏/隐藏控件时始终沉浸全屏（铺满含刘海两端）；纯音频仅横屏隐藏状态栏，竖屏保留系统栏
+    if (isAudioOnly) {
+        ImmersiveMode(enabled = isLandscape, types = WindowInsetsCompat.Type.statusBars())
+    } else {
+        ImmersiveMode(enabled = locked || !controlsVisible || isLandscape)
+    }
 
     val bookmarked = bookmarks.any { it.uri == bookmarkUriStr }
 
@@ -1454,9 +1460,10 @@ fun PlayerScreen(
 
     // 真实 Activity 方向下系统自动提供当前方向的刘海/系统栏安全边距，
     // 外层画布与顶/底栏背景铺满全屏（含刘海），仅内部控件避开安全区。
-    val fullScreenImmersive = !isAudioOnly && (isLandscape || locked)
-    val barTopInset = if (fullScreenImmersive) physCutoutTop else maxOf(physSysTop, physCutoutTop)
-    val barBottomInset = if (fullScreenImmersive) physCutoutBottom else maxOf(physSysBottom, physCutoutBottom)
+    val hideTopBar = isLandscape || (!isAudioOnly && locked)
+    val hideBottomBar = !isAudioOnly && (isLandscape || locked)
+    val barTopInset = if (hideTopBar) physCutoutTop else maxOf(physSysTop, physCutoutTop)
+    val barBottomInset = if (hideBottomBar) physCutoutBottom else maxOf(physSysBottom, physCutoutBottom)
     val barStartInset = maxOf(physCutoutLeft, if (isLandscape) physSysLeft else 0.dp)
     val barEndInset = maxOf(physCutoutRight, if (isLandscape) physSysRight else 0.dp)
 
@@ -1854,7 +1861,11 @@ fun PlayerScreen(
                             .padding(
                                 start = 20.dp + barStartInset,
                                 end = 20.dp + barEndInset,
-                                bottom = if (controlsVisible && !locked) 136.dp + barBottomInset else 24.dp + barBottomInset
+                                bottom = if (controlsVisible && !locked) {
+                                    (if (isLandscape) 70.dp else 136.dp) + barBottomInset
+                                } else {
+                                    24.dp + barBottomInset
+                                }
                             )
                             .clip(RoundedCornerShape(8.dp))
                             .background(Color.Black.copy(alpha = 0.62f))
@@ -1963,58 +1974,136 @@ fun PlayerScreen(
                             }
                         }
                 )
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.Center)
-                        .padding(bottom = 52.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Box(
+                if (isLandscape) {
+                    Row(
                         Modifier
-                            .size(156.dp)
-                            .graphicsLayer {
-                                scaleX = stageScale
-                                scaleY = stageScale
-                            }
-                            .pressScale(stageInteraction, pressed = 0.94f, enabled = !reduceMotion)
-                            .glassCard(CircleShape)
-                            .background(scheme.primaryContainer.copy(alpha = 0.26f), CircleShape)
-                            .clickable(
-                                interactionSource = stageInteraction,
-                                indication = null
-                            ) { showWaveform = !showWaveform },
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .align(Alignment.Center)
+                            .padding(
+                                start = 24.dp + barStartInset,
+                                end = 24.dp + barEndInset,
+                                top = 16.dp,
+                                bottom = 20.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
-                        AnimatedContent(
-                            targetState = showWaveform,
-                            transitionSpec = { Motion.fadeThrough() },
-                            label = "audioVisualMode"
-                        ) { wave ->
-                            if (wave) {
-                                Waveform(playing = isPlaying, color = scheme.primary)
-                            } else {
-                                Icon(
-                                    AppIcons.MusicNote,
-                                    contentDescription = "切换到波形",
-                                    tint = scheme.primary,
-                                    modifier = Modifier.size(72.dp)
-                                )
+                        Box(
+                            Modifier
+                                .size(116.dp)
+                                .graphicsLayer {
+                                    scaleX = stageScale
+                                    scaleY = stageScale
+                                }
+                                .pressScale(stageInteraction, pressed = 0.94f, enabled = !reduceMotion)
+                                .glassCard(CircleShape)
+                                .background(scheme.primaryContainer.copy(alpha = 0.26f), CircleShape)
+                                .clickable(
+                                    interactionSource = stageInteraction,
+                                    indication = null
+                                ) { showWaveform = !showWaveform },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AnimatedContent(
+                                targetState = showWaveform,
+                                transitionSpec = { Motion.fadeThrough() },
+                                label = "audioVisualMode"
+                            ) { wave ->
+                                if (wave) {
+                                    Waveform(playing = isPlaying, color = scheme.primary)
+                                } else {
+                                    Icon(
+                                        AppIcons.MusicNote,
+                                        contentDescription = "切换到波形",
+                                        tint = scheme.primary,
+                                        modifier = Modifier.size(54.dp)
+                                    )
+                                }
                             }
                         }
+                        Spacer(Modifier.width(24.dp))
+                        Column(
+                            Modifier.widthIn(max = 360.dp),
+                            horizontalAlignment = Alignment.Start
+                        ) {
+                            Text(
+                                text = displayName,
+                                color = scheme.onBackground,
+                                style = MaterialTheme.typography.titleMedium,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Start,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = AudioFormatFormatter.formatTopBadge(
+                                    info = effectiveInfo,
+                                    liveAudioTracks = liveAudioTracks,
+                                    displayName = displayName,
+                                    subtitleName = subtitleName,
+                                    isProvisional = isProvisional
+                                ).ifBlank { effectiveInfo.container },
+                                color = scheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    Spacer(Modifier.height(18.dp))
-                    Text(
-                        text = displayName,
-                        color = scheme.onBackground,
-                        style = MaterialTheme.typography.titleMedium,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
+                } else {
+                    Column(
+                        Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 32.dp)
-                    )
+                            .align(Alignment.Center)
+                            .padding(bottom = 52.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            Modifier
+                                .size(156.dp)
+                                .graphicsLayer {
+                                    scaleX = stageScale
+                                    scaleY = stageScale
+                                }
+                                .pressScale(stageInteraction, pressed = 0.94f, enabled = !reduceMotion)
+                                .glassCard(CircleShape)
+                                .background(scheme.primaryContainer.copy(alpha = 0.26f), CircleShape)
+                                .clickable(
+                                    interactionSource = stageInteraction,
+                                    indication = null
+                                ) { showWaveform = !showWaveform },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AnimatedContent(
+                                targetState = showWaveform,
+                                transitionSpec = { Motion.fadeThrough() },
+                                label = "audioVisualMode"
+                            ) { wave ->
+                                if (wave) {
+                                    Waveform(playing = isPlaying, color = scheme.primary)
+                                } else {
+                                    Icon(
+                                        AppIcons.MusicNote,
+                                        contentDescription = "切换到波形",
+                                        tint = scheme.primary,
+                                        modifier = Modifier.size(72.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(18.dp))
+                        Text(
+                            text = displayName,
+                            color = scheme.onBackground,
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 32.dp)
+                        )
+                    }
                 }
             }
         }
@@ -2070,7 +2159,7 @@ fun PlayerScreen(
                     .align(Alignment.TopStart)
                     .padding(
                         start = 14.dp + barStartInset,
-                        top = barTopInset + if (controlsVisible) 96.dp else 14.dp
+                        top = barTopInset + if (controlsVisible) (if (isLandscape) 58.dp else 96.dp) else 14.dp
                     )
             ) {
                 if (info.hasVideo) {
@@ -2175,7 +2264,152 @@ fun PlayerScreen(
             }
         }
 
-        // 顶部光学毛玻璃栏：缓慢非线性滑入/滑出，背景铺满全宽（含刘海区）并实时模糊背后画面
+        val topBadgeText = if (isAudioOnly) {
+            AudioFormatFormatter.formatTopBadge(
+                info = effectiveInfo,
+                liveAudioTracks = liveAudioTracks,
+                displayName = displayName,
+                subtitleName = subtitleName,
+                isProvisional = isProvisional
+            )
+        } else {
+            VideoBadgeFormatter.formatTopBadge(effectiveInfo, subtitleName)
+        }
+
+        @Composable
+        fun PlayerDecodeChip() {
+            Box {
+                Text(
+                    decodeLabel(
+                        context,
+                        decision,
+                        if (info.hasVideo) actualDecoder else actualAudioDecoder
+                    ),
+                    color = scheme.primary,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(GalleryTokens.Radius.Micro))
+                        .background(scheme.surfaceVariant.copy(alpha = 0.85f))
+                        .clickable { showDecodeMenu = true }
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+                com.agallary.ui.components.GlassDropdownMenu(
+                    expanded = showDecodeMenu,
+                    onDismissRequest = { showDecodeMenu = false }
+                ) {
+                    listOf(
+                        stringResource(com.agallary.R.string.media_decode_auto) to null,
+                        stringResource(com.agallary.R.string.media_decode_hw) to MediaCapability.Channel.HARDWARE,
+                        stringResource(com.agallary.R.string.media_decode_sw) to MediaCapability.Channel.SOFTWARE
+                    ).forEach { (label, channel) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                showDecodeMenu = false
+                                rebuild(channel, subtitleUri, subtitleName)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        @Composable
+        fun PlayerMoreMenuDropdown() {
+            com.agallary.ui.components.GlassDropdownMenu(
+                expanded = showMoreMenu,
+                onDismissRequest = { showMoreMenu = false }
+            ) {
+                if (!isHidden && !isTrash && onAddToLibrary != null) {
+                    DropdownMenuItem(
+                        text = { Text("加入媒体库") },
+                        onClick = {
+                            showMoreMenu = false
+                            onAddToLibrary()
+                        }
+                    )
+                }
+                if (!isHidden && !isTrash && onHideItem != null) {
+                    DropdownMenuItem(
+                        text = { Text("隐藏") },
+                        onClick = {
+                            showMoreMenu = false
+                            onHideItem()
+                        }
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("音轨") },
+                    onClick = {
+                        showMoreMenu = false
+                        showAudioSheet = true
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(if (subtitleName == null) "外挂字幕" else "更换字幕") },
+                    onClick = {
+                        showMoreMenu = false
+                        subtitlePicker.launch(arrayOf("*/*"))
+                    }
+                )
+                if (subtitleName != null) {
+                    DropdownMenuItem(
+                        text = { Text("关闭字幕") },
+                        onClick = {
+                            showMoreMenu = false
+                            rebuild(channelOverride, null, null)
+                        }
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("睡眠定时") },
+                    onClick = {
+                        showMoreMenu = false
+                        showSleepDialog = true
+                    }
+                )
+                if (!suppressHistory) {
+                    DropdownMenuItem(
+                        text = { Text("使用其它软件打开") },
+                        onClick = {
+                            showMoreMenu = false
+                            openWithOtherApp(context, uri)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("复制文件地址") },
+                        onClick = {
+                            showMoreMenu = false
+                            copyText(context, bookmarkUriStr)
+                        }
+                    )
+                }
+            }
+        }
+
+        fun togglePlayerBookmark() {
+            val wasBookmarked = bookmarked
+            vm.toggleBookmark(
+                Bookmark(
+                    uri = bookmarkUriStr,
+                    displayName = displayName,
+                    kind = if (info.hasVideo) "VIDEO" else "AUDIO",
+                    positionMs = player.currentPosition,
+                    durationMs = durationMs,
+                    sizeBytes = info.sizeBytes
+                ),
+                if (wasBookmarked) bookmarkUriStr else null
+            )
+            android.widget.Toast.makeText(
+                context,
+                if (wasBookmarked) "已取消书签" else "已添加书签",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        // 顶部光学毛玻璃栏：
+        // - 横屏：去掉全宽 2 行大顶栏模糊，拆为左上（返回+标题+格式/解码）与右上（快捷操作+更多）局部胶囊，避开刘海/挖孔安全区；
+        // - 竖屏：保持原有双行全宽毛玻璃顶栏。
         AnimatedVisibility(
             visible = !locked && controlsVisible && !inPip,
             enter = Motion.chromeTopEnter(),
@@ -2188,249 +2422,252 @@ fun PlayerScreen(
                 },
             label = "playerTopBar"
         ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .playerGlassSurface(
-                        haze = activePlayerHaze,
-                        shape = RectangleShape,
-                        solidColor = scheme.surface,
-                        edge = GlassEdge.Bottom,
-                        useVideoGlassBackdrop = useVideoGlassBackdrop,
-                        backdropState = videoBackdropState
-                    )
-                    .padding(top = barTopInset, start = barStartInset, end = barEndInset)
-            ) {
+            if (isLandscape) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = 2.dp, end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            AppIcons.ArrowBack,
-                            contentDescription = stringResource(com.agallary.R.string.cd_back),
-                            tint = scheme.onSurface
-                        )
-                    }
-                    Text(
-                        displayName,
-                        color = scheme.onSurface,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(start = 12.dp, end = 2.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(
+                            top = barTopInset + 10.dp,
+                            start = barStartInset + 14.dp,
+                            end = barEndInset + 14.dp
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
                         Modifier
-                            .weight(1f)
-                            .clickable { showStats = !showStats },
+                            .weight(1f, fill = false)
+                            .height(40.dp)
+                            .playerGlassSurface(
+                                haze = activePlayerHaze,
+                                shape = CircleShape,
+                                solidColor = scheme.surface.copy(alpha = 0.94f),
+                                edge = GlassEdge.Outline,
+                                useVideoGlassBackdrop = useVideoGlassBackdrop,
+                                backdropState = videoBackdropState
+                            )
+                            .padding(start = 2.dp, end = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val topBadgeText = if (isAudioOnly) {
-                            AudioFormatFormatter.formatTopBadge(
-                                info = effectiveInfo,
-                                liveAudioTracks = liveAudioTracks,
-                                displayName = displayName,
-                                subtitleName = subtitleName,
-                                isProvisional = isProvisional
+                        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                AppIcons.ArrowBack,
+                                contentDescription = stringResource(com.agallary.R.string.cd_back),
+                                tint = scheme.onSurface,
+                                modifier = Modifier.size(20.dp)
                             )
-                        } else {
-                            VideoBadgeFormatter.formatTopBadge(effectiveInfo, subtitleName)
                         }
+                        Text(
+                            displayName,
+                            color = scheme.onSurface,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 220.dp)
+                        )
                         if (topBadgeText.isNotEmpty()) {
+                            Spacer(Modifier.width(8.dp))
                             Text(
                                 text = topBadgeText,
                                 color = scheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Box {
-                            Text(
-                                decodeLabel(
-                                    context,
-                                    decision,
-                                    if (info.hasVideo) actualDecoder else actualAudioDecoder
-                                ),
-                                color = scheme.primary,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(GalleryTokens.Radius.Micro))
-                                    .background(scheme.surfaceVariant.copy(alpha = 0.85f))
-                                    .clickable { showDecodeMenu = true }
-                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    .widthIn(max = 120.dp)
+                                    .clickable { showStats = !showStats }
                             )
-                            com.agallary.ui.components.GlassDropdownMenu(
-                                expanded = showDecodeMenu,
-                                onDismissRequest = { showDecodeMenu = false }
-                            ) {
-                                listOf(
-                                    stringResource(com.agallary.R.string.media_decode_auto) to null,
-                                    stringResource(com.agallary.R.string.media_decode_hw) to MediaCapability.Channel.HARDWARE,
-                                    stringResource(com.agallary.R.string.media_decode_sw) to MediaCapability.Channel.SOFTWARE
-                                ).forEach { (label, channel) ->
-                                    DropdownMenuItem(
-                                        text = { Text(label) },
-                                        onClick = {
-                                            showDecodeMenu = false
-                                            rebuild(channel, subtitleUri, subtitleName)
-                                        }
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        PlayerDecodeChip()
+                    }
+
+                    Spacer(Modifier.width(10.dp))
+
+                    Row(
+                        Modifier
+                            .height(40.dp)
+                            .playerGlassSurface(
+                                haze = activePlayerHaze,
+                                shape = CircleShape,
+                                solidColor = scheme.surface.copy(alpha = 0.94f),
+                                edge = GlassEdge.Outline,
+                                useVideoGlassBackdrop = useVideoGlassBackdrop,
+                                backdropState = videoBackdropState
+                            )
+                            .padding(horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showShare) {
+                            IconButton(
+                                onClick = {
+                                    ShareUtil.share(
+                                        context, uri,
+                                        if (info.hasVideo) "video/*" else "audio/*",
+                                        displayName
                                     )
-                                }
+                                },
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = "分享", tint = scheme.onSurface, modifier = Modifier.size(19.dp))
                             }
                         }
-                    }
-                    if (showShare) {
-                        IconButton(onClick = {
-                            ShareUtil.share(
-                                context, uri,
-                                if (info.hasVideo) "video/*" else "audio/*",
-                                displayName
-                            )
-                        }) {
-                            Icon(Icons.Default.Share, contentDescription = "分享", tint = scheme.onSurface)
+                        if (showRestore) {
+                            IconButton(onClick = { onRestoreItem?.invoke() }, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    if (isTrash) AppIcons.RestoreFromTrash else AppIcons.Restore,
+                                    contentDescription = "恢复",
+                                    tint = scheme.primary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        } else if (showBookmark) {
+                            IconButton(onClick = { togglePlayerBookmark() }, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    if (bookmarked) AppIcons.Bookmark else AppIcons.BookmarkBorder,
+                                    contentDescription = if (bookmarked) "取消书签" else "添加书签",
+                                    tint = if (bookmarked) Color(0xFFFFC857) else scheme.onSurface,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = { showInfo = true }, modifier = Modifier.size(38.dp)) {
+                            Icon(Icons.Default.Info, contentDescription = "媒体信息", tint = scheme.onSurface, modifier = Modifier.size(19.dp))
+                        }
+                        if (info.hasVideo && !suppressHistory) {
+                            IconButton(onClick = { showDeleteDialog = true }, modifier = Modifier.size(38.dp)) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = stringResource(com.agallary.R.string.media_delete),
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                        Box {
+                            IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(38.dp)) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "更多", tint = scheme.onSurface, modifier = Modifier.size(19.dp))
+                            }
+                            PlayerMoreMenuDropdown()
                         }
                     }
-                    if (showRestore) {
-                        IconButton(onClick = { onRestoreItem?.invoke() }) {
+                }
+            } else {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .playerGlassSurface(
+                            haze = activePlayerHaze,
+                            shape = RectangleShape,
+                            solidColor = scheme.surface,
+                            edge = GlassEdge.Bottom,
+                            useVideoGlassBackdrop = useVideoGlassBackdrop,
+                            backdropState = videoBackdropState
+                        )
+                        .padding(top = barTopInset, start = barStartInset, end = barEndInset)
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 2.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onBack) {
                             Icon(
-                                if (isTrash) AppIcons.RestoreFromTrash else AppIcons.Restore,
-                                contentDescription = "恢复",
-                                tint = scheme.primary
-                            )
-                        }
-                    } else if (showBookmark) {
-                        IconButton(onClick = {
-                            val wasBookmarked = bookmarked
-                            vm.toggleBookmark(
-                                Bookmark(
-                                    uri = bookmarkUriStr,
-                                    displayName = displayName,
-                                    kind = if (info.hasVideo) "VIDEO" else "AUDIO",
-                                    positionMs = player.currentPosition,
-                                    durationMs = durationMs,
-                                    sizeBytes = info.sizeBytes
-                                ),
-                                if (wasBookmarked) bookmarkUriStr else null
-                            )
-                            android.widget.Toast.makeText(
-                                context,
-                                if (wasBookmarked) "已取消书签" else "已添加书签",
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
-                        }) {
-                            Icon(
-                                if (bookmarked) AppIcons.Bookmark else AppIcons.BookmarkBorder,
-                                contentDescription = if (bookmarked) "取消书签" else "添加书签",
-                                tint = if (bookmarked) Color(0xFFFFC857) else scheme.onSurface
-                            )
-                        }
-                    }
-                    IconButton(onClick = { showInfo = true }) {
-                        Icon(Icons.Default.Info, contentDescription = "媒体信息", tint = scheme.onSurface)
-                    }
-                    if (info.hasVideo && !suppressHistory) {
-                        IconButton(onClick = { showDeleteDialog = true }) {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = stringResource(com.agallary.R.string.media_delete),
+                                AppIcons.ArrowBack,
+                                contentDescription = stringResource(com.agallary.R.string.cd_back),
                                 tint = scheme.onSurface
                             )
                         }
+                        Text(
+                            displayName,
+                            color = scheme.onSurface,
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                    Box {
-                        IconButton(onClick = { showMoreMenu = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "更多", tint = scheme.onSurface)
-                        }
-                        com.agallary.ui.components.GlassDropdownMenu(
-                            expanded = showMoreMenu,
-                            onDismissRequest = { showMoreMenu = false }
+
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 2.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .clickable { showStats = !showStats },
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (!isHidden && !isTrash && onAddToLibrary != null) {
-                                DropdownMenuItem(
-                                    text = { Text("加入媒体库") },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        onAddToLibrary()
-                                    }
+                            if (topBadgeText.isNotEmpty()) {
+                                Text(
+                                    text = topBadgeText,
+                                    color = scheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            PlayerDecodeChip()
+                        }
+                        if (showShare) {
+                            IconButton(onClick = {
+                                ShareUtil.share(
+                                    context, uri,
+                                    if (info.hasVideo) "video/*" else "audio/*",
+                                    displayName
+                                )
+                            }) {
+                                Icon(Icons.Default.Share, contentDescription = "分享", tint = scheme.onSurface)
+                            }
+                        }
+                        if (showRestore) {
+                            IconButton(onClick = { onRestoreItem?.invoke() }) {
+                                Icon(
+                                    if (isTrash) AppIcons.RestoreFromTrash else AppIcons.Restore,
+                                    contentDescription = "恢复",
+                                    tint = scheme.primary
                                 )
                             }
-                            if (!isHidden && !isTrash && onHideItem != null) {
-                                DropdownMenuItem(
-                                    text = { Text("隐藏") },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        onHideItem()
-                                    }
+                        } else if (showBookmark) {
+                            IconButton(onClick = { togglePlayerBookmark() }) {
+                                Icon(
+                                    if (bookmarked) AppIcons.Bookmark else AppIcons.BookmarkBorder,
+                                    contentDescription = if (bookmarked) "取消书签" else "添加书签",
+                                    tint = if (bookmarked) Color(0xFFFFC857) else scheme.onSurface
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text("音轨") },
-                                onClick = {
-                                    showMoreMenu = false
-                                    showAudioSheet = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (subtitleName == null) "外挂字幕" else "更换字幕") },
-                                onClick = {
-                                    showMoreMenu = false
-                                    subtitlePicker.launch(arrayOf("*/*"))
-                                }
-                            )
-                            if (subtitleName != null) {
-                                DropdownMenuItem(
-                                    text = { Text("关闭字幕") },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        rebuild(channelOverride, null, null)
-                                    }
+                        }
+                        IconButton(onClick = { showInfo = true }) {
+                            Icon(Icons.Default.Info, contentDescription = "媒体信息", tint = scheme.onSurface)
+                        }
+                        if (info.hasVideo && !suppressHistory) {
+                            IconButton(onClick = { showDeleteDialog = true }) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = stringResource(com.agallary.R.string.media_delete),
+                                    tint = scheme.onSurface
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text("睡眠定时") },
-                                onClick = {
-                                    showMoreMenu = false
-                                    showSleepDialog = true
-                                }
-                            )
-                            if (!suppressHistory) {
-                                DropdownMenuItem(
-                                    text = { Text("使用其它软件打开") },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        openWithOtherApp(context, uri)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("复制文件地址") },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        copyText(context, bookmarkUriStr)
-                                    }
-                                )
+                        }
+                        Box {
+                            IconButton(onClick = { showMoreMenu = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "更多", tint = scheme.onSurface)
                             }
+                            PlayerMoreMenuDropdown()
                         }
                     }
                 }
             }
         }
 
-        // 底部悬浮毛玻璃胶囊 Dock：缓慢非线性上浮显现，统一 33dp 光学玻璃高光边缘
+        // 底部悬浮毛玻璃胶囊 Dock：横屏收紧为单行 50dp 紧凑胶囊（大幅减小视频垂直遮挡），竖屏保持双行 33dp 胶囊
         AnimatedVisibility(
             visible = !locked && controlsVisible && !inPip,
             enter = Motion.chromeBottomEnter(),
@@ -2444,168 +2681,163 @@ fun PlayerScreen(
                 .padding(
                     start = 16.dp + barStartInset,
                     end = 16.dp + barEndInset,
-                    bottom = 14.dp + barBottomInset
+                    bottom = (if (isLandscape) 10.dp else 14.dp) + barBottomInset
                 ),
             label = "playerBottomDock"
         ) {
-            // 将毛玻璃背景层与动态刷新的进度条 Column 拆成兄弟节点：
+            fun seekToFraction(fraction: Float) {
+                if (durationMs > 0) {
+                    val target = (fraction * durationMs).toLong()
+                    positionState.longValue = target
+                    lastKnownPositionMs = target
+                    pendingSeek = target
+                    hasPlaybackOrSeekProgress = true
+                    player.seekTo(target)
+                    extraPlayers.forEach { runCatching { it.seekTo(target) } }
+                    backdropRefreshToken++
+                }
+            }
+
+            fun seekDelta(deltaMs: Long) {
+                val target = (player.currentPosition + deltaMs).coerceAtLeast(0L)
+                lastKnownPositionMs = target
+                pendingSeek = target
+                hasPlaybackOrSeekProgress = true
+                player.seekTo(target)
+                extraPlayers.forEach { runCatching { it.seekTo(target) } }
+                backdropRefreshToken++
+            }
+
+            fun togglePlayPause() {
+                if (player.isPlaying) {
+                    player.pause()
+                } else {
+                    if (player.playbackState == Player.STATE_ENDED) {
+                        player.seekTo(0)
+                        extraPlayers.forEach { runCatching { it.seekTo(0) } }
+                    }
+                    player.play()
+                }
+            }
+
+            fun handleRotateClick() {
+                val useInViewRotateChip = isLargeScreen
+                if (useInViewRotateChip) {
+                    userRotationDeg += 90
+                    val norm = ((userRotationDeg % 360) + 360) % 360
+                    AppLog.i(
+                        "[Player] rotate_in_view_chip angle=$userRotationDeg normalized=$norm " +
+                            "screen=${configuration.screenWidthDp}x${configuration.screenHeightDp}dp " +
+                            "dvShader=$useDvGlShader hwDv=$useHwDvPipeline"
+                    )
+                } else if (!rotationPending) {
+                    rotationPending = true
+                    val target = PlayerOrientationLogic.toggleTargetOrientation(isLandscape)
+                    scope.launch {
+                        val snap = if (!reduceMotion) {
+                            if (useDvGlShader) dvViewRef?.captureFrameSnapshot()
+                            else playerViewRef?.captureFrameSnapshot(timeoutMs = 35L)
+                        } else null
+                        rotationSnapBmp?.let { prev ->
+                            if (prev !== snap && !prev.isRecycled) runCatching { prev.recycle() }
+                        }
+                        rotationSnapBmp = snap
+                        activity?.requestedOrientation = target
+                        playerOrientationOverridden = true
+                        AppLog.i(
+                            "[Player] rotate fromLandscape=$isLandscape targetOrientation=$target " +
+                                "snapshot=${snap != null} screen=${configuration.screenWidthDp}x${configuration.screenHeightDp}dp " +
+                                "dvShader=$useDvGlShader hwDv=$useHwDvPipeline"
+                        )
+                        delay(700L)
+                        if (rotationPending) {
+                            rotationPending = false
+                            if (!rotArcActive) {
+                                rotationSnapBmp?.let { if (!it.isRecycled) runCatching { it.recycle() } }
+                                rotationSnapBmp = null
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 将毛玻璃背景层与动态刷新的进度条拆成兄弟节点：
             // 音频/暂停态 500ms 进度刻度仅重绘文字与滑块，不触发毛玻璃层重新执行全宽 GPU 模糊。
-            Box(
-                Modifier
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth()
-            ) {
+            if (isLandscape) {
                 Box(
                     Modifier
-                        .matchParentSize()
-                        .playerGlassSurface(
-                            haze = activePlayerHaze,
-                            shape = GalleryTokens.DockShape,
-                            solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
-                            edge = GlassEdge.Outline,
-                            useVideoGlassBackdrop = useVideoGlassBackdrop,
-                            backdropState = videoBackdropState
-                        )
-                )
-                Column(
-                    Modifier
+                        .widthIn(max = 760.dp)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .height(50.dp)
                 ) {
-                    PlayerSeekBarRow(
-                        positionState = positionState,
-                        durationMs = durationMs,
-                        sleepLeftSec = sleepLeftSec,
-                        scheme = scheme,
-                        reduceMotion = reduceMotion,
-                        onSeekFraction = { fraction ->
-                            if (durationMs > 0) {
-                                val target = (fraction * durationMs).toLong()
-                                positionState.longValue = target
-                                lastKnownPositionMs = target
-                                pendingSeek = target
-                                hasPlaybackOrSeekProgress = true
-                                player.seekTo(target)
-                                extraPlayers.forEach { runCatching { it.seekTo(target) } }
-                                backdropRefreshToken++
-                            }
-                        }
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .playerGlassSurface(
+                                haze = activePlayerHaze,
+                                shape = CircleShape,
+                                solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
+                                edge = GlassEdge.Outline,
+                                useVideoGlassBackdrop = useVideoGlassBackdrop,
+                                backdropState = videoBackdropState
+                            )
                     )
-                    Spacer(Modifier.height(4.dp))
                     Row(
-                        Modifier.fillMaxWidth(),
+                        Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceEvenly
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (info.hasVideo) {
-                            val useInViewRotateChip = isLargeScreen
-                            RotateChip(
-                                isLandscape = isLandscape,
-                                inViewMode = useInViewRotateChip,
-                                userRotationDeg = normalizedUserRotation,
-                                reduceMotion = reduceMotion
-                            ) {
-                                if (useInViewRotateChip) {
-                                    userRotationDeg += 90
-                                    val norm = ((userRotationDeg % 360) + 360) % 360
-                                    AppLog.i(
-                                        "[Player] rotate_in_view_chip angle=$userRotationDeg normalized=$norm " +
-                                            "screen=${configuration.screenWidthDp}x${configuration.screenHeightDp}dp " +
-                                            "dvShader=$useDvGlShader hwDv=$useHwDvPipeline"
-                                    )
-                                } else if (!rotationPending) {
-                                    rotationPending = true
-                                    val target = PlayerOrientationLogic.toggleTargetOrientation(isLandscape)
-                                    scope.launch {
-                                        val snap = if (!reduceMotion) {
-                                            if (useDvGlShader) dvViewRef?.captureFrameSnapshot()
-                                            else playerViewRef?.captureFrameSnapshot(timeoutMs = 35L)
-                                        } else null
-                                        rotationSnapBmp?.let { prev ->
-                                            if (prev !== snap && !prev.isRecycled) runCatching { prev.recycle() }
-                                        }
-                                        rotationSnapBmp = snap
-                                        activity?.requestedOrientation = target
-                                        playerOrientationOverridden = true
-                                        AppLog.i(
-                                            "[Player] rotate fromLandscape=$isLandscape targetOrientation=$target " +
-                                                "snapshot=${snap != null} screen=${configuration.screenWidthDp}x${configuration.screenHeightDp}dp " +
-                                                "dvShader=$useDvGlShader hwDv=$useHwDvPipeline"
-                                        )
-                                        delay(700L)
-                                        if (rotationPending) {
-                                            rotationPending = false
-                                            if (!rotArcActive) {
-                                                rotationSnapBmp?.let { if (!it.isRecycled) runCatching { it.recycle() } }
-                                                rotationSnapBmp = null
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        val replayInteraction = remember { MutableInteractionSource() }
-                        IconButton(
-                            interactionSource = replayInteraction,
-                            modifier = Modifier.pressScale(replayInteraction, pressed = 0.90f, enabled = !reduceMotion),
-                            onClick = {
-                                val target = (player.currentPosition - 10_000).coerceAtLeast(0)
-                                lastKnownPositionMs = target
-                                pendingSeek = target
-                                hasPlaybackOrSeekProgress = true
-                                player.seekTo(target)
-                                extraPlayers.forEach { runCatching { it.seekTo(target) } }
-                                backdropRefreshToken++
-                            }
-                        ) {
-                            Icon(AppIcons.Replay10, contentDescription = "后退 10 秒", tint = scheme.onSurface)
-                        }
                         val playInteraction = remember { MutableInteractionSource() }
                         Box(
                             Modifier
-                                .size(48.dp)
+                                .size(36.dp)
                                 .pressScale(playInteraction, pressed = 0.90f, enabled = !reduceMotion)
                                 .clip(CircleShape)
                                 .background(scheme.primary.copy(alpha = 0.22f))
                                 .clickable(
                                     interactionSource = playInteraction,
                                     indication = null
-                                ) {
-                                    if (player.isPlaying) {
-                                        player.pause()
-                                    } else {
-                                        // 播到结尾后按播放键要从头放，否则画面停在最后一帧不动
-                                        if (player.playbackState == Player.STATE_ENDED) {
-                                            player.seekTo(0)
-                                            extraPlayers.forEach { runCatching { it.seekTo(0) } }
-                                        }
-                                        player.play()
-                                    }
-                                },
+                                ) { togglePlayPause() },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 if (isPlaying) AppIcons.Pause else Icons.Default.PlayArrow,
                                 contentDescription = if (isPlaying) "暂停" else "播放",
                                 tint = scheme.onSurface,
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
+                        val replayInteraction = remember { MutableInteractionSource() }
+                        IconButton(
+                            interactionSource = replayInteraction,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .pressScale(replayInteraction, pressed = 0.90f, enabled = !reduceMotion),
+                            onClick = { seekDelta(-10_000L) }
+                        ) {
+                            Icon(AppIcons.Replay10, contentDescription = "后退 10 秒", tint = scheme.onSurface, modifier = Modifier.size(20.dp))
+                        }
+                        PlayerSeekBarRow(
+                            positionState = positionState,
+                            durationMs = durationMs,
+                            sleepLeftSec = sleepLeftSec,
+                            scheme = scheme,
+                            reduceMotion = reduceMotion,
+                            modifier = Modifier.weight(1f),
+                            compact = true,
+                            onSeekFraction = ::seekToFraction
+                        )
                         val forwardInteraction = remember { MutableInteractionSource() }
                         IconButton(
                             interactionSource = forwardInteraction,
-                            modifier = Modifier.pressScale(forwardInteraction, pressed = 0.90f, enabled = !reduceMotion),
-                            onClick = {
-                                val target = player.currentPosition + 10_000
-                                lastKnownPositionMs = target
-                                pendingSeek = target
-                                hasPlaybackOrSeekProgress = true
-                                player.seekTo(target)
-                                extraPlayers.forEach { runCatching { it.seekTo(target) } }
-                                backdropRefreshToken++
-                            }
+                            modifier = Modifier
+                                .size(36.dp)
+                                .pressScale(forwardInteraction, pressed = 0.90f, enabled = !reduceMotion),
+                            onClick = { seekDelta(10_000L) }
                         ) {
-                            Icon(AppIcons.Forward10, contentDescription = "前进 10 秒", tint = scheme.onSurface)
+                            Icon(AppIcons.Forward10, contentDescription = "前进 10 秒", tint = scheme.onSurface, modifier = Modifier.size(20.dp))
                         }
                         SpeedChip(
                             current = speed,
@@ -2615,6 +2847,110 @@ fun PlayerScreen(
                         ) { newSpeed ->
                             speed = newSpeed
                             player.setPlaybackSpeed(newSpeed)
+                        }
+                        if (info.hasVideo) {
+                            RotateChip(
+                                isLandscape = isLandscape,
+                                inViewMode = isLargeScreen,
+                                userRotationDeg = normalizedUserRotation,
+                                reduceMotion = reduceMotion,
+                                compact = true,
+                                onClick = ::handleRotateClick
+                            )
+                        }
+                    }
+                }
+            } else {
+                Box(
+                    Modifier
+                        .widthIn(max = 520.dp)
+                        .fillMaxWidth()
+                ) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .playerGlassSurface(
+                                haze = activePlayerHaze,
+                                shape = GalleryTokens.DockShape,
+                                solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
+                                edge = GlassEdge.Outline,
+                                useVideoGlassBackdrop = useVideoGlassBackdrop,
+                                backdropState = videoBackdropState
+                            )
+                    )
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        PlayerSeekBarRow(
+                            positionState = positionState,
+                            durationMs = durationMs,
+                            sleepLeftSec = sleepLeftSec,
+                            scheme = scheme,
+                            reduceMotion = reduceMotion,
+                            onSeekFraction = ::seekToFraction
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            if (info.hasVideo) {
+                                RotateChip(
+                                    isLandscape = isLandscape,
+                                    inViewMode = isLargeScreen,
+                                    userRotationDeg = normalizedUserRotation,
+                                    reduceMotion = reduceMotion,
+                                    onClick = ::handleRotateClick
+                                )
+                            }
+                            val replayInteraction = remember { MutableInteractionSource() }
+                            IconButton(
+                                interactionSource = replayInteraction,
+                                modifier = Modifier.pressScale(replayInteraction, pressed = 0.90f, enabled = !reduceMotion),
+                                onClick = { seekDelta(-10_000L) }
+                            ) {
+                                Icon(AppIcons.Replay10, contentDescription = "后退 10 秒", tint = scheme.onSurface)
+                            }
+                            val playInteraction = remember { MutableInteractionSource() }
+                            Box(
+                                Modifier
+                                    .size(48.dp)
+                                    .pressScale(playInteraction, pressed = 0.90f, enabled = !reduceMotion)
+                                    .clip(CircleShape)
+                                    .background(scheme.primary.copy(alpha = 0.22f))
+                                    .clickable(
+                                        interactionSource = playInteraction,
+                                        indication = null
+                                    ) { togglePlayPause() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    if (isPlaying) AppIcons.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (isPlaying) "暂停" else "播放",
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                            val forwardInteraction = remember { MutableInteractionSource() }
+                            IconButton(
+                                interactionSource = forwardInteraction,
+                                modifier = Modifier.pressScale(forwardInteraction, pressed = 0.90f, enabled = !reduceMotion),
+                                onClick = { seekDelta(10_000L) }
+                            ) {
+                                Icon(AppIcons.Forward10, contentDescription = "前进 10 秒", tint = scheme.onSurface)
+                            }
+                            SpeedChip(
+                                current = speed,
+                                expanded = showSpeedMenu,
+                                onExpandedChange = { showSpeedMenu = it },
+                                reduceMotion = reduceMotion
+                            ) { newSpeed ->
+                                speed = newSpeed
+                                player.setPlaybackSpeed(newSpeed)
+                            }
                         }
                     }
                 }
@@ -2988,6 +3324,7 @@ private fun RotateChip(
     inViewMode: Boolean,
     userRotationDeg: Int,
     reduceMotion: Boolean,
+    compact: Boolean = false,
     onClick: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -3011,7 +3348,7 @@ private fun RotateChip(
         modifier = Modifier
             .semantics { contentDescription = desc }
             .pressScale(interaction, pressed = 0.92f, enabled = !reduceMotion)
-            .clip(GalleryTokens.ControlShape)
+            .clip(if (compact) CircleShape else GalleryTokens.ControlShape)
             .background(
                 if (active) scheme.primary.copy(alpha = 0.22f)
                 else scheme.surface.copy(alpha = 0.42f)
@@ -3021,7 +3358,7 @@ private fun RotateChip(
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 5.dp else 6.dp)
     ) {
         Icon(
             AppIcons.Rotate90DegreesCcw,
@@ -3029,13 +3366,15 @@ private fun RotateChip(
             tint = if (active) scheme.primary else scheme.onSurface,
             modifier = Modifier.size(14.dp)
         )
-        Text(
-            text = label,
-            color = if (active) scheme.primary else scheme.onSurface,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (!compact || inViewMode) {
+            Text(
+                text = label,
+                color = if (active) scheme.primary else scheme.onSurface,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -3101,6 +3440,8 @@ private fun PlayerSeekBarRow(
     sleepLeftSec: Long,
     scheme: androidx.compose.material3.ColorScheme,
     reduceMotion: Boolean,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false,
     onSeekFraction: (Float) -> Unit
 ) {
     val positionMs = positionState.longValue
@@ -3113,9 +3454,9 @@ private fun PlayerSeekBarRow(
         label = "seekThumbScale"
     )
     Row(
-        Modifier.fillMaxWidth(),
+        modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
     ) {
         Text(
             fmt(positionMs),
@@ -3675,7 +4016,7 @@ private fun PlayerVideoGlassMenuOverlay(
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val marginPx = with(density) { 10.dp.roundToPx() }
     val gapPx = with(density) { 6.dp.roundToPx() }
-    val landscapeBottomSafePx = with(density) { 88.dp.roundToPx() }
+    val landscapeBottomSafePx = with(density) { 68.dp.roundToPx() }
     val anchorCenterXApprox = run {
         val local = shown.anchorInHost
         when {

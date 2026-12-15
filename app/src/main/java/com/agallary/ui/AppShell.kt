@@ -2,6 +2,7 @@ package com.agallary.ui
 
 import android.app.Activity
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
@@ -15,12 +16,28 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -63,10 +80,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -594,6 +614,13 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
         else -> null
     }
     val baseRoute = stack.lastOrNull { it !is Route.Viewer && it !is Route.PhotoEditor } ?: Route.Home
+    val cfg = LocalConfiguration.current
+    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        cfg.screenWidthDp > cfg.screenHeightDp
+    ImmersiveMode(
+        enabled = isLandscape && baseRoute is Route.Home,
+        types = WindowInsetsCompat.Type.statusBars()
+    )
     val avVm: com.agallary.av.ui.AppViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     // 1.6.1 Req #1/#2/#7：按目标路由实例/令牌绑定 settled 状态，彻底杜绝返回 Home 后再次 push
     // Settings / Album / Hidden 时沿用上一页的 stale settled=true 导致首帧 Home 与新页同时 alpha=0 闪黑！
@@ -1198,6 +1225,10 @@ private fun HomeScaffold(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val cfg = LocalConfiguration.current
+    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        cfg.screenWidthDp > cfg.screenHeightDp
+    val glassSpec = LocalGlass.current
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     val albums by vm.albums.collectAsStateWithLifecycle()
     val folders by vm.folders.collectAsStateWithLifecycle()
@@ -1266,6 +1297,10 @@ private fun HomeScaffold(
         )
     }
 
+    val landscapeTopInsets = WindowInsets.displayCutout
+        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
+        .union(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+
     GlassScaffold(
         topBar = {
             androidx.compose.animation.AnimatedContent(
@@ -1276,23 +1311,34 @@ private fun HomeScaffold(
                 if (selecting) {
                     val isLibMode = librarySelection.active
                     val activeCount = if (isLibMode) librarySelection.count else selection.count
-                    TopAppBar(
-                        colors = glassBarColors(MaterialTheme.colorScheme.surface),
-                        navigationIcon = {
+                    if (isLandscape) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .then(if (!glassSpec.isGlass) Modifier.background(MaterialTheme.colorScheme.surface) else Modifier)
+                                .windowInsetsPadding(landscapeTopInsets)
+                                .height(46.dp)
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             TextButton(onClick = {
                                 if (isLibMode) librarySelection.clear() else selection.clear()
                             }) { Text(stringResource(R.string.action_cancel)) }
-                        },
-                        title = {
-                            androidx.compose.animation.AnimatedContent(
-                                targetState = activeCount,
-                                transitionSpec = {
-                                    Motion.titleSwap(up = targetState > initialState) using null
-                                },
-                                label = "selCount"
-                            ) { n -> Text(stringResource(R.string.selected_count, n), style = MaterialTheme.typography.titleLarge.tabular()) }
-                        },
-                        actions = {
+                            Spacer(Modifier.width(4.dp))
+                            Box(Modifier.weight(1f)) {
+                                androidx.compose.animation.AnimatedContent(
+                                    targetState = activeCount,
+                                    transitionSpec = {
+                                        Motion.titleSwap(up = targetState > initialState) using null
+                                    },
+                                    label = "selCount"
+                                ) { n ->
+                                    Text(
+                                        stringResource(R.string.selected_count, n),
+                                        style = MaterialTheme.typography.titleMedium.tabular()
+                                    )
+                                }
+                            }
                             if (isLibMode) {
                                 if (librarySelection.onlyAlbums && librarySelection.count == 1) {
                                     TactileIconButton(onClick = {
@@ -1322,7 +1368,108 @@ private fun HomeScaffold(
                                 }) { Text(stringResource(R.string.action_select_all)) }
                             }
                         }
-                    )
+                    } else {
+                        TopAppBar(
+                            colors = glassBarColors(MaterialTheme.colorScheme.surface),
+                            navigationIcon = {
+                                TextButton(onClick = {
+                                    if (isLibMode) librarySelection.clear() else selection.clear()
+                                }) { Text(stringResource(R.string.action_cancel)) }
+                            },
+                            title = {
+                                androidx.compose.animation.AnimatedContent(
+                                    targetState = activeCount,
+                                    transitionSpec = {
+                                        Motion.titleSwap(up = targetState > initialState) using null
+                                    },
+                                    label = "selCount"
+                                ) { n -> Text(stringResource(R.string.selected_count, n), style = MaterialTheme.typography.titleLarge.tabular()) }
+                            },
+                            actions = {
+                                if (isLibMode) {
+                                    if (librarySelection.onlyAlbums && librarySelection.count == 1) {
+                                        TactileIconButton(onClick = {
+                                            librarySelection.albums.firstOrNull()?.let(onLibraryRenameAlbum)
+                                        }) {
+                                            Icon(Icons.Outlined.Edit, contentDescription = stringResource(R.string.action_rename))
+                                        }
+                                    }
+                                    LibraryRangeSelectButton(librarySelection)
+                                } else {
+                                    if (tab == 0 || tab == 2) {
+                                        RangeSelectButton(selection)
+                                    }
+                                    TextButton(onClick = {
+                                        when (tab) {
+                                            0 -> scope.launch {
+                                                val all = vm.timelineAll()
+                                                if (all.isNotEmpty()) selection.selectAll(all)
+                                                AppLog.i("[Select] 全选时间轴 ${all.size} 项")
+                                            }
+                                            2 -> scope.launch {
+                                                val all = vm.audioAll()
+                                                if (all.isNotEmpty()) selection.selectAll(all)
+                                                AppLog.i("[Select] 全选音频 ${all.size} 项")
+                                            }
+                                        }
+                                    }) { Text(stringResource(R.string.action_select_all)) }
+                                }
+                            }
+                        )
+                    }
+                } else if (isLandscape) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .then(if (!glassSpec.isGlass) Modifier.background(MaterialTheme.colorScheme.background) else Modifier)
+                            .windowInsetsPadding(landscapeTopInsets)
+                            .height(46.dp)
+                            .padding(start = 14.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.weight(1f)) {
+                            HomeTitle(
+                                vm = vm,
+                                tab = tab,
+                                compactInline = true,
+                                onSecretHiddenEntry = onOpenHidden
+                            )
+                        }
+                        if (historyEnabled) {
+                            TactileIconButton(onClick = onOpenHistory) {
+                                Icon(AppIcons.History, contentDescription = stringResource(R.string.cd_recent_opened))
+                            }
+                        }
+                        TactileIconButton(onClick = onOpenSearch) {
+                            Icon(Icons.Default.Search, contentDescription = stringResource(R.string.cd_search))
+                        }
+                        Box {
+                            TactileIconButton(onClick = { menuOpen = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.cd_more))
+                            }
+                            GlassDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+                                    text = { Text(stringResource(R.string.menu_trash), style = MaterialTheme.typography.bodyMedium) },
+                                    onClick = { menuOpen = false; onOpenTrash() }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.Settings, null) },
+                                    text = { Text(stringResource(R.string.menu_settings), style = MaterialTheme.typography.bodyMedium) },
+                                    onClick = { menuOpen = false; onOpenSettings() }
+                                )
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.Refresh, null) },
+                                    text = { Text(stringResource(R.string.menu_refresh_library), style = MaterialTheme.typography.bodyMedium) },
+                                    onClick = {
+                                        menuOpen = false
+                                        vm.refresh()
+                                        Toast.makeText(context, context.getString(R.string.toast_refreshing), Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                            }
+                        }
+                    }
                 } else {
                     TopAppBar(
                         colors = glassBarColors(),
@@ -1513,6 +1660,21 @@ private fun HomeScaffold(
                 value = 1
             }
         }
+        val dir = LocalLayoutDirection.current
+        val cutoutPads = if (isLandscape) {
+            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal).asPaddingValues()
+        } else {
+            PaddingValues(0.dp)
+        }
+        val cutoutStart = cutoutPads.calculateStartPadding(dir)
+        val cutoutEnd = cutoutPads.calculateEndPadding(dir)
+        fun PaddingValues.withCutout(horizontal: Dp = 0.dp, top: Dp = 0.dp, bottom: Dp = 0.dp): PaddingValues =
+            PaddingValues(
+                start = calculateStartPadding(dir) + cutoutStart + horizontal,
+                end = calculateEndPadding(dir) + cutoutEnd + horizontal,
+                top = calculateTopPadding() + top,
+                bottom = calculateBottomPadding() + bottom
+            )
         Box(Modifier.fillMaxSize()) {
             HorizontalPager(
                 state = homePagerState,
@@ -1528,7 +1690,7 @@ private fun HomeScaffold(
                         onOpen = onOpenViewer,
                         onOpenIndexed = onOpenIndexedStable,
                         gridState = timelineGridState,
-                        contentPadding = padding.plus(horizontal = 2.dp, top = 2.dp + banner, bottom = 8.dp),
+                        contentPadding = padding.withCutout(horizontal = 2.dp, top = 2.dp + banner, bottom = 8.dp),
                         onPinchingChange = onPinchingChangeStable,
                         isOccluded = isViewerOpen
                     )
@@ -1541,13 +1703,13 @@ private fun HomeScaffold(
                         onCreateAlbum = onCreateAlbumStable,
                         onOpenSmartAlbum = onOpenSmartAlbum,
                         onPinchingChange = onPinchingChangeStable,
-                        contentPadding = padding.plus(horizontal = 16.dp, top = 8.dp + banner, bottom = 16.dp)
+                        contentPadding = padding.withCutout(horizontal = 16.dp, top = 8.dp + banner, bottom = 16.dp)
                     )
                     else -> AudioScreen(
                         vm = vm,
                         selection = selection,
                         onOpen = onOpenViewer,
-                        contentPadding = padding.plus(top = 4.dp + banner, bottom = 12.dp)
+                        contentPadding = padding.withCutout(top = 4.dp + banner, bottom = 12.dp)
                     )
                 }
             }
@@ -1555,7 +1717,11 @@ private fun HomeScaffold(
                 Row(
                     Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = padding.calculateTopPadding() + 6.dp, start = 16.dp, end = 16.dp)
+                        .padding(
+                            top = padding.calculateTopPadding() + 6.dp,
+                            start = cutoutStart + 16.dp,
+                            end = cutoutEnd + 16.dp
+                        )
                         .fillMaxWidth()
                         .glassPill(GalleryTokens.CardShape)
                         .padding(start = 16.dp, end = 6.dp),
@@ -1593,6 +1759,7 @@ private fun HomeScaffold(
 private fun HomeTitle(
     vm: GalleryViewModel,
     tab: Int,
+    compactInline: Boolean = false,
     onSecretHiddenEntry: () -> Unit
 ) {
     val t0 = stringResource(R.string.nav_timeline)
@@ -1640,14 +1807,36 @@ private fun HomeTitle(
             }
         } else Modifier
 
-        Column(titleModifier) {
-            Text(titles.getOrElse(t) { t0 }, style = MaterialTheme.typography.headlineSmall)
-            if (sub != null) {
+        if (compactInline) {
+            Row(
+                titleModifier,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    sub,
-                    style = MaterialTheme.typography.labelMedium.tabular(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    titles.getOrElse(t) { t0 },
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1
                 )
+                if (sub != null) {
+                    Text(
+                        sub,
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+        } else {
+            Column(titleModifier) {
+                Text(titles.getOrElse(t) { t0 }, style = MaterialTheme.typography.headlineSmall)
+                if (sub != null) {
+                    Text(
+                        sub,
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

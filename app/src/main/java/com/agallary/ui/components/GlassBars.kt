@@ -1,5 +1,6 @@
 package com.agallary.ui.components
 
+import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -23,15 +24,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +66,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -112,7 +121,71 @@ fun GlassNavBar(
 ) {
     val spec = LocalGlass.current
     val scheme = MaterialTheme.colorScheme
+    val cfg = LocalConfiguration.current
+    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        cfg.screenWidthDp > cfg.screenHeightDp
+    val safeBottomAndHorizontalInsets = WindowInsets.navigationBars.union(
+        WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+    )
+
     if (!spec.isGlass) {
+        if (isLandscape) {
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider(thickness = 0.75.dp, color = spec.solidBorder)
+                Surface(color = scheme.surface, tonalElevation = 0.dp) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .windowInsetsPadding(safeBottomAndHorizontalInsets)
+                            .height(50.dp)
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items.forEachIndexed { i, item ->
+                            val isSel = selected == i
+                            val source = remember { MutableInteractionSource() }
+                            Row(
+                                Modifier
+                                    .widthIn(max = 180.dp)
+                                    .weight(1f)
+                                    .height(38.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isSel) scheme.primaryContainer else Color.Transparent, CircleShape)
+                                    .pressScale(source, 0.94f, enabled = !spec.reduceMotion)
+                                    .clickable(
+                                        interactionSource = source,
+                                        indication = null,
+                                        role = Role.Tab
+                                    ) { if (isSel) onReselect(i) else onSelect(i) },
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Crossfade(isSel, animationSpec = Motion.standard(Motion.MICRO), label = "solidNavIcon") { s ->
+                                    Icon(
+                                        if (s) item.selectedIcon else item.icon,
+                                        contentDescription = null,
+                                        tint = if (isSel) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    item.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (isSel) scheme.primary else scheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
         val navColors = NavigationBarItemDefaults.colors(
             selectedIconColor = scheme.onPrimaryContainer,
             selectedTextColor = scheme.primary,
@@ -141,21 +214,37 @@ fun GlassNavBar(
         return
     }
 
+    val dockHeight = if (isLandscape) 46.dp else 66.dp
+    val pillHeight = if (isLandscape) 36.dp else 54.dp
+    val dockMaxWidth = if (isLandscape) 430.dp else 520.dp
+    val dockShape = if (isLandscape) CircleShape else DockShape
+    val activeShape = if (isLandscape) CircleShape else ActivePillShape
+
     Box(
         Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, bottom = 12.dp),
+            .then(
+                if (isLandscape) {
+                    Modifier.windowInsetsPadding(safeBottomAndHorizontalInsets)
+                } else {
+                    Modifier.navigationBarsPadding()
+                }
+            )
+            .padding(
+                start = if (isLandscape) 16.dp else 18.dp,
+                end = if (isLandscape) 16.dp else 18.dp,
+                bottom = if (isLandscape) 8.dp else 12.dp
+            ),
         contentAlignment = Alignment.Center
     ) {
         Box(
             Modifier
-                .widthIn(max = 520.dp)
+                .widthIn(max = dockMaxWidth)
                 .fillMaxWidth()
-                .height(66.dp)
-                .glassSurface(LocalHazeState.current, DockShape)
+                .height(dockHeight)
+                .glassSurface(LocalHazeState.current, dockShape)
         ) {
-            BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 6.dp)) {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = if (isLandscape) 5.dp else 6.dp)) {
             val itemW = maxWidth / items.size
             val animatedX by animateDpAsState(
                 targetValue = itemW * selected,
@@ -189,10 +278,10 @@ fun GlassNavBar(
                     }
                     .align(Alignment.CenterStart)
                     .width(itemW - 6.dp)
-                    .height(54.dp)
-                    .clip(ActivePillShape)
-                    .background(pillBrush, ActivePillShape)
-                    .border(0.75.dp, pillRim, ActivePillShape)
+                    .height(pillHeight)
+                    .clip(activeShape)
+                    .background(pillBrush, activeShape)
+                    .border(0.75.dp, pillRim, activeShape)
             )
             Row(Modifier.fillMaxSize()) {
                 items.forEachIndexed { i, item ->
@@ -208,48 +297,94 @@ fun GlassNavBar(
                         animationSpec = if (spec.reduceMotion) Motion.standard(Motion.REDUCE) else Motion.gentleSpring(),
                         label = "navScale"
                     )
-                    Column(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .pressScale(source, 0.91f, enabled = !spec.reduceMotion)
-                            .clickable(
-                                interactionSource = source,
-                                indication = null,
-                                role = Role.Tab
-                            ) { if (isSel) onReselect(i) else onSelect(i) },
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Box(
-                            Modifier.graphicsLayer {
-                                scaleX = iconScale
-                                scaleY = iconScale
-                            }
+                    if (isLandscape) {
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .pressScale(source, 0.92f, enabled = !spec.reduceMotion)
+                                .clickable(
+                                    interactionSource = source,
+                                    indication = null,
+                                    role = Role.Tab
+                                ) { if (isSel) onReselect(i) else onSelect(i) },
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Crossfade(
-                                targetState = isSel,
-                                animationSpec = Motion.standard(if (spec.reduceMotion) Motion.REDUCE else Motion.MICRO),
-                                label = "navIcon"
-                            ) { s ->
-                                Icon(
-                                    if (s) item.selectedIcon else item.icon,
-                                    contentDescription = null,
-                                    tint = contentColor,
-                                    modifier = Modifier.size(23.dp)
-                                )
+                            Box(
+                                Modifier.graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                }
+                            ) {
+                                Crossfade(
+                                    targetState = isSel,
+                                    animationSpec = Motion.standard(if (spec.reduceMotion) Motion.REDUCE else Motion.MICRO),
+                                    label = "navIcon"
+                                ) { s ->
+                                    Icon(
+                                        if (s) item.selectedIcon else item.icon,
+                                        contentDescription = null,
+                                        tint = contentColor,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                item.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = contentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            item.label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium
-                            ),
-                            color = contentColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    } else {
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .pressScale(source, 0.91f, enabled = !spec.reduceMotion)
+                                .clickable(
+                                    interactionSource = source,
+                                    indication = null,
+                                    role = Role.Tab
+                                ) { if (isSel) onReselect(i) else onSelect(i) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Box(
+                                Modifier.graphicsLayer {
+                                    scaleX = iconScale
+                                    scaleY = iconScale
+                                }
+                            ) {
+                                Crossfade(
+                                    targetState = isSel,
+                                    animationSpec = Motion.standard(if (spec.reduceMotion) Motion.REDUCE else Motion.MICRO),
+                                    label = "navIcon"
+                                ) { s ->
+                                    Icon(
+                                        if (s) item.selectedIcon else item.icon,
+                                        contentDescription = null,
+                                        tint = contentColor,
+                                        modifier = Modifier.size(23.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                item.label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium
+                                ),
+                                color = contentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -260,20 +395,43 @@ fun GlassNavBar(
 
 /**
  * 多选操作条（时间流、媒体库、文件夹、搜索、回收站、隐藏媒体共用）。
- * - 毛玻璃：与导航完全统一的 66dp 悬浮光学玻璃胶囊；
+ * - 毛玻璃：竖屏 66dp 悬浮光学玻璃胶囊，横屏收窄为 48dp 紧凑单行胶囊；
  * - 纯色：简洁贴底表面 + 顶部微分割线。触控目标 ≥ 48dp。
  */
 @Composable
 fun GlassActionBar(actions: ImmutableList<BarAction>) {
     val spec = LocalGlass.current
     val scheme = MaterialTheme.colorScheme
+    val cfg = LocalConfiguration.current
+    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+        cfg.screenWidthDp > cfg.screenHeightDp
     val compactActions = actions.size >= 6
+    val safeBottomAndHorizontalInsets = WindowInsets.navigationBars.union(
+        WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+    )
+
     if (!spec.isGlass) {
         Column(Modifier.fillMaxWidth()) {
             HorizontalDivider(thickness = 0.75.dp, color = spec.solidBorder)
             Surface(color = scheme.surface, tonalElevation = 0.dp) {
-                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 4.dp)) {
-                    actions.forEach { ActionItem(it, Modifier.weight(1f).height(58.dp), pressable = !spec.reduceMotion, compact = compactActions) }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isLandscape) Modifier.windowInsetsPadding(safeBottomAndHorizontalInsets)
+                            else Modifier.navigationBarsPadding()
+                        )
+                        .padding(vertical = if (isLandscape) 2.dp else 4.dp)
+                ) {
+                    actions.forEach {
+                        ActionItem(
+                            action = it,
+                            modifier = Modifier.weight(1f).height(if (isLandscape) 48.dp else 58.dp),
+                            pressable = !spec.reduceMotion,
+                            compact = compactActions,
+                            horizontal = isLandscape
+                        )
+                    }
                 }
             }
         }
@@ -282,54 +440,96 @@ fun GlassActionBar(actions: ImmutableList<BarAction>) {
     Box(
         Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(start = if (compactActions) 10.dp else 18.dp, end = if (compactActions) 10.dp else 18.dp, bottom = 12.dp),
+            .then(
+                if (isLandscape) Modifier.windowInsetsPadding(safeBottomAndHorizontalInsets)
+                else Modifier.navigationBarsPadding()
+            )
+            .padding(
+                start = if (compactActions) 10.dp else 18.dp,
+                end = if (compactActions) 10.dp else 18.dp,
+                bottom = if (isLandscape) 8.dp else 12.dp
+            ),
         contentAlignment = Alignment.Center
     ) {
         Box(
             Modifier
-                .widthIn(max = 560.dp)
+                .widthIn(max = if (isLandscape && compactActions) 660.dp else 560.dp)
                 .fillMaxWidth()
-                .height(66.dp)
-                .glassSurface(LocalHazeState.current, DockShape)
+                .height(if (isLandscape) 48.dp else 66.dp)
+                .glassSurface(LocalHazeState.current, if (isLandscape) CircleShape else DockShape)
         ) {
             Row(
-                Modifier.fillMaxSize().padding(horizontal = if (compactActions) 4.dp else 8.dp),
+                Modifier.fillMaxSize().padding(horizontal = if (compactActions) 6.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                actions.forEach { ActionItem(it, Modifier.weight(1f).fillMaxHeight(), pressable = !spec.reduceMotion, compact = compactActions) }
+                actions.forEach {
+                    ActionItem(
+                        action = it,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        pressable = !spec.reduceMotion,
+                        compact = compactActions,
+                        horizontal = isLandscape
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ActionItem(action: BarAction, modifier: Modifier, pressable: Boolean, compact: Boolean = false) {
+private fun ActionItem(
+    action: BarAction,
+    modifier: Modifier,
+    pressable: Boolean,
+    compact: Boolean = false,
+    horizontal: Boolean = false
+) {
     val scheme = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
     val tint = if (action.destructive) scheme.error else scheme.onSurface
-    Column(
-        modifier
-            .pressScale(source, 0.89f, enabled = pressable)
-            .clickable(
-                interactionSource = source,
-                indication = ripple(bounded = false, radius = 28.dp),
-                role = Role.Button,
-                onClick = action.onClick
-            ),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(if (compact) 20.dp else 22.dp))
-        Spacer(Modifier.height(3.dp))
-        Text(
-            action.label,
-            style = MaterialTheme.typography.labelSmall,
-            fontSize = if (compact) 10.sp else 11.sp,
-            color = if (action.destructive) scheme.error else scheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+    val labelColor = if (action.destructive) scheme.error else scheme.onSurfaceVariant
+    val clickMod = modifier
+        .pressScale(source, 0.89f, enabled = pressable)
+        .clickable(
+            interactionSource = source,
+            indication = ripple(bounded = false, radius = 28.dp),
+            role = Role.Button,
+            onClick = action.onClick
         )
+    if (horizontal) {
+        Row(
+            clickMod.padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(if (compact) 17.dp else 19.dp))
+            Spacer(Modifier.width(if (compact) 4.dp else 5.dp))
+            Text(
+                action.label,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = if (compact) 10.sp else 11.sp,
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    } else {
+        Column(
+            clickMod,
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(if (compact) 20.dp else 22.dp))
+            Spacer(Modifier.height(3.dp))
+            Text(
+                action.label,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = if (compact) 10.sp else 11.sp,
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
