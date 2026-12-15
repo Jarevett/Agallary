@@ -1999,6 +1999,7 @@ fun ViewerScreen(
     val glassSpec = LocalGlass.current
     val reduceMotion = glassSpec.reduceMotion
     val dismissProgress = remember(uri) { mutableFloatStateOf(0f) }
+    val predictiveBackProgress = com.agallary.ui.components.LocalPredictiveBackProgress.current
     val rawChromeGlassNeeded = isActivePage && glassSpec.isGlass && glassSpec.blurActive &&
         (chromeVisible || showMoreMenu)
     var keepViewerHaze by remember(uri) { mutableStateOf(rawChromeGlassNeeded) }
@@ -2322,7 +2323,10 @@ fun ViewerScreen(
             exit = Motion.chromeTopExit(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .graphicsLayer { alpha = (1f - dismissProgress.floatValue * 2.2f).coerceIn(0f, 1f) },
+                .graphicsLayer {
+                    val p = maxOf(dismissProgress.floatValue * 2.2f, predictiveBackProgress() * 1.4f)
+                    alpha = (1f - p).coerceIn(0f, 1f)
+                },
             label = "viewerTop"
         ) {
             if (isLandscape) {
@@ -2587,7 +2591,10 @@ fun ViewerScreen(
                     top = safeTopInset + 56.dp,
                     bottom = safeBottomInset + 12.dp
                 )
-                .graphicsLayer { alpha = (1f - dismissProgress.floatValue * 2.2f).coerceIn(0f, 1f) },
+                .graphicsLayer {
+                    val p = maxOf(dismissProgress.floatValue * 2.2f, predictiveBackProgress() * 1.4f)
+                    alpha = (1f - p).coerceIn(0f, 1f)
+                },
             label = "viewerLandscapeRail"
         ) {
             Box(
@@ -2678,7 +2685,10 @@ fun ViewerScreen(
                     end = if (compactDock) 10.dp else 18.dp,
                     bottom = 12.dp
                 )
-                .graphicsLayer { alpha = (1f - dismissProgress.floatValue * 2.2f).coerceIn(0f, 1f) },
+                .graphicsLayer {
+                    val p = maxOf(dismissProgress.floatValue * 2.2f, predictiveBackProgress() * 1.4f)
+                    alpha = (1f - p).coerceIn(0f, 1f)
+                },
             label = "viewerDock"
         ) {
             Box(

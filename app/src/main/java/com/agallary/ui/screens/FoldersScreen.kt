@@ -308,6 +308,7 @@ fun FolderDetailScreen(
             else vm.setFolderGridColumns(bucketId, cols)
         }
     )
+    androidx.activity.compose.BackHandler(enabled = selection.active) { selection.clear() }
 
     GlassScaffold(
         topBar = {

@@ -30,6 +30,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val pbCap = com.agallary.ui.components.PredictiveBackPolicy.capability(android.os.Build.VERSION.SDK_INT)
+        com.agallary.util.AppLog.i(
+            "[PredictiveBack] startup sdk=${pbCap.sdkInt} " +
+                "systemBackToHome=${pbCap.supportsSystemBackToHome} " +
+                "inAppPredictive=${pbCap.supportsInAppProgress} " +
+                "mode=${pbCap.mode.name}"
+        )
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
             window.colorMode = android.content.pm.ActivityInfo.COLOR_MODE_DEFAULT
             if (android.os.Build.VERSION.SDK_INT >= 35) {

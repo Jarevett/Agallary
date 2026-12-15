@@ -124,7 +124,11 @@ fun AvViewerHost(
     /** 编辑当前静态图片回调（2.3.0 路由到 PhotoEditorScreen） */
     onEditItem: ((MediaItem) -> Unit)? = null,
     /** AI 标签手动修改回调（2.4.0，Lite 版不触发） */
-    onAiTagsUpdated: ((Uri, Set<com.agallary.ai.AiTag>) -> Unit)? = null
+    onAiTagsUpdated: ((Uri, Set<com.agallary.ai.AiTag>) -> Unit)? = null,
+    /** 是否启用预测性返回手势（外部「打开方式」且返回即 finish Activity 时可交由系统接管） */
+    predictiveBackEnabled: Boolean = true,
+    /** 预测性返回进度（0f..1f），用于外层宿主同步显露底层页面 */
+    onPredictiveBackProgress: ((Float) -> Unit)? = null
 ) {
     if (items.isEmpty()) {
         LaunchedEffect(Unit) { onBack() }
@@ -161,6 +165,15 @@ fun AvViewerHost(
         val activeItem = items.getOrNull(pagerState.currentPage) ?: initialItem
         val backdropColor = if (activeItem?.isVideo == true) Color.Black else MaterialTheme.colorScheme.background
         CompositionLocalProvider(LocalSuppressHistory provides hidden) {
+            com.agallary.ui.components.PredictiveBackContainer(
+                enabled = predictiveBackEnabled,
+                onBack = onBack,
+                tag = "AvViewerHost",
+                style = com.agallary.ui.components.PredictiveBackStyle.VIEWER,
+                drawBackdropScrim = true,
+                scrimBaseColor = Color.Black,
+                onProgressChange = onPredictiveBackProgress
+            ) {
             Box(Modifier.fillMaxSize()) {
                 Box(
                     Modifier
@@ -209,6 +222,7 @@ fun AvViewerHost(
                     )
                 }
             }
+            }
         }
     }
 }
@@ -232,7 +246,9 @@ fun IndexedViewerHost(
     onHideItem: ((MediaItem) -> Unit)? = null,
     onDeletedItem: ((MediaItem) -> Unit)? = null,
     onEditItem: ((MediaItem) -> Unit)? = null,
-    onAiTagsUpdated: ((Uri, Set<com.agallary.ai.AiTag>) -> Unit)? = null
+    onAiTagsUpdated: ((Uri, Set<com.agallary.ai.AiTag>) -> Unit)? = null,
+    predictiveBackEnabled: Boolean = true,
+    onPredictiveBackProgress: ((Float) -> Unit)? = null
 ) {
     val avVm: AppViewModel = viewModel()
     var activeMediaIsHdr by remember(start.key) {
@@ -285,6 +301,15 @@ fun IndexedViewerHost(
 
         val activeItem = cache[pagerState.currentPage] ?: start
         val backdropColor = if (activeItem.isVideo) Color.Black else MaterialTheme.colorScheme.background
+        com.agallary.ui.components.PredictiveBackContainer(
+            enabled = predictiveBackEnabled,
+            onBack = onBack,
+            tag = "IndexedViewerHost",
+            style = com.agallary.ui.components.PredictiveBackStyle.VIEWER,
+            drawBackdropScrim = true,
+            scrimBaseColor = Color.Black,
+            onProgressChange = onPredictiveBackProgress
+        ) {
         Box(Modifier.fillMaxSize()) {
             Box(
                 Modifier
@@ -340,6 +365,7 @@ fun IndexedViewerHost(
                     )
                 }
             }
+        }
         }
     }
 }

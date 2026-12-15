@@ -1263,6 +1263,7 @@ fun AlbumDetailScreen(
             else vm.setAlbumGridColumns(albumId, cols)
         }
     )
+    androidx.activity.compose.BackHandler(enabled = selection.active) { selection.clear() }
 
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }

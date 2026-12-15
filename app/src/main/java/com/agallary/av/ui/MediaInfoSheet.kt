@@ -85,6 +85,13 @@ fun MediaInfoSheet(
         onDismissRequest = onDismiss,
         fullScreen = true
     ) {
+        com.agallary.ui.components.PredictiveBackContainer(
+            enabled = true,
+            onBack = onDismiss,
+            tag = "MediaInfoSheet",
+            style = com.agallary.ui.components.PredictiveBackStyle.SHEET,
+            drawBackdropScrim = false
+        ) {
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
@@ -277,6 +284,7 @@ fun MediaInfoSheet(
                 cards.forEachIndexed { idx, card -> card(idx) }
             }
             }
+        }
         }
     }
 }

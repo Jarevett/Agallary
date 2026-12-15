@@ -65,6 +65,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -206,8 +207,10 @@ private fun GalleryRootContent(vm: GalleryViewModel) {
             if (vm.finishOnIncomingBack) (context as? Activity)?.finish()
             vm.clearIncoming()
         }
-        BackHandler { leave() }
         val item = external
+        // 当从外部「打开方式」进入且返回会直接 finish Activity 时，不注册多余的 BackHandler，
+        // 让 Android 13+ 系统原生预测性返回上一应用/桌面动画自然生效。
+        BackHandler(enabled = !vm.finishOnIncomingBack && item == null) { leave() }
         if (item != null) {
             var editingExternal by remember(incoming) { mutableStateOf<MediaItem?>(null) }
             var externalEditGen by remember(incoming) { mutableIntStateOf(0) }
@@ -230,7 +233,8 @@ private fun GalleryRootContent(vm: GalleryViewModel) {
                         items = listOf(item),
                         startIndex = 0,
                         onBack = leave,
-                        onEditItem = { editingExternal = it }
+                        onEditItem = { editingExternal = it },
+                        predictiveBackEnabled = !vm.finishOnIncomingBack
                     )
                 }
             }
@@ -598,14 +602,6 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    BackHandler(enabled = stack.size > 1) {
-        val popped = stack.removeAt(stack.lastIndex)
-        if (popped is Route.Viewer && popped.permanentDelete) {
-            vm.refreshTrash("viewer-sys-back")
-        }
-        selection.clear()
-    }
-
     val route = stack.last()
     val editorRoute = route as? Route.PhotoEditor
     val viewerRoute = when (route) {
@@ -614,6 +610,47 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
         else -> null
     }
     val baseRoute = stack.lastOrNull { it !is Route.Viewer && it !is Route.PhotoEditor } ?: Route.Home
+    val baseRouteCount = stack.count { it !is Route.Viewer && it !is Route.PhotoEditor }
+    val previousBaseIsHome = baseRouteCount <= 2
+
+    var detailBackProgress by remember { mutableFloatStateOf(0f) }
+    var viewerBackProgress by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(baseRoute) { detailBackProgress = 0f }
+    LaunchedEffect(viewerRoute?.navToken) { viewerBackProgress = 0f }
+
+    // 安全兜底：各层（详情页 / 查看器 / 编辑器）均自带返回处理器；
+    // 根节点 Home（stack.size == 1 且无多选/弹窗）绝不启用任何 BackHandler/PredictiveBackHandler，
+    // 确保 Android 13+ 系统原生预测性返回桌面动画无缝生效。
+    BackHandler(enabled = stack.size > 1 && baseRoute is Route.Home && viewerRoute == null && editorRoute == null) {
+        val popped = stack.removeAt(stack.lastIndex)
+        if (popped is Route.Viewer && popped.permanentDelete) {
+            vm.refreshTrash("viewer-sys-back")
+        }
+        selection.clear()
+    }
+
+    val hasRootModalOverlay = albumPickerItems != null ||
+        confirmDelete != null ||
+        confirmLibraryDelete != null ||
+        confirmDissolveAlbums != null ||
+        nestPickerSource != null ||
+        renamingSelectedAlbum != null ||
+        showSetPinForHide ||
+        showUnlockForHide
+    val isRootPassthrough = com.agallary.ui.components.PredictiveBackPolicy.isRootBackToHomePassthrough(
+        sdkInt = Build.VERSION.SDK_INT,
+        stackDepth = stack.size,
+        hasActiveSelection = selection.active || librarySelection.active,
+        hasActiveOverlay = hasRootModalOverlay
+    )
+    LaunchedEffect(route, stack.size, isRootPassthrough) {
+        AppLog.i(
+            "[PredictiveBack] route=${routeTag(route)} depth=${stack.size} " +
+                "rootPassthrough=$isRootPassthrough " +
+                "mode=${com.agallary.ui.components.PredictiveBackPolicy.capability(Build.VERSION.SDK_INT).mode.name}"
+        )
+    }
+
     val cfg = LocalConfiguration.current
     val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
         cfg.screenWidthDp > cfg.screenHeightDp
@@ -630,16 +667,61 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
         AppLog.i("[Nav] active=${routeTag(route)} depth=${stack.size}")
     }
 
+    val reduceMotion = LocalGlass.current.reduceMotion
     val coveredByEditor = editorRoute != null
+    val viewerRevealing = viewerBackProgress > com.agallary.ui.components.PredictiveBackTransform.ACTIVE_EPSILON
+    val detailRevealingHome = previousBaseIsHome &&
+        detailBackProgress > com.agallary.ui.components.PredictiveBackTransform.ACTIVE_EPSILON
     val coveredByViewer = coveredByEditor || (viewerRoute != null && settledViewerToken.longValue == viewerRoute.navToken)
     val coveredByBase = baseRoute !is Route.Home && settledBaseRoute.value === baseRoute
 
-    Box(Modifier.fillMaxSize()) {
+    val hideHomeLayer = (coveredByViewer && !(viewerRevealing && baseRoute is Route.Home)) ||
+        (coveredByBase && !detailRevealingHome)
+    val homeTargetScale = when {
+        viewerRevealing && baseRoute is Route.Home -> com.agallary.ui.components.PredictiveBackPolicy.underlyingRevealScale(
+            progress = viewerBackProgress,
+            style = com.agallary.ui.components.PredictiveBackStyle.VIEWER,
+            reduceMotion = reduceMotion
+        )
+        detailRevealingHome -> com.agallary.ui.components.PredictiveBackPolicy.underlyingRevealScale(
+            progress = detailBackProgress,
+            style = com.agallary.ui.components.PredictiveBackStyle.SUB_SCREEN,
+            reduceMotion = reduceMotion
+        )
+        else -> 1f
+    }
+    val homeRevealScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = homeTargetScale,
+        animationSpec = Motion.standard(if (reduceMotion) Motion.REDUCE else 160),
+        label = "homePredictiveRevealScale"
+    )
+
+    val hideDetailLayer = coveredByViewer && !(viewerRevealing && baseRoute !is Route.Home)
+    val detailTargetScale = if (viewerRevealing && baseRoute !is Route.Home) {
+        com.agallary.ui.components.PredictiveBackPolicy.underlyingRevealScale(
+            progress = viewerBackProgress,
+            style = com.agallary.ui.components.PredictiveBackStyle.VIEWER,
+            reduceMotion = reduceMotion
+        )
+    } else {
+        1f
+    }
+    val detailRevealScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = detailTargetScale,
+        animationSpec = Motion.standard(if (reduceMotion) Motion.REDUCE else 160),
+        label = "detailPredictiveRevealScale"
+    )
+
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Box(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    alpha = if (coveredByViewer || coveredByBase) 0f else 1f
+                    alpha = if (hideHomeLayer) 0f else 1f
+                    if (homeRevealScale < 0.999f) {
+                        scaleX = homeRevealScale
+                        scaleY = homeRevealScale
+                    }
                 }
         ) {
             androidx.compose.runtime.CompositionLocalProvider(
@@ -701,7 +783,13 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
         Box(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = if (coveredByViewer) 0f else 1f }
+                .graphicsLayer {
+                    alpha = if (hideDetailLayer) 0f else 1f
+                    if (detailRevealScale < 0.999f) {
+                        scaleX = detailRevealScale
+                        scaleY = detailRevealScale
+                    }
+                }
         ) {
             androidx.compose.runtime.CompositionLocalProvider(
                 LocalScreenOccluded provides coveredByViewer
@@ -740,6 +828,25 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
                 if (AppLog.verbose) {
                     androidx.compose.runtime.SideEffect { AppLog.d("[Nav] route=${routeTag(route)} base=${routeTag(r)}") }
                 }
+                val popDetailRoute = {
+                    val idx = stack.indexOfLast { it === r }
+                    if (idx > 0) {
+                        stack.removeAt(idx)
+                    } else if (stack.size > 1) {
+                        stack.removeAt(stack.lastIndex)
+                    }
+                    selection.clear()
+                }
+                val isActiveSubScreen = r === baseRoute && viewerRoute == null && editorRoute == null
+                com.agallary.ui.components.PredictiveBackContainer(
+                    enabled = isActiveSubScreen && !selection.active,
+                    onBack = popDetailRoute,
+                    tag = "SubScreen(${routeTag(r)})",
+                    style = com.agallary.ui.components.PredictiveBackStyle.SUB_SCREEN,
+                    drawBackdropScrim = true,
+                    scrimBaseColor = Color.Black,
+                    onProgressChange = { p -> if (r === baseRoute) detailBackProgress = p }
+                ) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -856,6 +963,7 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
                         is Route.Viewer, is Route.Home, is Route.PhotoEditor -> Unit
                     }
                 }
+                }
             }
             }
         }
@@ -902,7 +1010,7 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(viewerContainerBg)
+                    .then(if (viewerRevealing) Modifier else Modifier.background(viewerContainerBg))
                     .pointerInput(Unit) { detectTapGestures { } }
             ) {
                 var deleteInFlight by remember(r.navToken) { mutableStateOf(false) }
@@ -928,6 +1036,10 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
                         popViewerRoute()
                     }
                 }
+                val viewerPredictiveEnabled = r === viewerRoute && editorRoute == null
+                val viewerPredictiveProgressCb: (Float) -> Unit = { p ->
+                    if (r === viewerRoute) viewerBackProgress = p
+                }
                 if (r.timelinePosition != null && r.items.isNotEmpty()) {
                     IndexedViewerHost(
                         start = r.items[0],
@@ -947,7 +1059,9 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
                             }
                         },
                         onEditItem = { item -> stack.add(Route.PhotoEditor(item)) },
-                        onAiTagsUpdated = { _, _ -> vm.notifyAiTagsUpdated() }
+                        onAiTagsUpdated = { _, _ -> vm.notifyAiTagsUpdated() },
+                        predictiveBackEnabled = viewerPredictiveEnabled,
+                        onPredictiveBackProgress = viewerPredictiveProgressCb
                     )
                 } else {
                     AvViewerHost(
@@ -978,7 +1092,9 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
                         resolveMediaUri = if (r.hidden) { item -> vm.decryptHiddenForPreview(item) } else null,
                         onReleaseMediaUri = if (r.hidden) { uri -> vm.releaseHiddenPreview(uri) } else null,
                         onEditItem = if (r.hidden || r.permanentDelete) null else { item -> stack.add(Route.PhotoEditor(item)) },
-                        onAiTagsUpdated = if (r.hidden || r.permanentDelete) null else { _, _ -> vm.notifyAiTagsUpdated() }
+                        onAiTagsUpdated = if (r.hidden || r.permanentDelete) null else { _, _ -> vm.notifyAiTagsUpdated() },
+                        predictiveBackEnabled = viewerPredictiveEnabled,
+                        onPredictiveBackProgress = viewerPredictiveProgressCb
                     )
                 }
             }

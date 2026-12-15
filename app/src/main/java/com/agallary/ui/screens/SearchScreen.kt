@@ -118,6 +118,7 @@ fun SearchScreen(
     val prefs by vm.prefs.collectAsState()
     val config = LocalConfiguration.current
     val isLandscape = GridColumnPolicy.isLandscape(config.orientation, config.screenWidthDp, config.screenHeightDp)
+    androidx.activity.compose.BackHandler(enabled = selection.active) { selection.clear() }
     val pinch = rememberPinchColumnZoom(
         columns = prefs.columnsForSearch(isLandscape),
         minColumns = GridColumnPolicy.detailMin(isLandscape),

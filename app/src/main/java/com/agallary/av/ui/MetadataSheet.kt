@@ -7,7 +7,6 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -125,14 +124,18 @@ fun MetadataSheet(
         onDismissRequest = onDismiss,
         fullScreen = true
     ) {
-        BackHandler(enabled = showAiTagOverlay) {
-            showEditAiTagsDialog = false
-        }
         val overlayBgBlur by animateDpAsState(
             targetValue = if (showAiTagOverlay && spec.blurActive) 10.dp else 0.dp,
             animationSpec = Motion.standard(Motion.MEDIUM),
             label = "metaAiOverlayBgBlur"
         )
+        com.agallary.ui.components.PredictiveBackContainer(
+            enabled = !showAiTagOverlay,
+            onBack = onDismiss,
+            tag = "MetadataSheet",
+            style = com.agallary.ui.components.PredictiveBackStyle.SHEET,
+            drawBackdropScrim = false
+        ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
@@ -413,26 +416,35 @@ fun MetadataSheet(
                 modifier = Modifier.fillMaxSize(),
                 label = "aiTagsEditOverlayBackdrop"
             ) {
-                AiTagsEditOverlay(
-                    hazeState = sheetHazeState,
-                    initialTags = remember(aiTags) { aiTags.map { it.tag }.toSet() },
-                    cardModifier = Modifier.animateEnterExit(
-                        enter = scaleIn(
-                            initialScale = 0.92f,
-                            animationSpec = if (reduceMotion) Motion.standard(Motion.REDUCE) else Motion.expressiveSpring()
+                com.agallary.ui.components.PredictiveBackContainer(
+                    enabled = showAiTagOverlay,
+                    onBack = { showEditAiTagsDialog = false },
+                    tag = "MetadataAiTagsOverlay",
+                    style = com.agallary.ui.components.PredictiveBackStyle.SHEET,
+                    drawBackdropScrim = false
+                ) {
+                    AiTagsEditOverlay(
+                        hazeState = sheetHazeState,
+                        initialTags = remember(aiTags) { aiTags.map { it.tag }.toSet() },
+                        cardModifier = Modifier.animateEnterExit(
+                            enter = scaleIn(
+                                initialScale = 0.92f,
+                                animationSpec = if (reduceMotion) Motion.standard(Motion.REDUCE) else Motion.expressiveSpring()
+                            ),
+                            exit = scaleOut(
+                                targetScale = 0.95f,
+                                animationSpec = Motion.exit(if (reduceMotion) Motion.REDUCE else Motion.SHORT)
+                            )
                         ),
-                        exit = scaleOut(
-                            targetScale = 0.95f,
-                            animationSpec = Motion.exit(if (reduceMotion) Motion.REDUCE else Motion.SHORT)
-                        )
-                    ),
-                    onDismiss = { showEditAiTagsDialog = false },
-                    onConfirm = { picked ->
-                        showEditAiTagsDialog = false
-                        onUpdateAiTags?.invoke(picked)
-                    }
-                )
+                        onDismiss = { showEditAiTagsDialog = false },
+                        onConfirm = { picked ->
+                            showEditAiTagsDialog = false
+                            onUpdateAiTags?.invoke(picked)
+                        }
+                    )
+                }
             }
+        }
         }
     }
 }
