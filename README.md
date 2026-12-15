@@ -39,12 +39,12 @@ A **100% offline, zero-network** native Android gallery and media viewer built w
 
 ---
 
-## Build Flavors (v2.4.3)
+## Build Flavors (v2.4.4)
 
 | Flavor | Description | Release Size | On-Device AI |
 | --- | --- | --- | --- |
-| `full` | Full AI edition (ONNX Runtime + MobileCLIP2-S2 + PP-OCRv5) | `75.35 MiB` | ✅ |
-| `lite` | Lightweight edition (zero AI dependencies or models) | `16.31 MiB` | ❌ |
+| `full` | Full AI edition (ONNX Runtime + MobileCLIP2-S2 + PP-OCRv5) | `75.43 MiB` | ✅ |
+| `lite` | Lightweight edition (zero AI dependencies or models) | `16.38 MiB` | ❌ |
 
 ---
 
