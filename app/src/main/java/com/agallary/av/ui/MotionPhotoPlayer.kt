@@ -88,12 +88,21 @@ fun MotionPhotoPlayer(
     }
 
     val bitrateTracker = remember(uri, segment) { com.agallary.av.media.LiveBitrateTracker() }
+    // 主通道若遇硬解/初始化异常（ERROR_CODE_DECODER_INIT_FAILED 等），自动单次切换系统软解（c2.android.av1-dav1d.decoder 等）重试
+    var retryWithSoftwareMediaCodec by remember(uri, segment) { mutableStateOf(false) }
+    var readySent by remember(uri, segment) { mutableStateOf(false) }
 
-    val player = remember(uri, segment) {
+    val player = remember(uri, segment, retryWithSoftwareMediaCodec) {
         bitrateTracker.reset()
+        val codecSelector = if (retryWithSoftwareMediaCodec) {
+            com.agallary.av.media.SoftwarePreferredMediaCodecSelector()
+        } else {
+            com.agallary.av.media.Av1PreferredMediaCodecSelector()
+        }
         val renderersFactory = com.agallary.av.media.LiveBitrateRenderersFactory(context, bitrateTracker)
             .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
+            .setMediaCodecSelector(codecSelector)
         // 放宽视频分辨率与硬解能力限制，避免 8K HEVC / 10-bit HEVC / 小米 AV1 实况轨被 TrackSelector 直接丢弃
         val trackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).apply {
             setParameters(
@@ -115,7 +124,7 @@ fun MotionPhotoPlayer(
         AppLog.i(
             "[MotionPhoto] play_start mode=${if (useSlice) "slice" else "extract"} " +
                 "brand=${segment?.brand?.name ?: "?"} protocol=${segment?.protocol?.name ?: "?"} " +
-                "offset=${segment?.offset ?: 0L} length=${segment?.length ?: 0L}"
+                "offset=${segment?.offset ?: 0L} length=${segment?.length ?: 0L} swRetry=$retryWithSoftwareMediaCodec"
         )
         ExoPlayer.Builder(context)
             .setRenderersFactory(renderersFactory)
@@ -135,8 +144,18 @@ fun MotionPhotoPlayer(
         textureRef?.let { tv -> applyRotation(tv) }
     }
 
-    LaunchedEffect(loop) {
+    LaunchedEffect(player, loop) {
         player.repeatMode = if (loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    // 软解重试重建 player 时，LaunchedEffect 会在旧 player 的 DisposableEffect.onDispose 释放之后执行，
+    // 确保旧 Surface 彻底解绑后再把 TextureView 绑定给新 player。
+    LaunchedEffect(player, textureRef) {
+        val tv = textureRef ?: return@LaunchedEffect
+        if (tv.surfaceTexture != null) {
+            player.setVideoTextureView(tv)
+            applyRotation(tv)
+        }
     }
 
     // 实时帧率与码率：VideoFrameMetadataListener 仅做原子计数，主线程每 350ms 读取 1 秒滑动窗口实时码率
@@ -213,7 +232,6 @@ fun MotionPhotoPlayer(
                 textureRef?.let { applyRotation(it) }
             }
 
-            private var readySent = false
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY && !readySent) {
                     readySent = true
@@ -221,7 +239,7 @@ fun MotionPhotoPlayer(
                 }
                 // 注意：ExoPlayer 的 Listener 可能在内部线程回调，直接读 player.currentPosition
                 // 会抛 "Player is accessed on the wrong thread"（实测就把播放整挂了）。
-                AppLog.i("实况播放：state=${stateName(state)} loop=$loop")
+                AppLog.i("实况播放：state=${stateName(state)} loop=$loop swRetry=$retryWithSoftwareMediaCodec")
                 if (state == Player.STATE_ENDED && !loop) {
                     finish()
                 }
@@ -230,18 +248,69 @@ fun MotionPhotoPlayer(
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 AppLog.e(
                     "实况播放失败：${error.errorCodeName} ${error.message} " +
-                        "cause=${error.cause?.javaClass?.simpleName}:${error.cause?.message}"
+                        "cause=${error.cause?.javaClass?.simpleName}:${error.cause?.message} " +
+                        "swRetry=$retryWithSoftwareMediaCodec"
                 )
-                finish()
+                if (com.agallary.av.media.MotionPhotoRecoveryPolicy.shouldRetryWithSoftwareMediaCodec(
+                        errorCode = error.errorCode,
+                        alreadyRetried = retryWithSoftwareMediaCodec
+                    )
+                ) {
+                    AppLog.w(
+                        "[MotionPhoto] decoder_retry error=${error.errorCodeName} " +
+                            "switching to SoftwarePreferredMediaCodecSelector"
+                    )
+                    textureRef?.let { tv -> runCatching { player.clearVideoTextureView(tv) } }
+                    retryWithSoftwareMediaCodec = true
+                } else {
+                    finish()
+                }
             }
 
             override fun onRenderedFirstFrame() {
+                AppLog.i("[MotionPhoto] rendered_first_frame swRetry=$retryWithSoftwareMediaCodec")
                 AppLog.i("实况播放：首帧已渲染")
             }
         }
+        val analyticsListener = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+            override fun onVideoDecoderInitialized(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                AppLog.i(
+                    "[MotionPhoto] video_decoder_init decoder=$decoderName " +
+                        "initMs=$initializationDurationMs swRetry=$retryWithSoftwareMediaCodec"
+                )
+            }
+
+            override fun onVideoInputFormatChanged(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                format: androidx.media3.common.Format,
+                decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
+            ) {
+                AppLog.i(
+                    "[MotionPhoto] video_format mime=${format.sampleMimeType} codecs=${format.codecs} " +
+                        "size=${format.width}x${format.height} fps=${"%.2f".format(format.frameRate)} " +
+                        "swRetry=$retryWithSoftwareMediaCodec"
+                )
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                AppLog.i("[MotionPhoto] audio_decoder_init decoder=$decoderName initMs=$initializationDurationMs")
+            }
+        }
         player.addListener(listener)
+        player.addAnalyticsListener(analyticsListener)
         onDispose {
             AppLog.i("实况播放：释放播放器")
+            player.removeAnalyticsListener(analyticsListener)
             player.removeListener(listener)
             player.release()
         }
@@ -335,16 +404,16 @@ fun MotionPhotoPlayer(
                     },
                 contentAlignment = androidx.compose.ui.Alignment.Center
             ) {
+            val currentPlayer by rememberUpdatedState(player)
             AndroidView(
                 factory = { ctx ->
                     // 用 TextureView（可透明、可截图）+ View.rotation 旋转整个图层。
                     // 尺寸取「旋转前」的视频显示矩形：这样 ExoPlayer 的 fit 正好 1:1 填满，
                     // 不裁不拉伸；旋转交给 RenderNode，ExoPlayer 重设矩阵也不会影响它。
-                    val exo = player
                     TextureView(ctx).apply {
                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                             override fun onSurfaceTextureAvailable(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
-                                exo.setVideoTextureView(this@apply)
+                                currentPlayer.setVideoTextureView(this@apply)
                                 applyRotation(this@apply)
                             }
                             override fun onSurfaceTextureSizeChanged(st: android.graphics.SurfaceTexture, w: Int, h: Int) {
@@ -358,7 +427,7 @@ fun MotionPhotoPlayer(
                 },
                 update = { tv ->
                     textureRef = tv
-                    if (tv.surfaceTexture != null) player.setVideoTextureView(tv)
+                    if (tv.surfaceTexture != null) currentPlayer.setVideoTextureView(tv)
                     applyRotation(tv)
                 },
                 modifier = Modifier

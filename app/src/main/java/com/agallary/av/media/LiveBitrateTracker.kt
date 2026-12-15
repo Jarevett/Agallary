@@ -30,8 +30,6 @@ import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.SniffFailure
 import androidx.media3.extractor.TrackOutput
 import com.agallary.util.AppLog
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegAudioRenderer
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoRenderer
 import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -174,64 +172,12 @@ class LiveBitrateTracker {
 }
 
 /**
- * 轻量 FFmpeg RenderersFactory（2.0.0 替代 `NextRenderersFactory`）：
- * 仅挂接 `FfmpegVideoRenderer` + `FfmpegAudioRenderer`，字幕保留 Media3 默认 `TextRenderer`
- * （由 `PlayerScreen` Compose 字幕层绘制），彻底剥离未使用的 `FfmpegTextRenderer` 与 2.54 MiB `libass.so`。
+ * 轻量 FFmpeg RenderersFactory（兼容别名子类，继承共享安全实现 [AgallaryRenderersFactory]）：
+ * 仅挂接 `SafeFfmpegVideoRenderer(FfmpegVideoRenderer)` + `FfmpegAudioRenderer`，
+ * 默认 `EXTENSION_RENDERER_MODE_ON` + `enableDecoderFallback = true`，且严禁 FFmpeg 抢占 `video/av01`。
  */
 @OptIn(UnstableApi::class)
-open class AgallaryFfmpegRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
-    override fun buildAudioRenderers(
-        context: Context,
-        extensionRendererMode: Int,
-        mediaCodecSelector: MediaCodecSelector,
-        enableDecoderFallback: Boolean,
-        audioSink: AudioSink,
-        eventHandler: Handler,
-        eventListener: AudioRendererEventListener,
-        out: ArrayList<Renderer>
-    ) {
-        super.buildAudioRenderers(
-            context, extensionRendererMode, mediaCodecSelector,
-            enableDecoderFallback, audioSink, eventHandler, eventListener, out
-        )
-        if (extensionRendererMode == EXTENSION_RENDERER_MODE_OFF) return
-        var idx = out.size
-        if (extensionRendererMode == EXTENSION_RENDERER_MODE_PREFER && idx > 0) idx--
-        runCatching {
-            out.add(idx, FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
-        }.onFailure { AppLog.w("[FFmpeg] FfmpegAudioRenderer unavailable: ${it.message}") }
-    }
-
-    override fun buildVideoRenderers(
-        context: Context,
-        extensionRendererMode: Int,
-        mediaCodecSelector: MediaCodecSelector,
-        enableDecoderFallback: Boolean,
-        eventHandler: Handler,
-        eventListener: VideoRendererEventListener,
-        allowedVideoJoiningTimeMs: Long,
-        out: ArrayList<Renderer>
-    ) {
-        super.buildVideoRenderers(
-            context, extensionRendererMode, mediaCodecSelector,
-            enableDecoderFallback, eventHandler, eventListener, allowedVideoJoiningTimeMs, out
-        )
-        if (extensionRendererMode == EXTENSION_RENDERER_MODE_OFF) return
-        var idx = out.size
-        if (extensionRendererMode == EXTENSION_RENDERER_MODE_PREFER && idx > 0) idx--
-        runCatching {
-            out.add(
-                idx,
-                FfmpegVideoRenderer(
-                    allowedVideoJoiningTimeMs,
-                    eventHandler,
-                    eventListener,
-                    MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY
-                )
-            )
-        }.onFailure { AppLog.w("[FFmpeg] FfmpegVideoRenderer unavailable: ${it.message}") }
-    }
-}
+open class AgallaryFfmpegRenderersFactory(context: Context) : AgallaryRenderersFactory(context)
 
 /**
  * 带实时码率采样的 RenderersFactory：继承 [AgallaryFfmpegRenderersFactory] 保留全部 FFmpeg 音视频软解扩展，

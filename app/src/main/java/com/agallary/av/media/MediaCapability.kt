@@ -31,13 +31,9 @@ object MediaCapability {
         val hardwareCodec: String? = null
     )
 
-    /** NextLib 打包的 FFmpeg 覆盖的编码（见其 README；VVC/MPEG-2 属"尝试"） */
-    private val FFMPEG_VIDEO = setOf(
-        "video/avc", "video/hevc", "video/x-vnd.on2.vp8", "video/x-vnd.on2.vp9", "video/av01",
-        // VVC/H.266：1.4.8 起自带编译了 libavcodec 的 vvc 解码器（实验性，单线程软解）
-        "video/vvc"
-    )
-    private val FFMPEG_VIDEO_TENTATIVE = setOf("video/mpeg2")
+    /** 随包 FFmpeg 确认具备纯软件解码能力的视频编码（与 [FfmpegVideoCodecPolicy] 同源，不含 `video/av01`） */
+    private val FFMPEG_VIDEO: Set<String> get() = FfmpegVideoCodecPolicy.ALLOWED_SW_VIDEO_MIMES
+    private val FFMPEG_VIDEO_TENTATIVE = setOf("video/vvc", "video/mpeg2")
     private val FFMPEG_AUDIO = setOf(
         "audio/mpeg", "audio/mpeg-L1", "audio/mpeg-L2", "audio/mp4a-latm", "audio/aac",
         "audio/flac", "audio/opus", "audio/vorbis",
@@ -73,16 +69,22 @@ object MediaCapability {
             )
         }
 
-        val swCovered = video.mime in FFMPEG_VIDEO ||
-            video.mime in FFMPEG_VIDEO_TENTATIVE ||
+        val sysSw = findSystemSoftwareDecoder(video.mime)
+        val ffSw = FfmpegVideoCodecPolicy.isAllowedVideoMime(video.mime)
+        val swCovered = sysSw != null ||
+            ffSw ||
             video.mime.equals("video/dolby-vision", true)
         if (swCovered) {
-            val tentative = video.mime in FFMPEG_VIDEO_TENTATIVE
+            val tentative = video.mime in FFMPEG_VIDEO_TENTATIVE && sysSw == null
+            val swDetail = when {
+                sysSw != null -> "；改由系统软解 $sysSw 解码"
+                tentative -> "；该编码由 FFmpeg 软解（实验性，大分辨率可能掉帧）"
+                else -> ""
+            }
             return Decision(
                 Channel.SOFTWARE,
                 "软件解码：本机没有能覆盖 ${w}×$h" + (if (fps > 0) "@${"%.2f".format(fps)}fps" else "") +
-                    " 的${codecLabel(video.mime)}硬件解码器" +
-                    if (tentative) "；该编码由 FFmpeg 软解（H.266 解码器为实验性，大分辨率可能掉帧）" else ""
+                    " 的${codecLabel(video.mime)}硬件解码器$swDetail"
             )
         }
 
@@ -152,6 +154,21 @@ object MediaCapability {
                 }
             }
             best
+        }.getOrNull()
+    }
+
+    /** 查找系统内置软件 MediaCodec 解码器（如 Android 10+ 的 `c2.android.av1-dav1d.decoder` / `c2.android.av1.decoder`） */
+    private fun findSystemSoftwareDecoder(mime: String): String? {
+        return runCatching {
+            val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+            val candidates = list.codecInfos
+                .filter { codec ->
+                    !codec.isEncoder &&
+                        !codec.isHardwareAccelerated &&
+                        codec.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+                }
+                .map { MediaCodecOrdering.Candidate(it.name, it.name, hardwareAccelerated = false) }
+            MediaCodecOrdering.orderForSoftwareOnlyFallback(mime, candidates).firstOrNull()
         }.getOrNull()
     }
 
@@ -328,8 +345,14 @@ object MediaCapability {
             if (!mimeType.startsWith("video/")) return all
             val filtered = when (decision.channel) {
                 Channel.HARDWARE -> all.filter { it.hardwareAccelerated }
-                Channel.SOFTWARE -> all.filter { !it.hardwareAccelerated }
-                else -> all
+                Channel.SOFTWARE -> MediaCodecOrdering.orderForSoftwareOnlyFallback(
+                    mimeType = mimeType,
+                    candidates = all.map { MediaCodecOrdering.Candidate(it, it.name, it.hardwareAccelerated) }
+                )
+                else -> MediaCodecOrdering.orderForNormalPlayback(
+                    mimeType = mimeType,
+                    candidates = all.map { MediaCodecOrdering.Candidate(it, it.name, it.hardwareAccelerated) }
+                )
             }
             if (filtered.isEmpty()) {
                 AppLog.w("按${decision.channel}过滤后无可用解码器，回落到完整列表（${all.size} 个）")
