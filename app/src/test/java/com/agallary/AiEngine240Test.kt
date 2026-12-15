@@ -11,6 +11,10 @@ import com.agallary.ai.AiTagMapping
 import com.agallary.ai.OcrPostProcess
 import com.agallary.ai.OcrResult
 import com.agallary.ai.OcrTextBlock
+import com.agallary.ai.OnnxInt8GraphRewriter
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.zip.GZIPInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -407,5 +411,137 @@ class AiEngine240Test {
         } finally {
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun v244_planAnalysis_usesPhysicalRamNotHeapLimitAndScalesMultiSessionConcurrency() {
+        val gib = 1024L * 1024L * 1024L
+
+        // 1. Physical RAM low-RAM detection must NOT falsely trigger on 3GB/6GB/8GB/12GB devices
+        assertTrue(AiPipelinePlanner.isLowRamForAi(2L * gib, isLowRamDevice = false))
+        assertTrue(AiPipelinePlanner.isLowRamForAi(8L * gib, isLowRamDevice = true))
+        assertFalse(AiPipelinePlanner.isLowRamForAi(3L * gib, isLowRamDevice = false))
+        assertFalse(AiPipelinePlanner.isLowRamForAi(6L * gib, isLowRamDevice = false))
+        assertFalse(AiPipelinePlanner.isLowRamForAi(12L * gib, isLowRamDevice = false))
+
+        // 2. True low-RAM (2 GiB) stays safe at 1 session
+        val lowPlan = AiPipelinePlanner.planAnalysis(
+            cores = 4,
+            totalMemBytes = 2L * gib,
+            isLowRamDevice = false,
+            pendingCount = 500,
+            isInt8Graph = true
+        )
+        assertTrue(lowPlan.isLowRam)
+        assertEquals(1, lowPlan.clipSessions)
+        assertEquals(2, lowPlan.clipIntraThreads)
+        assertEquals(1, lowPlan.clipBatchSize)
+        assertEquals(2, lowPlan.decodeWorkers)
+
+        // 3. 3 GiB 4-core emulator / budget device -> 3 concurrent INT8 sessions x 1 thread
+        val emuPlan = AiPipelinePlanner.planAnalysis(
+            cores = 4,
+            totalMemBytes = 3_050L * 1024L * 1024L,
+            isLowRamDevice = false,
+            pendingCount = 1000,
+            isInt8Graph = true
+        )
+        assertFalse(emuPlan.isLowRam)
+        assertEquals(3, emuPlan.clipSessions)
+        assertEquals(1, emuPlan.clipIntraThreads)
+        assertEquals(1, emuPlan.clipBatchSize)
+        assertEquals(4, emuPlan.decodeWorkers)
+
+        // 4. 6+ GiB 8-core flagship/tablet (e.g. SM-X610 / Snapdragon 8 Gen 3) -> 6 concurrent INT8 sessions x 1 thread
+        val flagshipPlan = AiPipelinePlanner.planAnalysis(
+            cores = 8,
+            totalMemBytes = 8L * gib,
+            isLowRamDevice = false,
+            pendingCount = 2000,
+            isInt8Graph = true
+        )
+        assertFalse(flagshipPlan.isLowRam)
+        assertEquals(6, flagshipPlan.clipSessions)
+        assertEquals(1, flagshipPlan.clipIntraThreads)
+        assertEquals(1, flagshipPlan.clipBatchSize)
+        assertEquals(6, flagshipPlan.decodeWorkers)
+
+        // 5. 4.5 GiB 8-core mid-range -> 4 sessions x 2 threads (saturates all 8 cores within ~380MB RSS)
+        val midPlan = AiPipelinePlanner.planAnalysis(
+            cores = 8,
+            totalMemBytes = (4.5 * gib).toLong(),
+            isLowRamDevice = false,
+            pendingCount = 500,
+            isInt8Graph = true
+        )
+        assertFalse(midPlan.isLowRam)
+        assertEquals(4, midPlan.clipSessions)
+        assertEquals(2, midPlan.clipIntraThreads)
+        assertEquals(1, midPlan.clipBatchSize)
+
+        // 6. Small pending batch never over-spawns sessions or decoders
+        val tinyPlan = AiPipelinePlanner.planAnalysis(
+            cores = 8,
+            totalMemBytes = 8L * gib,
+            isLowRamDevice = false,
+            pendingCount = 2,
+            isInt8Graph = true
+        )
+        assertEquals(2, tinyPlan.clipSessions)
+        assertEquals(2, tinyPlan.decodeWorkers)
+
+        // 7. FP32 fallback stays conservative on 3 GiB RAM
+        val fp32Fallback = AiPipelinePlanner.planAnalysis(
+            cores = 4,
+            totalMemBytes = 3_050L * 1024L * 1024L,
+            isLowRamDevice = false,
+            pendingCount = 100,
+            isInt8Graph = false
+        )
+        assertEquals(1, fp32Fallback.clipSessions)
+    }
+
+    @Test
+    fun v244_directFloatBufferPool_reusesDirectNativeBuffersSafely() {
+        val floatCount = 256
+        val pool = AiPipelinePlanner.DirectFloatBufferPool(floatCount = floatCount, maxRetained = 4)
+        val first = pool.acquire()
+        assertTrue(first.isDirect)
+        assertEquals(floatCount, first.capacity())
+        first.put(0, 42.5f)
+        pool.release(first)
+        assertEquals(1, pool.pooledCount())
+
+        val reused = pool.acquire()
+        assertTrue("Expected exact same Direct FloatBuffer instance to be reused", first === reused)
+        assertEquals(0, reused.position())
+        assertEquals(floatCount, reused.limit())
+
+        // Non-direct or mismatched-size buffers are safely ignored
+        pool.release(java.nio.FloatBuffer.allocate(floatCount))
+        assertEquals(0, pool.pooledCount())
+        pool.release(reused)
+        assertEquals(1, pool.pooledCount())
+    }
+
+    @Test
+    fun v244_onnxInt8GraphRewriter_rewritesRealMobileClip2AssetTo94ConvAnd8MatMul() {
+        val candidates = listOf(
+            File("src/full/assets/ai/mc2_s2_vision.onnx.gz"),
+            File("app/src/full/assets/ai/mc2_s2_vision.onnx.gz")
+        )
+        val assetFile = candidates.firstOrNull { it.isFile } ?: return
+        val rawModel = GZIPInputStream(assetFile.inputStream().buffered()).use { it.readBytes() }
+        val baos = ByteArrayOutputStream(rawModel.size + 256 * 1024)
+        val stats = OnnxInt8GraphRewriter.rewrite(rawModel, baos)
+        assertEquals("Expected all 94 INT8 1x1 Convs to rewrite to MatMulInteger", 94, stats.conv1x1Rewritten)
+        assertEquals("Expected all 8 INT8 MatMuls to rewrite to MatMulInteger", 8, stats.matMulRewritten)
+        val rewrittenBytes = baos.toByteArray()
+        assertEquals(rewrittenBytes.size.toLong(), stats.outputBytes)
+        assertTrue("Rewritten model must remain compact (~36MB), got ${rewrittenBytes.size}", rewrittenBytes.size in 35_000_000..42_000_000)
+        // Verify rewritten protobuf contains DynamicQuantizeLinear and MatMulInteger ops
+        val asciiSample = String(rewrittenBytes, 0, minOf(rewrittenBytes.size, 4_000_000), Charsets.ISO_8859_1)
+        assertTrue("Rewritten graph must emit DynamicQuantizeLinear", asciiSample.contains("DynamicQuantizeLinear"))
+        assertTrue("Rewritten graph must emit MatMulInteger", asciiSample.contains("MatMulInteger"))
     }
 }

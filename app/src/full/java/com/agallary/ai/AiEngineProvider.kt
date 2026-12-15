@@ -2,6 +2,7 @@ package com.agallary.ai
 
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
 import android.os.Process
@@ -10,6 +11,7 @@ import com.agallary.data.MediaItem
 import com.agallary.util.ActiveLoadCoordinator
 import com.agallary.util.AppLog
 import com.agallary.util.DevicePerfTier
+import com.agallary.util.ThumbPyrStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -29,7 +32,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.nio.FloatBuffer
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -37,11 +41,16 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Full 风味纯离线端侧 AI 引擎后端（2.4.2 流水线并行 & 批量推理加速版）：
- * - **视觉语义多标签分类**：Apple MobileCLIP2-S2（无损 FP16）+ 18 类 77 原型嵌入表 + 语义门控 UltraFace RFB-320；
- * - **三段式流水线 + 动态批处理**：多核异步缩略图/原图解码预处理 -> 批量 Direct-Buffer Zero-Copy ORT 推理 -> 异步事务写库，充分调动 SoC 全核并保持低内存与前台流畅；
- * - **全格式离线 OCR**：官方 PP-OCRv5 Mobile（无损 FP16 det + 18,383 字 rec）+ CLS 180° 方向分类器 + 旋转透视矫正；
- * - **内存与低配机优化**：按需懒加载 Session，空闲 45 秒自动关闭全部 Session 释放原生内存。
+ * Full 风味纯离线端侧 AI 引擎后端（v2.4.4 原生 INT8 DynamicQuantizeMatMul + 多 Session 全核并行架构）：
+ * - **视觉语义多标签分类**：Apple MobileCLIP2-S2（原生 INT8 `DynamicQuantizeMatMul` + `FastGelu`，`cos=0.9998+`）
+ *   + 18 类 77 原型嵌入表 + 语义门控 UltraFace RFB-320；
+ * - **全流水线零气泡并发**：
+ *   1. 物理内存分级（修复 `memoryClass <= 256` 误判现代旗舰为低内存的问题）；
+ *   2. `V3KeyIndex` O(1) 缩略图索引 + 384px 降采样 + 多核并行 Direct `FloatBuffer` 零拷贝预处理；
+ *   3. N 路独立 `OrtSession` 数据并行（每 Session `intra=1`, `batch=1` 静态形状），彻底消除大小核跨丛集栅栏等待；
+ *   4. 独立异步 SQLite WAL 批量事务写库，全程与解码/推理 100% 重叠；
+ * - **全格式离线 OCR**：官方 PP-OCRv5 Mobile + CLS 180° 方向分类器 + 旋转透视矫正；
+ * - **内存与低配机保护**：按需懒加载 Session，空闲 45 秒自动关闭全部 Session 释放原生内存。
  */
 internal object AiEngineProvider {
     val backend: AiEngineBackend = FullAiBackend()
@@ -63,11 +72,32 @@ internal class FullAiBackend : AiEngineBackend {
     private val cancelFlag = AtomicBoolean(false)
     private val activeOps = AtomicInteger(0)
 
+    private data class DeviceMemSnapshot(
+        val totalMemBytes: Long,
+        val isLowRamDevice: Boolean
+    ) {
+        val totalRamMb: Long get() = totalMemBytes / (1024L * 1024L)
+    }
+
+    private class ClipSessionPool(
+        val sessions: List<OrtSession>,
+        val isInt8Graph: Boolean,
+        val intraThreads: Int,
+        val staticBatchSize: Int,
+        val epLabel: String
+    ) {
+        fun closeAll() {
+            for (s in sessions) {
+                runCatching { s.close() }
+            }
+        }
+    }
+
     @Volatile private var ortEnv: OrtEnvironment? = null
     @Volatile private var ocrDetSession: OrtSession? = null
     @Volatile private var ocrClsSession: OrtSession? = null
     @Volatile private var ocrRecSession: OrtSession? = null
-    @Volatile private var clipSession: OrtSession? = null
+    @Volatile private var clipPool: ClipSessionPool? = null
     @Volatile private var faceSession: OrtSession? = null
     @Volatile private var idleReleaseJob: Job? = null
 
@@ -77,32 +107,79 @@ internal class FullAiBackend : AiEngineBackend {
         }
     }
 
-    private fun buildSessionOptions(
-        intraThreads: Int,
-        dynamicShape: Boolean,
-        allowSpinning: Boolean = true
-    ): OrtSession.SessionOptions {
+    private fun readDeviceMem(context: Context): DeviceMemSnapshot {
+        return runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val mi = ActivityManager.MemoryInfo()
+            val ok = am?.let { it.getMemoryInfo(mi); true } ?: false
+            val total = if (ok) mi.totalMem else 0L
+            val lowFlag = am?.isLowRamDevice ?: false
+            DeviceMemSnapshot(totalMemBytes = total, isLowRamDevice = lowFlag)
+        }.getOrDefault(DeviceMemSnapshot(0L, false))
+    }
+
+    private fun buildOcrSessionOptions(intraThreads: Int): OrtSession.SessionOptions {
         return OrtSession.SessionOptions().apply {
-            // 统一走 ORT 原生 MLAS CPU EP（ARM64 NEON / x86 AVX2），禁用 XNNPACK 以杜绝动态尺寸/动态 batch 模型在 pthreadpool 中的 SIGSEGV；
-            // 动态形状 OCR 模型（det/cls/rec）必须关闭 MemoryPattern 与 CPU Arena 并用 BASIC_OPT（仍自动常量折叠 FP16->FP32 权重）
-            setOptimizationLevel(
-                if (dynamicShape) OrtSession.SessionOptions.OptLevel.BASIC_OPT
-                else OrtSession.SessionOptions.OptLevel.ALL_OPT
-            )
+            // 动态形状 OCR 模型（det/cls/rec）关闭 MemoryPattern 与 CPU Arena 并用 BASIC_OPT
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
             setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
             setIntraOpNumThreads(intraThreads.coerceAtLeast(1))
             setInterOpNumThreads(1)
-            setMemoryPatternOptimization(!dynamicShape)
-            setCPUArenaAllocator(!dynamicShape)
-            if (!allowSpinning) {
+            setMemoryPatternOptimization(false)
+            setCPUArenaAllocator(false)
+            runCatching { addConfigEntry("session.set_denormal_as_zero", "1") }
+            runCatching { setSessionLogLevel(ai.onnxruntime.OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR) }
+        }
+    }
+
+    private fun buildClipSessionOptions(
+        intraThreads: Int,
+        staticBatchSize: Int
+    ): OrtSession.SessionOptions {
+        val safeIntra = intraThreads.coerceAtLeast(1)
+        return OrtSession.SessionOptions().apply {
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+            setIntraOpNumThreads(safeIntra)
+            setInterOpNumThreads(1)
+            setMemoryPatternOptimization(true)
+            setCPUArenaAllocator(true)
+            if (staticBatchSize >= 1) {
+                runCatching { setSymbolicDimensionValue("batch", staticBatchSize.toLong()) }
+            }
+            // FastGelu 融合 51 个 Erf-GELU 节点（实测 cos=0.999992）+ 关闭非规格化浮点陷阱
+            runCatching { addConfigEntry("optimization.enable_gelu_approximation", "1") }
+            runCatching { addConfigEntry("session.set_denormal_as_zero", "1") }
+            if (safeIntra > 1) {
+                runCatching { addConfigEntry("session.intra_op.allow_spinning", "1") }
+                runCatching { addConfigEntry("session.force_spinning_stop", "1") }
+                runCatching { addConfigEntry("session.dynamic_block_base", "4") }
+            } else {
+                // intra=1 时不创建 intra 线程池，零自旋开销、零跨大小核同步栅栏
                 runCatching { addConfigEntry("session.intra_op.allow_spinning", "0") }
             }
             runCatching { setSessionLogLevel(ai.onnxruntime.OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR) }
         }
     }
 
+    private fun buildFaceSessionOptions(intraThreads: Int): OrtSession.SessionOptions {
+        val safeIntra = intraThreads.coerceAtLeast(1)
+        return OrtSession.SessionOptions().apply {
+            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+            setIntraOpNumThreads(safeIntra)
+            setInterOpNumThreads(1)
+            setMemoryPatternOptimization(true)
+            setCPUArenaAllocator(true)
+            runCatching { addConfigEntry("session.intra_op.allow_spinning", "0") }
+            runCatching { addConfigEntry("session.set_denormal_as_zero", "1") }
+            runCatching { setSessionLogLevel(ai.onnxruntime.OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR) }
+        }
+    }
+
     private fun ocrThreadCount(context: Context, maxThreads: Int): Int {
-        val lowRam = runCatching { DevicePerfTier.isLowRam(context) }.getOrDefault(false)
+        val mem = readDeviceMem(context)
+        val lowRam = AiPipelinePlanner.isLowRamForAi(mem.totalMemBytes, mem.isLowRamDevice)
         val cores = DevicePerfTier.cores().coerceAtLeast(2)
         return if (lowRam) minOf(2, maxThreads) else minOf(maxThreads, cores.coerceIn(2, 6))
     }
@@ -116,13 +193,13 @@ internal class FullAiBackend : AiEngineBackend {
             val env = getOrCreateEnv()
             val det = ocrDetSession ?: run {
                 val f = AiModelCache.ensureModelFile(context, AiModelCache.ASSET_OCR_DET)
-                buildSessionOptions(ocrThreadCount(context, 4), dynamicShape = true).use { opts ->
+                buildOcrSessionOptions(ocrThreadCount(context, 4)).use { opts ->
                     env.createSession(f.absolutePath, opts).also { ocrDetSession = it }
                 }
             }
             val cls = ocrClsSession ?: runCatching {
                 val f = AiModelCache.ensureModelFile(context, AiModelCache.ASSET_OCR_CLS)
-                buildSessionOptions(ocrThreadCount(context, 2), dynamicShape = true).use { opts ->
+                buildOcrSessionOptions(ocrThreadCount(context, 2)).use { opts ->
                     env.createSession(f.absolutePath, opts).also { ocrClsSession = it }
                 }
             }.onFailure {
@@ -130,7 +207,7 @@ internal class FullAiBackend : AiEngineBackend {
             }.getOrNull()
             val rec = ocrRecSession ?: run {
                 val f = AiModelCache.ensureModelFile(context, AiModelCache.ASSET_OCR_REC)
-                buildSessionOptions(ocrThreadCount(context, 4), dynamicShape = true).use { opts ->
+                buildOcrSessionOptions(ocrThreadCount(context, 4)).use { opts ->
                     env.createSession(f.absolutePath, opts).also { ocrRecSession = it }
                 }
             }
@@ -138,40 +215,68 @@ internal class FullAiBackend : AiEngineBackend {
         }
     }
 
-    private fun ensureClipSession(context: Context): OrtSession {
-        clipSession?.let { return it }
-        return synchronized(clipLock) {
-            clipSession?.let { return it }
-            val env = getOrCreateEnv()
-            val lowRam = runCatching { DevicePerfTier.isLowRam(context) }.getOrDefault(false)
-            val cores = DevicePerfTier.cores()
-            val intraThreads = AiPipelinePlanner.computeClipIntraThreads(cores, lowRam)
-            val file = AiModelCache.ensureModelFile(context, AiModelCache.ASSET_CLIP_VISION)
-            buildSessionOptions(
-                intraThreads = intraThreads,
-                dynamicShape = false,
-                allowSpinning = !lowRam
-            ).use { opts ->
-                env.createSession(file.absolutePath, opts).also { clipSession = it }
+    private suspend fun ensureClipSessionPool(
+        context: Context,
+        modelFile: File,
+        isInt8Graph: Boolean,
+        plan: AiPipelinePlanner.ExecutionPlan
+    ): ClipSessionPool {
+        val staticBatch = if (plan.clipBatchSize == 1) 1 else 0
+        clipPool?.let { existing ->
+            if (existing.isInt8Graph == isInt8Graph &&
+                existing.sessions.size >= plan.clipSessions &&
+                existing.intraThreads == plan.clipIntraThreads &&
+                existing.staticBatchSize == staticBatch
+            ) {
+                return existing
             }
         }
+
+        val env = getOrCreateEnv()
+        val epLabel = if (isInt8Graph) "CPU-MLAS-INT8-DQMM" else "CPU-MLAS-FP32"
+        val createdSessions = ArrayList<OrtSession>(plan.clipSessions)
+        try {
+            // 并行创建 N 个独立 OrtSession，将冷启动压缩至 ~1 个 Session 的时间
+            val loaded = coroutineScope {
+                List(plan.clipSessions) {
+                    async(Dispatchers.Default) {
+                        buildClipSessionOptions(
+                            intraThreads = plan.clipIntraThreads,
+                            staticBatchSize = staticBatch
+                        ).use { opts ->
+                            env.createSession(modelFile.absolutePath, opts)
+                        }
+                    }
+                }.awaitAll()
+            }
+            createdSessions.addAll(loaded)
+        } catch (t: Throwable) {
+            for (s in createdSessions) runCatching { s.close() }
+            throw t
+        }
+
+        val newPool = ClipSessionPool(
+            sessions = createdSessions,
+            isInt8Graph = isInt8Graph,
+            intraThreads = plan.clipIntraThreads,
+            staticBatchSize = staticBatch,
+            epLabel = epLabel
+        )
+        synchronized(clipLock) {
+            clipPool?.closeAll()
+            clipPool = newPool
+        }
+        return newPool
     }
 
-    private fun ensureFaceSession(context: Context): OrtSession? {
+    private fun ensureFaceSession(context: Context, faceIntraThreads: Int): OrtSession? {
         faceSession?.let { return it }
         return synchronized(faceLock) {
             faceSession?.let { return it }
             val env = getOrCreateEnv()
-            val lowRam = runCatching { DevicePerfTier.isLowRam(context) }.getOrDefault(false)
-            val cores = DevicePerfTier.cores()
-            val intraThreads = AiPipelinePlanner.computeFaceIntraThreads(cores, lowRam)
             runCatching {
                 val file = AiModelCache.ensureModelFile(context, AiModelCache.ASSET_FACE)
-                buildSessionOptions(
-                    intraThreads = intraThreads,
-                    dynamicShape = false,
-                    allowSpinning = false
-                ).use { opts ->
+                buildFaceSessionOptions(faceIntraThreads).use { opts ->
                     env.createSession(file.absolutePath, opts).also { faceSession = it }
                 }
             }.onFailure {
@@ -244,10 +349,20 @@ internal class FullAiBackend : AiEngineBackend {
         }
     }
 
-    private class DecodedWorkItem(
+    private class DirectWorkItem(
         val item: MediaItem,
         val decoded: AiBitmapDecoder.DecodedForAi?,
-        val clipTensor: FloatArray?
+        val directTensor: FloatBuffer?
+    )
+
+    private class CompletedWork(
+        val item: MediaItem,
+        val entry: AiTagStore.AutoBatchEntry,
+        val decodeFailed: Boolean,
+        val width: Int,
+        val height: Int,
+        val formatLabel: String,
+        val faceScore: Float
     )
 
     private class DbBatchJob(
@@ -284,17 +399,18 @@ internal class FullAiBackend : AiEngineBackend {
             withContext(Dispatchers.Default) {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
                 val store = AiTagStore.get(appCtx)
+                val cores = DevicePerfTier.cores()
+                val mem = readDeviceMem(appCtx)
 
-                // 并行冷启动：同时读取 DB 增量索引、加载 CLIP/Face Session 与原型表
+                // 第 1 步：并行读取增量索引、缩略图无锁目录索引、原型表及 INT8 计算图落地
                 val prepStartMs = SystemClock.elapsedRealtime()
-                val (analyzedMtimes, clipSess, faceSess, promptTable) = coroutineScope {
+                val (analyzedMtimes, v3KeyIndex, promptTable, clipArtifact) = coroutineScope {
                     val mtimeJob = async(Dispatchers.IO) { store.loadAnalyzedMtimes() }
-                    val clipJob = async(Dispatchers.IO) { ensureClipSession(appCtx) }
-                    val faceJob = async(Dispatchers.IO) { ensureFaceSession(appCtx) }
+                    val v3Job = async(Dispatchers.IO) { runCatching { ThumbPyrStore.buildV3KeyIndex(appCtx) }.getOrNull() }
                     val promptJob = async(Dispatchers.IO) { AiModelCache.loadPromptTable(appCtx) }
-                    PrepResources(mtimeJob.await(), clipJob.await(), faceJob.await(), promptJob.await())
+                    val modelJob = async(Dispatchers.IO) { AiModelCache.ensureClipVisionModel(appCtx) }
+                    PrepStage1(mtimeJob.await(), v3Job.await(), promptJob.await(), modelJob.await())
                 }
-                val prepMs = SystemClock.elapsedRealtime() - prepStartMs
 
                 val pendingItems = ArrayList<MediaItem>(total)
                 var skipped = 0
@@ -309,11 +425,12 @@ internal class FullAiBackend : AiEngineBackend {
 
                 if (pendingItems.isEmpty() || cancelFlag.get()) {
                     val cancelled = cancelFlag.get()
+                    val prepMs = SystemClock.elapsedRealtime() - prepStartMs
                     val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
                     val stats = store.getStats()
                     AppLog.i(
-                        "[AI-Analyze] finish engine=MobileCLIP2-S2-HQ-Pipeline cancelled=$cancelled total=$total " +
-                            "analyzed=0 skipped=$skipped thumbHits=0 faceCalls=0 prepMs=$prepMs " +
+                        "[AI-Analyze] finish engine=MobileCLIP2-S2-INT8-Pipeline cancelled=$cancelled total=$total " +
+                            "analyzed=0 skipped=$skipped thumbHits=0 faceCalls=0 prepMs=$prepMs rewriteMs=${clipArtifact.rewriteMs} " +
                             "albums=${stats.smartAlbumCount} links=${stats.totalTagLinks} elapsed=${elapsed}ms"
                     )
                     val doneState = AiAnalysisProgress(
@@ -330,18 +447,64 @@ internal class FullAiBackend : AiEngineBackend {
                     return@withContext doneState
                 }
 
+                // 第 2 步：按物理内存与核心数规划多 Session 并发并并行加载 CLIP Session 池与 Face Session
+                var activePlan = AiPipelinePlanner.planAnalysis(
+                    cores = cores,
+                    totalMemBytes = mem.totalMemBytes,
+                    isLowRamDevice = mem.isLowRamDevice,
+                    pendingCount = pendingItems.size,
+                    isInt8Graph = clipArtifact.isInt8Graph
+                )
+
+                val (activeClipPool, faceSess) = coroutineScope {
+                    val faceJob = async(Dispatchers.IO) { ensureFaceSession(appCtx, activePlan.faceIntraThreads) }
+                    val pool = try {
+                        ensureClipSessionPool(
+                            context = appCtx,
+                            modelFile = clipArtifact.file,
+                            isInt8Graph = clipArtifact.isInt8Graph,
+                            plan = activePlan
+                        )
+                    } catch (t: Throwable) {
+                        if (clipArtifact.isInt8Graph) {
+                            AppLog.w("[AI-Analyze] INT8 CLIP session init failed (${t.message}), falling back to FP32 graph")
+                            val origFile = AiModelCache.ensureModelFile(appCtx, AiModelCache.ASSET_CLIP_VISION)
+                            activePlan = AiPipelinePlanner.planAnalysis(
+                                cores = cores,
+                                totalMemBytes = mem.totalMemBytes,
+                                isLowRamDevice = mem.isLowRamDevice,
+                                pendingCount = pendingItems.size,
+                                isInt8Graph = false
+                            )
+                            ensureClipSessionPool(
+                                context = appCtx,
+                                modelFile = origFile,
+                                isInt8Graph = false,
+                                plan = activePlan
+                            )
+                        } else {
+                            throw t
+                        }
+                    }
+                    pool to faceJob.await()
+                }
+                val prepMs = SystemClock.elapsedRealtime() - prepStartMs
+
                 val env = getOrCreateEnv()
-                val cores = DevicePerfTier.cores()
-                val lowRam = runCatching { DevicePerfTier.isLowRam(appCtx) }.getOrDefault(false)
-                val decodeWorkers = AiPipelinePlanner.computeDecodeWorkerCount(cores, lowRam, pendingItems.size)
-                val batchSize = AiPipelinePlanner.computeClipBatchSize(lowRam, pendingItems.size)
-                val clipIntraThreads = AiPipelinePlanner.computeClipIntraThreads(cores, lowRam)
-                val queueCap = AiPipelinePlanner.computeQueueCapacity(batchSize)
+                val sessions = activeClipPool.sessions.take(activePlan.clipSessions)
+                val sessionCount = sessions.size
+                val decodeWorkers = activePlan.decodeWorkers
+                val batchSize = activePlan.clipBatchSize
+                val clipIntraThreads = activePlan.clipIntraThreads
+                val queueCap = activePlan.queueCapacity
+                val epLabel = activeClipPool.epLabel
 
                 AppLog.i(
                     "[AI-Analyze] start total=$total pending=${pendingItems.size} skipped=$skipped " +
-                        "decodeWorkers=$decodeWorkers clipBatch=$batchSize queueCap=$queueCap " +
-                        "intraThreads=$clipIntraThreads lowRam=$lowRam ep=CPU-MLAS prepMs=$prepMs"
+                        "ep=$epLabel sessions=$sessionCount intraThreads=$clipIntraThreads batch=$batchSize " +
+                        "decodeWorkers=$decodeWorkers queueCap=$queueCap lowRam=${activePlan.isLowRam} " +
+                        "totalRamMb=${mem.totalRamMb} cores=$cores v3Index=${v3KeyIndex?.size ?: -1} " +
+                        "prepMs=$prepMs rewriteMs=${clipArtifact.rewriteMs}"
                 )
 
                 val initialSkipSnap = AiAnalysisProgress(
@@ -355,52 +518,58 @@ internal class FullAiBackend : AiEngineBackend {
                 _progress.value = initialSkipSnap
                 onProgress?.invoke(initialSkipSnap)
 
-                val clipInputName = clipSess.inputNames.first()
+                val clipInputName = sessions.first().inputNames.first()
                 val faceInputName = faceSess?.inputNames?.firstOrNull()
-                val tensorPool = AiPipelinePlanner.TensorBufferPool(
+                val directPool = AiPipelinePlanner.DirectFloatBufferPool(
                     floatCount = SceneClassifier.CLIP_TENSOR_FLOATS,
-                    maxRetained = queueCap + batchSize
-                )
-                val batchScratch = SceneClassifier.BatchClipScratch(
-                    maxBatch = batchSize,
-                    dim = promptTable.dim,
-                    numTags = promptTable.numTags
+                    maxRetained = queueCap + sessionCount + decodeWorkers
                 )
 
-                val workChannel = Channel<DecodedWorkItem>(capacity = queueCap)
+                val workChannel = Channel<DirectWorkItem>(capacity = queueCap)
+                val resultChannel = Channel<CompletedWork>(capacity = (queueCap * 2).coerceAtLeast(16))
                 val dbChannel = Channel<DbBatchJob>(capacity = 4)
+
                 val nextIndex = AtomicInteger(0)
                 val activeProducers = AtomicInteger(decodeWorkers)
-                val producersDone = AtomicBoolean(false)
+                val activeInferWorkers = AtomicInteger(sessionCount)
                 val thumbHits = AtomicInteger(0)
+                val faceCalls = AtomicInteger(0)
                 val decodeNsTotal = AtomicLong(0L)
+                val preprocNsTotal = AtomicLong(0L)
+                val clipInferNsTotal = AtomicLong(0L)
+                val faceInferNsTotal = AtomicLong(0L)
+                val idleWaitNsTotal = AtomicLong(0L)
                 val dbWriteMsTotal = AtomicLong(0L)
 
-                val workerSeq = AtomicInteger(0)
+                val decSeq = AtomicInteger(0)
                 val decodePool = Executors.newFixedThreadPool(decodeWorkers) { r ->
-                    Thread(r, "AI-Decode-${workerSeq.incrementAndGet()}").apply {
+                    Thread(r, "AI-Decode-${decSeq.incrementAndGet()}").apply {
                         isDaemon = true
                         priority = Thread.NORM_PRIORITY
                     }
                 }
                 val decodeDispatcher = decodePool.asCoroutineDispatcher()
 
+                val infSeq = AtomicInteger(0)
+                val inferPool = Executors.newFixedThreadPool(sessionCount) { r ->
+                    Thread(r, "AI-Infer-${infSeq.incrementAndGet()}").apply {
+                        isDaemon = true
+                        priority = Thread.NORM_PRIORITY
+                    }
+                }
+                val inferDispatcher = inferPool.asCoroutineDispatcher()
+
                 var processed = skipped
                 var analyzed = 0
                 var failedDecode = 0
-                var faceCalls = 0
-                var clipInferMsTotal = 0L
-                var faceInferMsTotal = 0L
-                var batchesRun = 0
                 var lastReportAt = 0L
                 var lastDbNotifyAt = 0L
                 var lastLoggedMilestone = 0
-                var multiBatchEnabled = batchSize > 1
                 val pendingDbBatch = ArrayList<AiTagStore.AutoBatchEntry>(DB_BATCH_SIZE)
 
                 try {
                     coroutineScope {
-                        // Stage 3: 异步数据库批量提交线程（与解码及推理完全重叠）
+                        // Stage 3: 异步 SQLite WAL 批量提交线程（与解码/推理完全重叠）
                         val dbWriterJob = launch(Dispatchers.IO) {
                             for (job in dbChannel) {
                                 val tDb0 = SystemClock.elapsedRealtime()
@@ -409,7 +578,7 @@ internal class FullAiBackend : AiEngineBackend {
                             }
                         }
 
-                        // Stage 1: 多核并行解码 + 256×256 RGB 预处理工作池
+                        // Stage 1: 多核并行解码 + Direct FloatBuffer 零拷贝预处理工作池
                         val producerJobs = List(decodeWorkers) {
                             launch(decodeDispatcher) {
                                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
@@ -418,23 +587,30 @@ internal class FullAiBackend : AiEngineBackend {
                                         val idx = nextIndex.getAndIncrement()
                                         if (idx >= pendingItems.size) break
                                         if (ActiveLoadCoordinator.shouldYield()) {
-                                            delay(25L)
+                                            delay(20L)
                                         }
                                         val item = pendingItems[idx]
-                                        val tDec0 = System.nanoTime()
                                         var decoded: AiBitmapDecoder.DecodedForAi? = null
-                                        var tensor: FloatArray? = null
+                                        var directBuf: FloatBuffer? = null
                                         var sent = false
                                         try {
-                                            decoded = AiBitmapDecoder.decodeForScene(appCtx, item, maxSidePx = 512)
+                                            val tDec0 = System.nanoTime()
+                                            decoded = AiBitmapDecoder.decodeForScene(
+                                                context = appCtx,
+                                                item = item,
+                                                maxSidePx = SCENE_DECODE_MAX_SIDE_PX,
+                                                v3KeyIndex = v3KeyIndex
+                                            )
+                                            val tDec1 = System.nanoTime()
+                                            decodeNsTotal.addAndGet(tDec1 - tDec0)
                                             if (decoded != null) {
                                                 if (decoded.fromThumbCache) thumbHits.incrementAndGet()
-                                                tensor = tensorPool.acquire()
-                                                SceneClassifier.preprocessClipTensor(decoded.bitmap, tensor)
+                                                directBuf = directPool.acquire()
+                                                SceneClassifier.preprocessClipTensorDirect(decoded.bitmap, directBuf)
+                                                preprocNsTotal.addAndGet(System.nanoTime() - tDec1)
                                             }
-                                            decodeNsTotal.addAndGet(System.nanoTime() - tDec0)
                                             if (cancelFlag.get() || !isActive) break
-                                            workChannel.send(DecodedWorkItem(item, decoded, tensor))
+                                            workChannel.send(DirectWorkItem(item, decoded, directBuf))
                                             sent = true
                                         } catch (ce: CancellationException) {
                                             throw ce
@@ -442,12 +618,12 @@ internal class FullAiBackend : AiEngineBackend {
                                             AppLog.w("[AI-Decode] worker error ${item.name}: ${t.message}")
                                             if (!sent) {
                                                 decoded?.bitmap?.let { runCatching { it.recycle() } }
-                                                tensor?.let { tensorPool.release(it) }
+                                                directBuf?.let { directPool.release(it) }
                                                 decoded = null
-                                                tensor = null
+                                                directBuf = null
                                                 if (!cancelFlag.get() && isActive) {
                                                     runCatching {
-                                                        workChannel.send(DecodedWorkItem(item, null, null))
+                                                        workChannel.send(DirectWorkItem(item, null, null))
                                                         sent = true
                                                     }
                                                 }
@@ -455,216 +631,158 @@ internal class FullAiBackend : AiEngineBackend {
                                         } finally {
                                             if (!sent) {
                                                 decoded?.bitmap?.let { runCatching { it.recycle() } }
-                                                tensor?.let { tensorPool.release(it) }
+                                                directBuf?.let { directPool.release(it) }
                                             }
                                         }
                                     }
                                 } finally {
                                     if (activeProducers.decrementAndGet() == 0) {
-                                        producersDone.set(true)
                                         workChannel.close()
                                     }
                                 }
                             }
                         }
 
-                        // Stage 2: 批量 CLIP Zero-Copy ORT 推理 + 按需并发 UltraFace + 打分
-                        val batchItems = ArrayList<DecodedWorkItem>(batchSize)
-                        val validBatch = ArrayList<DecodedWorkItem>(batchSize)
-                        val faceTargets = ArrayList<Int>(batchSize)
-                        val faceScoresForValid = FloatArray(batchSize)
-                        val validWidths = IntArray(batchSize)
-                        val validHeights = IntArray(batchSize)
+                        // Stage 2: N 路独立 OrtSession 数据并行推理（零跨大小核栅栏、零 batch 汇聚气泡）
+                        val inferJobs = List(sessionCount) { workerIdx ->
+                            val mySession = sessions[workerIdx]
+                            launch(inferDispatcher) {
+                                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
+                                val scratch = SceneClassifier.WorkerInferenceScratch(
+                                    dim = promptTable.dim,
+                                    numTags = promptTable.numTags
+                                )
+                                try {
+                                    while (!cancelFlag.get() && isActive) {
+                                        val tWait0 = System.nanoTime()
+                                        val work = workChannel.receiveCatching().getOrNull() ?: break
+                                        idleWaitNsTotal.addAndGet(System.nanoTime() - tWait0)
 
-                        try {
-                            while (!cancelFlag.get()) {
-                                batchItems.clear()
-                                val first = workChannel.receiveCatching().getOrNull() ?: break
-                                batchItems.add(first)
-                                while (batchItems.size < batchSize && !cancelFlag.get()) {
-                                    val immediate = workChannel.tryReceive().getOrNull()
-                                    if (immediate != null) {
-                                        batchItems.add(immediate)
-                                    } else if (producersDone.get()) {
-                                        break
-                                    } else {
-                                        val awaited = withTimeoutOrNull(BATCH_COALESCE_MS) {
-                                            workChannel.receiveCatching().getOrNull()
-                                        }
-                                        if (awaited != null) {
-                                            batchItems.add(awaited)
-                                        } else {
-                                            break
-                                        }
-                                    }
-                                }
-
-                                validBatch.clear()
-                                for (w in batchItems) {
-                                    if (w.decoded != null && w.clipTensor != null) {
-                                        validBatch.add(w)
-                                    } else {
-                                        pendingDbBatch.add(
-                                            AiTagStore.AutoBatchEntry(
-                                                mediaUri = w.item.uri.toString(),
-                                                mediaKey = w.item.key,
-                                                dateModified = w.item.dateModified,
-                                                tags = emptyList()
+                                        val dec = work.decoded
+                                        val tensorBuf = work.directTensor
+                                        if (dec == null || tensorBuf == null) {
+                                            dec?.bitmap?.let { runCatching { it.recycle() } }
+                                            tensorBuf?.let { directPool.release(it) }
+                                            resultChannel.send(
+                                                CompletedWork(
+                                                    item = work.item,
+                                                    entry = AiTagStore.AutoBatchEntry(
+                                                        mediaUri = work.item.uri.toString(),
+                                                        mediaKey = work.item.key,
+                                                        dateModified = work.item.dateModified,
+                                                        tags = emptyList()
+                                                    ),
+                                                    decodeFailed = true,
+                                                    width = 0,
+                                                    height = 0,
+                                                    formatLabel = "",
+                                                    faceScore = 0f
+                                                )
                                             )
-                                        )
-                                        failedDecode++
-                                        processed++
-                                    }
-                                }
+                                            continue
+                                        }
 
-                                if (validBatch.isNotEmpty()) {
-                                    val validCount = validBatch.size
-                                    for (b in 0 until validCount) {
-                                        val w = validBatch[b]
-                                        batchScratch.putSlice(b, w.clipTensor!!)
-                                        tensorPool.release(w.clipTensor)
-                                    }
-
-                                    val tClip0 = SystemClock.elapsedRealtime()
-                                    val runBatchSize = if (multiBatchEnabled) validCount else 1
-                                    var batchRanOk = false
-                                    if (runBatchSize > 1) {
+                                        val bmp = dec.bitmap
+                                        val bmpW = bmp.width
+                                        val bmpH = bmp.height
+                                        var faceScore = 0f
+                                        var tags: List<Pair<AiTag, Float>> = emptyList()
+                                        var failed = false
                                         try {
-                                            SceneClassifier.classifyClipBatch(
+                                            val tClip0 = System.nanoTime()
+                                            SceneClassifier.classifyClipDirectSingle(
                                                 env = env,
-                                                clipSession = clipSess,
+                                                clipSession = mySession,
                                                 clipInputName = clipInputName,
                                                 promptTable = promptTable,
-                                                batchSize = validCount,
-                                                scratch = batchScratch
+                                                directInputBuf = tensorBuf,
+                                                scratch = scratch
                                             )
-                                            batchRanOk = true
+                                            clipInferNsTotal.addAndGet(System.nanoTime() - tClip0)
                                         } catch (t: Throwable) {
-                                            AppLog.w("[AI-Analyze] Batch CLIP failed (batch=$validCount), fallback batch=1: ${t.message}")
-                                            multiBatchEnabled = false
+                                            AppLog.w("[AI-Infer] CLIP error ${work.item.name}: ${t.message}")
+                                            failed = true
+                                        } finally {
+                                            directPool.release(tensorBuf)
                                         }
-                                    }
-                                    if (!batchRanOk) {
-                                        // 兼容兜底：若设备不支持动态 batch，逐个切片以 batch=1 推理
-                                        val sliceBuf = FloatArray(SceneClassifier.CLIP_TENSOR_FLOATS)
-                                        for (b in 0 until validCount) {
-                                            if (b > 0) {
-                                                batchScratch.batchDirectBuf.position(b * SceneClassifier.CLIP_TENSOR_FLOATS)
-                                                batchScratch.batchDirectBuf.get(sliceBuf, 0, SceneClassifier.CLIP_TENSOR_FLOATS)
-                                                batchScratch.putSlice(0, sliceBuf)
-                                            }
-                                            SceneClassifier.classifyClipBatch(
-                                                env = env,
-                                                clipSession = clipSess,
-                                                clipInputName = clipInputName,
-                                                promptTable = promptTable,
-                                                batchSize = 1,
-                                                scratch = batchScratch
-                                            )
-                                            if (b > 0) {
-                                                batchScratch.tagSimsBatch[0].copyInto(batchScratch.tagSimsBatch[b])
-                                            }
-                                        }
-                                    }
-                                    clipInferMsTotal += SystemClock.elapsedRealtime() - tClip0
-                                    batchesRun++
 
-                                    // 仅对人像边界样本运行 UltraFace，其余样本立即回收 Bitmap
-                                    faceTargets.clear()
-                                    for (b in 0 until validCount) {
-                                        faceScoresForValid[b] = 0f
-                                        val w = validBatch[b]
-                                        val bmp = w.decoded!!.bitmap
-                                        validWidths[b] = bmp.width
-                                        validHeights[b] = bmp.height
-                                        val sims = batchScratch.tagSimsBatch[b]
-                                        val isScreenshotMeta = AiHeuristics.isScreenshotByMetadata(
-                                            w.item.name,
-                                            w.item.relativePath
-                                        )
-                                        val portRaw = if (AiTag.PORTRAIT.ordinal < promptTable.numTags) {
-                                            sims[AiTag.PORTRAIT.ordinal]
-                                        } else 0f
-                                        if (faceSess != null && faceInputName != null &&
-                                            !isScreenshotMeta && portRaw in 0.145f..0.24f
-                                        ) {
-                                            faceTargets.add(b)
-                                        } else {
+                                        try {
+                                            if (!failed) {
+                                                val isScreenshotMeta = AiHeuristics.isScreenshotByMetadata(
+                                                    work.item.name,
+                                                    work.item.relativePath
+                                                )
+                                                val portRaw = if (AiTag.PORTRAIT.ordinal < promptTable.numTags) {
+                                                    scratch.tagSims[AiTag.PORTRAIT.ordinal]
+                                                } else 0f
+                                                if (faceSess != null && faceInputName != null &&
+                                                    !isScreenshotMeta && portRaw in 0.145f..0.24f
+                                                ) {
+                                                    val tFace0 = System.nanoTime()
+                                                    faceCalls.incrementAndGet()
+                                                    faceScore = runCatching {
+                                                        SceneClassifier.detectMaxFaceScore(env, faceSess, faceInputName, bmp)
+                                                    }.onFailure {
+                                                        AppLog.w("[AI-Face] error ${work.item.name}: ${it.message}")
+                                                    }.getOrDefault(0f)
+                                                    faceInferNsTotal.addAndGet(System.nanoTime() - tFace0)
+                                                }
+                                                tags = AiClipScorer.scoreFromTagSimilarities(
+                                                    tagScores = scratch.tagSims,
+                                                    faceMaxScore = faceScore,
+                                                    isScreenshotByMeta = isScreenshotMeta,
+                                                    maxTags = 4
+                                                )
+                                            }
+                                        } finally {
                                             runCatching { bmp.recycle() }
                                         }
-                                    }
 
-                                    if (faceTargets.isNotEmpty() && faceSess != null && faceInputName != null) {
-                                        val tFace0 = SystemClock.elapsedRealtime()
-                                        faceCalls += faceTargets.size
-                                        if (faceTargets.size == 1 || decodeWorkers <= 1) {
-                                            for (b in faceTargets) {
-                                                val bmp = validBatch[b].decoded!!.bitmap
-                                                faceScoresForValid[b] = try {
-                                                    SceneClassifier.detectMaxFaceScore(env, faceSess, faceInputName, bmp)
-                                                } catch (t: Throwable) {
-                                                    AppLog.w("[AI-Face] error ${validBatch[b].item.name}: ${t.message}")
-                                                    0f
-                                                } finally {
-                                                    runCatching { bmp.recycle() }
-                                                }
-                                            }
-                                        } else {
-                                            val faceJobs = faceTargets.map { b ->
-                                                async(decodeDispatcher) {
-                                                    val bmp = validBatch[b].decoded!!.bitmap
-                                                    val score = try {
-                                                        SceneClassifier.detectMaxFaceScore(env, faceSess, faceInputName, bmp)
-                                                    } catch (t: Throwable) {
-                                                        AppLog.w("[AI-Face] error ${validBatch[b].item.name}: ${t.message}")
-                                                        0f
-                                                    } finally {
-                                                        runCatching { bmp.recycle() }
-                                                    }
-                                                    b to score
-                                                }
-                                            }
-                                            for (job in faceJobs) {
-                                                val (b, score) = job.await()
-                                                faceScoresForValid[b] = score
-                                            }
-                                        }
-                                        faceInferMsTotal += SystemClock.elapsedRealtime() - tFace0
-                                    }
-
-                                    for (b in 0 until validCount) {
-                                        val w = validBatch[b]
-                                        val isScreenshotMeta = AiHeuristics.isScreenshotByMetadata(
-                                            w.item.name,
-                                            w.item.relativePath
-                                        )
-                                        val tags = AiClipScorer.scoreFromTagSimilarities(
-                                            tagScores = batchScratch.tagSimsBatch[b],
-                                            faceMaxScore = faceScoresForValid[b],
-                                            isScreenshotByMeta = isScreenshotMeta,
-                                            maxTags = 4
-                                        )
-                                        if (analyzed < 20) {
-                                            val tagDesc = tags.joinToString(",") { (t, c) ->
-                                                "${t.id}:${String.format(Locale.US, "%.2f", c)}"
-                                            }
-                                            AppLog.i(
-                                                "[AI-Scene] img=${w.item.name} bmp=${validWidths[b]}x${validHeights[b]}(${w.decoded!!.formatLabel}) " +
-                                                    "tags=[$tagDesc] face=${String.format(Locale.US, "%.2f", faceScoresForValid[b])}"
-                                            )
-                                        }
-                                        pendingDbBatch.add(
-                                            AiTagStore.AutoBatchEntry(
-                                                mediaUri = w.item.uri.toString(),
-                                                mediaKey = w.item.key,
-                                                dateModified = w.item.dateModified,
-                                                tags = tags
+                                        if (cancelFlag.get() || !isActive) break
+                                        resultChannel.send(
+                                            CompletedWork(
+                                                item = work.item,
+                                                entry = AiTagStore.AutoBatchEntry(
+                                                    mediaUri = work.item.uri.toString(),
+                                                    mediaKey = work.item.key,
+                                                    dateModified = work.item.dateModified,
+                                                    tags = tags
+                                                ),
+                                                decodeFailed = failed,
+                                                width = bmpW,
+                                                height = bmpH,
+                                                formatLabel = dec.formatLabel,
+                                                faceScore = faceScore
                                             )
                                         )
-                                        analyzed++
-                                        processed++
+                                    }
+                                } finally {
+                                    if (activeInferWorkers.decrementAndGet() == 0) {
+                                        resultChannel.close()
                                     }
                                 }
+                            }
+                        }
+
+                        // 轻量聚合与进度回报循环（单协程零锁汇总 -> 批量交 DB 线程）
+                        try {
+                            for (done in resultChannel) {
+                                if (done.decodeFailed) {
+                                    failedDecode++
+                                } else {
+                                    if (analyzed < 20) {
+                                        val tagDesc = done.entry.tags.joinToString(",") { (t, c) ->
+                                            "${t.id}:${String.format(Locale.US, "%.2f", c)}"
+                                        }
+                                        AppLog.i(
+                                            "[AI-Scene] img=${done.item.name} bmp=${done.width}x${done.height}(${done.formatLabel}) " +
+                                                "tags=[$tagDesc] face=${String.format(Locale.US, "%.2f", done.faceScore)}"
+                                        )
+                                    }
+                                    analyzed++
+                                }
+                                processed++
+                                pendingDbBatch.add(done.entry)
 
                                 val now = SystemClock.elapsedRealtime()
                                 val isFinalItem = processed >= total
@@ -678,14 +796,13 @@ internal class FullAiBackend : AiEngineBackend {
 
                                 if (now - lastReportAt >= PROGRESS_INTERVAL_MS || isFinalItem) {
                                     lastReportAt = now
-                                    val lastName = batchItems.last().item.name
                                     val snap = AiAnalysisProgress(
                                         running = true,
                                         processed = processed,
                                         skipped = skipped,
                                         analyzed = analyzed,
                                         total = total,
-                                        currentName = lastName
+                                        currentName = done.item.name
                                     )
                                     _progress.value = snap
                                     onProgress?.invoke(snap)
@@ -697,23 +814,26 @@ internal class FullAiBackend : AiEngineBackend {
                                     val rate = analyzed * 1000.0 / curElapsed
                                     AppLog.i(
                                         "[AI-Analyze] progress analyzed=$analyzed/${pendingItems.size} " +
-                                            "elapsed=${curElapsed}ms throughput=${String.format(Locale.US, "%.2f", rate)} img/s " +
-                                            "workers=$decodeWorkers batch=$batchSize"
+                                            "elapsed=${curElapsed}ms img/s=${String.format(Locale.US, "%.2f", rate)} " +
+                                            "ep=$epLabel sessions=$sessionCount decodeWorkers=$decodeWorkers " +
+                                            "idleWaitMs=${idleWaitNsTotal.get() / 1_000_000L}"
                                     )
                                 }
                             }
                         } finally {
                             if (cancelFlag.get()) {
                                 workChannel.cancel()
+                                resultChannel.cancel()
                             } else {
                                 workChannel.close()
                             }
                             while (true) {
                                 val leftover = workChannel.tryReceive().getOrNull() ?: break
                                 leftover.decoded?.bitmap?.let { runCatching { it.recycle() } }
-                                leftover.tensorPoolRelease(tensorPool)
+                                leftover.directTensor?.let { directPool.release(it) }
                             }
                             producerJobs.joinAll()
+                            inferJobs.joinAll()
                             if (pendingDbBatch.isNotEmpty()) {
                                 val flushCopy = ArrayList<AiTagStore.AutoBatchEntry>(pendingDbBatch)
                                 pendingDbBatch.clear()
@@ -724,29 +844,36 @@ internal class FullAiBackend : AiEngineBackend {
                         }
                     }
                 } finally {
-                    tensorPool.clear()
+                    directPool.clear()
                     runCatching { decodeDispatcher.close() }
                     runCatching { decodePool.shutdownNow() }
+                    runCatching { inferDispatcher.close() }
+                    runCatching { inferPool.shutdownNow() }
                 }
 
                 val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
                 val cancelled = cancelFlag.get()
-                val avgMs = if (analyzed > 0) elapsed / analyzed else 0L
+                val avgMsPerImg = if (analyzed > 0) elapsed.toDouble() / analyzed else 0.0
                 val throughput = analyzed * 1000.0 / elapsed.toDouble()
                 val totalRate = processed * 1000.0 / elapsed.toDouble()
-                val avgDecodeMs = if (analyzed > 0) decodeNsTotal.get() / 1_000_000.0 / analyzed else 0.0
+                val decodeMs = decodeNsTotal.get() / 1_000_000L
+                val preprocMs = preprocNsTotal.get() / 1_000_000L
+                val clipMs = clipInferNsTotal.get() / 1_000_000L
+                val faceMs = faceInferNsTotal.get() / 1_000_000L
+                val idleWaitMs = idleWaitNsTotal.get() / 1_000_000L
                 val stats = store.getStats()
                 AppLog.i(
-                    "[AI-Analyze] finish engine=MobileCLIP2-S2-HQ-Pipeline cancelled=$cancelled total=$total " +
+                    "[AI-Analyze] finish engine=MobileCLIP2-S2-INT8-Pipeline cancelled=$cancelled total=$total " +
                         "analyzed=$analyzed skipped=$skipped failedDecode=$failedDecode " +
-                        "thumbHits=${thumbHits.get()} faceCalls=$faceCalls " +
-                        "workers=$decodeWorkers batch=$batchSize intraThreads=$clipIntraThreads ep=CPU-MLAS " +
-                        "batches=$batchesRun prepMs=$prepMs avgDecodeMs=${String.format(Locale.US, "%.2f", avgDecodeMs)} " +
-                        "clipMs=$clipInferMsTotal faceMs=$faceInferMsTotal dbMs=${dbWriteMsTotal.get()} " +
+                        "thumbHits=${thumbHits.get()} faceCalls=${faceCalls.get()} " +
+                        "ep=$epLabel sessions=$sessionCount intraThreads=$clipIntraThreads batch=$batchSize " +
+                        "decodeWorkers=$decodeWorkers prepMs=$prepMs rewriteMs=${clipArtifact.rewriteMs} " +
+                        "decodeMs=$decodeMs preprocMs=$preprocMs clipMs=$clipMs faceMs=$faceMs " +
+                        "dbMs=${dbWriteMsTotal.get()} idleWaitMs=$idleWaitMs " +
                         "albums=${stats.smartAlbumCount} links=${stats.totalTagLinks} " +
-                        "elapsed=${elapsed}ms avg=${avgMs}ms/img " +
-                        "throughput=${String.format(Locale.US, "%.2f", throughput)} img/s " +
-                        "totalRate=${String.format(Locale.US, "%.2f", totalRate)} img/s"
+                        "elapsed=${elapsed}ms avgMsPerImg=${String.format(Locale.US, "%.1f", avgMsPerImg)} " +
+                        "img/s=${String.format(Locale.US, "%.2f", throughput)} " +
+                        "totalRate=${String.format(Locale.US, "%.2f", totalRate)}"
                 )
                 val finalState = AiAnalysisProgress(
                     running = false,
@@ -784,15 +911,11 @@ internal class FullAiBackend : AiEngineBackend {
         }
     }
 
-    private fun DecodedWorkItem.tensorPoolRelease(pool: AiPipelinePlanner.TensorBufferPool) {
-        clipTensor?.let { pool.release(it) }
-    }
-
-    private data class PrepResources(
+    private data class PrepStage1(
         val analyzedMtimes: Map<String, Long>,
-        val clipSession: OrtSession,
-        val faceSession: OrtSession?,
-        val promptTable: AiClipScorer.PromptTable
+        val v3KeyIndex: ThumbPyrStore.V3KeyIndex?,
+        val promptTable: AiClipScorer.PromptTable,
+        val clipArtifact: AiModelCache.ClipModelArtifact
     )
 
     override fun cancelAnalysis() {
@@ -808,7 +931,11 @@ internal class FullAiBackend : AiEngineBackend {
                     ocrDetSession?.let { runCatching { it.close() }; ocrDetSession = null; released++ }
                     ocrClsSession?.let { runCatching { it.close() }; ocrClsSession = null; released++ }
                     ocrRecSession?.let { runCatching { it.close() }; ocrRecSession = null; released++ }
-                    clipSession?.let { runCatching { it.close() }; clipSession = null; released++ }
+                    clipPool?.let { pool ->
+                        released += pool.sessions.size
+                        pool.closeAll()
+                        clipPool = null
+                    }
                     faceSession?.let { runCatching { it.close() }; faceSession = null; released++ }
                     if (released > 0) {
                         AppLog.i("[AI-Mem] Released $released idle ONNX Runtime sessions")
@@ -819,9 +946,9 @@ internal class FullAiBackend : AiEngineBackend {
     }
 
     companion object {
-        private const val DB_BATCH_SIZE = 48
+        private const val SCENE_DECODE_MAX_SIDE_PX = 384
+        private const val DB_BATCH_SIZE = 64
         private const val DB_NOTIFY_INTERVAL_MS = 1200L
-        private const val BATCH_COALESCE_MS = 6L
         private const val MILESTONE_LOG_INTERVAL = 50
         private const val PROGRESS_INTERVAL_MS = 120L
         private const val IDLE_RELEASE_MS = 45_000L

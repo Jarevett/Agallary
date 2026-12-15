@@ -38,8 +38,8 @@ import kotlin.math.min
  */
 internal object AiBitmapDecoder {
 
-    private const val MIN_ACCEPTABLE_THUMB_LONG_SIDE = 320
-    private const val MIN_ACCEPTABLE_THUMB_SHORT_SIDE = 224
+    private const val MIN_ACCEPTABLE_THUMB_LONG_SIDE = 256
+    private const val MIN_ACCEPTABLE_THUMB_SHORT_SIDE = 160
     private const val HEADER_PEEK_BYTES = 16 * 1024
 
     private val sharedRouter: ImageRouter by lazy { ImageRouter(AvifDecoder()) }
@@ -54,18 +54,24 @@ internal object AiBitmapDecoder {
         val fromThumbCache: Boolean = false
     )
 
-    /** 批量场景分析专用：优先复用 `ThumbPyrStore` 512px 清晰档，拒绝低清糊图，未命中按 512px 解码原图 */
+    /**
+     * 批量场景分析专用：优先 O(1) 索引跳过缺失缩略图并复用 `ThumbPyrStore` 512/256px 清晰档，
+     * 拒绝低清 96/128px 糊图；未命中时按 `maxSidePx`（默认 384px，严格覆盖 256×256 CLIP 与 320×240 UltraFace）高效降采样解码原图。
+     */
     suspend fun decodeForScene(
         context: Context,
         item: MediaItem,
-        maxSidePx: Int = 512
+        maxSidePx: Int = 384,
+        v3KeyIndex: ThumbPyrStore.V3KeyIndex? = null
     ): DecodedForAi? {
-        // 仅接受 >= 320px（优先 512px 清晰档），绝不拿 96px/128px 模糊缩略图喂视觉大模型
-        val cached = readCrispThumbFromPyr(context, item)
-        if (cached != null) {
-            val usable = ensureSoftwareReadable(cached, maxSidePx)
-            if (usable != null) {
-                return DecodedForAi(bitmap = usable, formatLabel = "THUMB_512", fromThumbCache = true)
+        val canHitPyr = v3KeyIndex == null || (!v3KeyIndex.isEmpty && mayExistInV3Index(v3KeyIndex, item))
+        if (canHitPyr) {
+            val cached = readCrispThumbFromPyr(context, item)
+            if (cached != null) {
+                val usable = ensureSoftwareReadable(cached, maxSidePx.coerceAtLeast(512))
+                if (usable != null) {
+                    return DecodedForAi(bitmap = usable, formatLabel = "THUMB_PYR", fromThumbCache = true)
+                }
             }
         }
         return decodeFullFormat(
@@ -84,20 +90,41 @@ internal object AiBitmapDecoder {
         maxSidePx: Int = 2048
     ): DecodedForAi? = decodeFullFormat(context, uri, localPath, maxSidePx)
 
+    private fun mayExistInV3Index(index: ThumbPyrStore.V3KeyIndex, item: MediaItem): Boolean {
+        val vol = item.volume
+        val id = item.id
+        val mtime = item.dateModified
+        if (index.containsMediaKey("v3:$vol:$id:$mtime")) return true
+        val aliasVol = when (vol) {
+            "external_primary" -> "external"
+            "external" -> "external_primary"
+            else -> null
+        }
+        if (aliasVol != null && index.containsMediaKey("v3:$aliasVol:$id:$mtime")) return true
+        if (vol == "local") {
+            if (item.dateTaken > 0L && index.containsMediaKey("v3:local:$id:${item.dateTaken}")) return true
+            if (mtime > 10_000_000_000L && index.containsMediaKey("v3:local:$id:${mtime / 1000L}")) return true
+            if (mtime in 1L..10_000_000_000L && index.containsMediaKey("v3:local:$id:${mtime * 1000L}")) return true
+        } else if (mtime > 10_000_000_000L) {
+            if (index.containsMediaKey("v3:$vol:$id:${mtime / 1000L}")) return true
+        }
+        return false
+    }
+
     private fun readCrispThumbFromPyr(context: Context, item: MediaItem): Bitmap? {
         fun acceptOrRecycle(bmp: Bitmap?): Bitmap? {
             if (bmp == null) return null
             val longest = max(bmp.width, bmp.height)
             val shortest = min(bmp.width, bmp.height)
-            if (longest >= MIN_ACCEPTABLE_THUMB_LONG_SIDE || shortest >= MIN_ACCEPTABLE_THUMB_SHORT_SIDE) {
+            if (longest >= 320 || (longest >= MIN_ACCEPTABLE_THUMB_LONG_SIDE && shortest >= MIN_ACCEPTABLE_THUMB_SHORT_SIDE)) {
                 return bmp
             }
             runCatching { bmp.recycle() }
             return null
         }
 
-        // 先精准请求 512px 档（兼容全部 volume/mtime 别名，不降级拿 96/128px），其次 384px / 256px（仅接受 >= 320 长边或 >= 224 短边）
-        for (tier in intArrayOf(512, 384, 256)) {
+        // ThumbPrebuilder 固定写入 512 / 256 / 96 档：优先直读 512，未命中才查 256，省去无效 384 次级 stat
+        for (tier in intArrayOf(512, 256)) {
             acceptOrRecycle(
                 runCatching { ThumbPyrStore.readTierWithAliases(context, item, tier, allowLowerFallback = false) }.getOrNull()
             )?.let { return it }

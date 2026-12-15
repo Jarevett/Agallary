@@ -40,6 +40,7 @@ internal object SceneClassifier {
 
     private val CLIP_LUT = FloatArray(256) { i -> i * (1f / 255f) }
     private val FACE_LUT = FloatArray(256) { i -> (i - 127f) * (1f / 128f) }
+    private val CLIP_SHAPE_1 = longArrayOf(1L, 3L, CLIP_SIZE.toLong(), CLIP_SIZE.toLong())
 
     data class ClassificationDetail(
         val tags: List<Pair<AiTag, Float>>,
@@ -96,14 +97,70 @@ internal object SceneClassifier {
         }
     }
 
+    /** 供多 Session 并发推理线程各自独占的零分配输出缓冲，杜绝跨线程竞争 */
+    class WorkerInferenceScratch(
+        val dim: Int,
+        val numTags: Int
+    ) {
+        val embedding = FloatArray(dim)
+        val normEmb = FloatArray(dim)
+        val tagSims = FloatArray(numTags)
+    }
+
     private val tlScratch = ThreadLocal.withInitial { WorkerScratch() }
+
+    /**
+     * 在解码工作线程中直接将位图预处理并写入复用的 Direct `FloatBuffer`（`[1, 3, 256, 256]`），
+     * 推理线程拿到后零拷贝直传 `OnnxTensor.createTensor`，彻底消除消费侧 786 KB 二次拷贝与 Java 堆 GC。
+     */
+    fun preprocessClipTensorDirect(bitmap: Bitmap, dstDirectBuf: FloatBuffer) {
+        val scratch = tlScratch.get()!!
+        preprocessClipTensorInto(bitmap, scratch.clipTensor, scratch)
+        dstDirectBuf.clear()
+        dstDirectBuf.put(scratch.clipTensor, 0, CLIP_TENSOR_FLOATS)
+        dstDirectBuf.flip()
+    }
+
+    /**
+     * 零拷贝单图 Direct Buffer 推理（专供多 Session 并发模式 `batch=1` 静态形状热路径）。
+     */
+    fun classifyClipDirectSingle(
+        env: OrtEnvironment,
+        clipSession: OrtSession,
+        clipInputName: String,
+        promptTable: AiClipScorer.PromptTable,
+        directInputBuf: FloatBuffer,
+        scratch: WorkerInferenceScratch
+    ) {
+        directInputBuf.position(0)
+        directInputBuf.limit(CLIP_TENSOR_FLOATS)
+        val dim = promptTable.dim
+        OnnxTensor.createTensor(env, directInputBuf, CLIP_SHAPE_1).use { tensor ->
+            clipSession.run(mapOf(clipInputName to tensor)).use { results ->
+                val out = results[0] as OnnxTensor
+                val fb = out.floatBuffer
+                val n = min(dim, fb.remaining())
+                fb.get(scratch.embedding, 0, n)
+            }
+        }
+        AiClipScorer.computeTagSimilaritiesInto(
+            imageEmbedding = scratch.embedding,
+            embeddingOffset = 0,
+            table = promptTable,
+            outTagMax = scratch.tagSims,
+            scratchNormEmb = scratch.normEmb
+        )
+    }
 
     /**
      * 在解码工作线程中将任意位图预处理为 CLIP NCHW `[0, 1]` 浮点张量并写入 [dstTensor]，
      * 与主推理阶段完全流水线并行。
      */
     fun preprocessClipTensor(bitmap: Bitmap, dstTensor: FloatArray) {
-        val scratch = tlScratch.get()!!
+        preprocessClipTensorInto(bitmap, dstTensor, tlScratch.get()!!)
+    }
+
+    private fun preprocessClipTensorInto(bitmap: Bitmap, dstTensor: FloatArray, scratch: WorkerScratch) {
         scratch.srcRect.set(0, 0, bitmap.width, bitmap.height)
         scratch.clipCanvas.drawBitmap(bitmap, scratch.srcRect, scratch.dstClipRect, scratch.paint)
         scratch.clipBitmap.getPixels(scratch.clipPixels, 0, CLIP_SIZE, 0, 0, CLIP_SIZE, CLIP_SIZE)
