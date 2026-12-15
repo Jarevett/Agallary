@@ -60,12 +60,23 @@ object AvifProbe {
      */
     fun inspect(bytes: ByteArray): ContainerInfo {
         val av1 = av1Config(bytes)
+        var (w, h) = spatialMaxArea(bytes)
+        var color = colorInfo(bytes)
+        if (w <= 0 || h <= 0) {
+            val track = runCatching { AvifTrackParser.parse(bytes) }.getOrNull()
+            if (track != null && track.width > 0 && track.height > 0) {
+                val swapped = track.rotationDegrees % 180 != 0
+                w = if (swapped) track.height else track.width
+                h = if (swapped) track.width else track.height
+                if (color == null) color = track.color
+            }
+        }
         return ContainerInfo(
-            width = spatialMaxArea(bytes).first,
-            height = spatialMaxArea(bytes).second,
+            width = w,
+            height = h,
             av1 = av1,
             grid = find(bytes, GRID) != null,
-            color = colorInfo(bytes)
+            color = color
         )
     }
 
@@ -118,32 +129,41 @@ object AvifProbe {
     private val ISPE = byteArrayOf(0x69, 0x73, 0x70, 0x65) // 'ispe'
     private val GRID = byteArrayOf(0x67, 0x72, 0x69, 0x64) // 'grid'
 
-    /** 在头部范围内找所有 ispe，取面积最大的那个宽高 */
+    /** 在头部范围内找所有 ispe，取面积最大的那个宽高；头部未找到时再退回全文件扫描（兼容 meta 位于 mdat 后的文件） */
     private fun spatialMaxArea(bytes: ByteArray): Pair<Int, Int> {
-        val limit = minOf(bytes.size, 256 * 1024)
-        var bestW = 0
-        var bestH = 0
-        var bestArea = 0L
-        var i = 0
-        while (i + 16 <= limit) {
-            if (bytes[i] == ISPE[0] && bytes[i + 1] == ISPE[1] &&
-                bytes[i + 2] == ISPE[2] && bytes[i + 3] == ISPE[3]
-            ) {
-                // ispe: size(4) 'ispe'(4) version+flags(4) width(4) height(4)
-                val w = readU32(bytes, i + 8)
-                val h = readU32(bytes, i + 12)
-                if (w in 1..65535 && h in 1..65535) {
-                    val area = w.toLong() * h
-                    if (area > bestArea) {
-                        bestArea = area
-                        bestW = w
-                        bestH = h
+        fun scanRange(from: Int, to: Int): Pair<Int, Int> {
+            var bestW = 0
+            var bestH = 0
+            var bestArea = 0L
+            var i = maxOf(0, from)
+            val end = minOf(to, bytes.size)
+            while (i + 16 <= end) {
+                if (bytes[i] == ISPE[0] && bytes[i + 1] == ISPE[1] &&
+                    bytes[i + 2] == ISPE[2] && bytes[i + 3] == ISPE[3]
+                ) {
+                    // ispe: size(4) 'ispe'(4) version+flags(4) width(4) height(4)
+                    val w = readU32(bytes, i + 8)
+                    val h = readU32(bytes, i + 12)
+                    if (w in 1..65535 && h in 1..65535) {
+                        val area = w.toLong() * h
+                        if (area > bestArea) {
+                            bestArea = area
+                            bestW = w
+                            bestH = h
+                        }
                     }
                 }
+                i++
             }
-            i++
+            return bestW to bestH
         }
-        return bestW to bestH
+        val headLimit = minOf(bytes.size, 256 * 1024)
+        val headHit = scanRange(0, headLimit)
+        if (headHit.first > 0 && headHit.second > 0) return headHit
+        if (headLimit < bytes.size) {
+            return scanRange(maxOf(0, headLimit - 16), bytes.size)
+        }
+        return 0 to 0
     }
 
     /** AVIF/AV1 的编码配置摘要 */

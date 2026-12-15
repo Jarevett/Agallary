@@ -56,6 +56,11 @@ class GlFrameReader(
     private var alphaTexture = 0
     private var alphaSt: SurfaceTexture? = null
     private var alphaSurface: Surface? = null
+    private val alphaFrameLock = Object()
+    @Volatile private var alphaFrameReady = false
+
+    private var callbackThread: android.os.HandlerThread? = null
+    private var callbackHandler: android.os.Handler? = null
 
     /** 合成用：输出纹理 + 其 FBO */
     private var outTexture = 0
@@ -160,6 +165,11 @@ class GlFrameReader(
         snapTexMatrix = GLES20.glGetUniformLocation(snapshotProgram, "uTexMatrix")
         snapSampler = GLES20.glGetUniformLocation(snapshotProgram, "uTex")
 
+        val cbThread = android.os.HandlerThread("gl-frame-cb").apply { start() }
+        val cbHandler = android.os.Handler(cbThread.looper)
+        callbackThread = cbThread
+        callbackHandler = cbHandler
+
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
         colorTexture = ids[0]
@@ -171,7 +181,7 @@ class GlFrameReader(
                     colorFrameReady = true
                     colorFrameLock.notifyAll()
                 }
-            }, android.os.Handler(android.os.Looper.getMainLooper()))
+            }, cbHandler)
         }
         colorSurface = Surface(colorSt)
 
@@ -196,7 +206,15 @@ class GlFrameReader(
             GLES20.glGenTextures(1, ids, 0)
             alphaTexture = ids[0]
             bindOesTexture(alphaTexture)
-            alphaSt = SurfaceTexture(alphaTexture).apply { setDefaultBufferSize(srcWidth, srcHeight) }
+            alphaSt = SurfaceTexture(alphaTexture).apply {
+                setDefaultBufferSize(srcWidth, srcHeight)
+                setOnFrameAvailableListener({
+                    synchronized(alphaFrameLock) {
+                        alphaFrameReady = true
+                        alphaFrameLock.notifyAll()
+                    }
+                }, cbHandler)
+            }
             alphaSurface = Surface(alphaSt)
         } else {
             alloc2dTexture(
@@ -243,6 +261,28 @@ class GlFrameReader(
     fun updateAlpha(timeoutMs: Long): Boolean {
         val st = alphaSt ?: return false
         if (!awaitTexture(st, timeoutMs)) return false
+        st.getTransformMatrix(alphaMatrix)
+        return true
+    }
+
+    /** 复位 Alpha 纹理到达标记 */
+    fun resetAlphaFrameReady() {
+        synchronized(alphaFrameLock) { alphaFrameReady = false }
+    }
+
+    /** 严格等待 Alpha onFrameAvailable 回调后再 updateTexImage */
+    fun awaitNewAlphaFrame(timeoutMs: Long): Boolean {
+        val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs
+        synchronized(alphaFrameLock) {
+            while (!alphaFrameReady) {
+                val left = deadline - android.os.SystemClock.elapsedRealtime()
+                if (left <= 0L) return false
+                alphaFrameLock.wait(left)
+            }
+            alphaFrameReady = false
+        }
+        val st = alphaSt ?: return false
+        st.updateTexImage()
         st.getTransformMatrix(alphaMatrix)
         return true
     }
@@ -377,6 +417,9 @@ class GlFrameReader(
         display = EGL14.EGL_NO_DISPLAY
         context = EGL14.EGL_NO_CONTEXT
         eglSurface = EGL14.EGL_NO_SURFACE
+        runCatching { callbackThread?.quitSafely() }
+        callbackThread = null
+        callbackHandler = null
     }
 
     private fun alloc2dTexture(id: Int, width: Int, height: Int, pixels: ByteArray? = null) {

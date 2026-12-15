@@ -29,11 +29,35 @@ object AvifSoftwareDecoder {
         val end = ftypSize.coerceAtMost(bytes.size.toLong()).toInt()
         val major = ascii(bytes, 8, 4)
         if (major == "avif" || major == "avis") return true
+        var hasMsf1OrMif1 = (major == "msf1" || major == "mif1")
         var p = 16
         while (p + 4 <= end) {
             val brand = ascii(bytes, p, 4)
             if (brand == "avif" || brand == "avis") return true
+            if (brand == "msf1" || brand == "mif1") hasMsf1OrMif1 = true
             p += 4
+        }
+        if (hasMsf1OrMif1) {
+            val scanLimit = minOf(bytes.size, 8192)
+            val hasHevc = containsTag(bytes, "hvc1", scanLimit) ||
+                containsTag(bytes, "hev1", scanLimit) ||
+                containsTag(bytes, "hvcC", scanLimit)
+            val hasAv1 = containsTag(bytes, "av01", scanLimit) ||
+                containsTag(bytes, "av1C", scanLimit)
+            if (hasAv1 && !hasHevc) return true
+        }
+        return false
+    }
+
+    private fun containsTag(data: ByteArray, tag: String, limit: Int): Boolean {
+        val needle = tag.toByteArray(Charsets.US_ASCII)
+        val last = minOf(limit, data.size) - needle.size
+        var i = 0
+        while (i <= last) {
+            if (data[i] == needle[0] && data[i + 1] == needle[1] &&
+                data[i + 2] == needle[2] && data[i + 3] == needle[3]
+            ) return true
+            i++
         }
         return false
     }
@@ -152,25 +176,53 @@ object AvifSoftwareDecoder {
                 val swapped = track.rotationDegrees % 180 != 0
                 val rawReqW = if (swapped) targetH else targetW
                 val rawReqH = if (swapped) targetW else targetH
-                val bmp = HdrNativeDecoder.decodeAv1ObuSdrSlice(
-                    primaryBuf = bytes,
-                    primaryOffset = s0.offset,
-                    primaryLength = s0.size,
-                    alphaBuf = if (a0 != null) bytes else null,
-                    alphaOffset = a0?.first ?: 0,
-                    alphaLength = a0?.second ?: 0,
-                    primaries = if (tcHasNclx) tc!!.primaries else primaries,
-                    transfer = if (tcHasNclx) tc!!.transfer else transfer,
-                    matrix = if (tcHasNclx) tc!!.matrix else matrix,
-                    colorRange = if (tcHasNclx) (if (tc!!.fullRange) 1 else 0) else colorRange,
-                    targetW = rawReqW,
-                    targetH = rawReqH,
-                    rotDeg = track.rotationDegrees,
-                    mirrorAxis = -1,
-                    maxThreads = maxThreads,
-                    useRgb565 = useRgb565 && a0 == null,
-                    preferP3 = preferP3
-                )
+                val prefix = track.seqHeaderPrefix
+                val bmp = if (prefix != null && prefix.isNotEmpty()) {
+                    val sample0 = bytes.copyOfRange(s0.offset, s0.offset + s0.size)
+                    val combined = if (AvifItemExtractor.sequenceHeaderObu(sample0) == null) {
+                        prefix + sample0
+                    } else sample0
+                    val alpha0 = a0?.let { (ao, asz) -> bytes.copyOfRange(ao, ao + asz) }
+                    HdrNativeDecoder.decodeAv1ObuSdrSlice(
+                        primaryBuf = combined,
+                        primaryOffset = 0,
+                        primaryLength = combined.size,
+                        alphaBuf = alpha0,
+                        alphaOffset = 0,
+                        alphaLength = alpha0?.size ?: 0,
+                        primaries = if (tcHasNclx) tc!!.primaries else primaries,
+                        transfer = if (tcHasNclx) tc!!.transfer else transfer,
+                        matrix = if (tcHasNclx) tc!!.matrix else matrix,
+                        colorRange = if (tcHasNclx) (if (tc!!.fullRange) 1 else 0) else colorRange,
+                        targetW = rawReqW,
+                        targetH = rawReqH,
+                        rotDeg = track.rotationDegrees,
+                        mirrorAxis = -1,
+                        maxThreads = maxThreads,
+                        useRgb565 = useRgb565 && a0 == null,
+                        preferP3 = preferP3
+                    )
+                } else {
+                    HdrNativeDecoder.decodeAv1ObuSdrSlice(
+                        primaryBuf = bytes,
+                        primaryOffset = s0.offset,
+                        primaryLength = s0.size,
+                        alphaBuf = if (a0 != null) bytes else null,
+                        alphaOffset = a0?.first ?: 0,
+                        alphaLength = a0?.second ?: 0,
+                        primaries = if (tcHasNclx) tc!!.primaries else primaries,
+                        transfer = if (tcHasNclx) tc!!.transfer else transfer,
+                        matrix = if (tcHasNclx) tc!!.matrix else matrix,
+                        colorRange = if (tcHasNclx) (if (tc!!.fullRange) 1 else 0) else colorRange,
+                        targetW = rawReqW,
+                        targetH = rawReqH,
+                        rotDeg = track.rotationDegrees,
+                        mirrorAxis = -1,
+                        maxThreads = maxThreads,
+                        useRgb565 = useRgb565 && a0 == null,
+                        preferP3 = preferP3
+                    )
+                }
                 if (bmp != null) return bmp
             }
         }
@@ -747,7 +799,9 @@ internal object AvifTrackParser {
         val samples: List<Sample>,
         val alphaSamples: List<Pair<Int, Int>>?,
         val color: AvifProbe.ColorInfo?,
-        val loopCount: Int
+        val loopCount: Int,
+        /** 来自 stsd/meta av1C configOBUs 的序列头前缀（当 sample 0 自身未带 OBU_SEQUENCE_HEADER 时补全） */
+        val seqHeaderPrefix: ByteArray? = null
     ) {
         val totalDurationMs: Int get() = samples.sumOf { it.durationMs }
     }
@@ -755,20 +809,22 @@ internal object AvifTrackParser {
     private data class Box(val type: String, val payload: Int, val end: Int)
 
     private data class ParsedTrack(
+        val trackId: Int,
         val handler: String,
         val codec: String,
         val width: Int,
         val height: Int,
         val rotationDegrees: Int,
         val samples: List<Sample>,
-        val color: AvifProbe.ColorInfo?
+        val color: AvifProbe.ColorInfo?,
+        val seqHeaderPrefix: ByteArray?
     )
 
     fun parse(bytes: ByteArray): Track? {
         val top = boxes(bytes, 0, bytes.size)
         val moov = top.firstOrNull { it.type == "moov" } ?: return null
         val moovKids = boxes(bytes, moov.payload, moov.end)
-        val parsed = moovKids.filter { it.type == "trak" }.mapNotNull { parseTrak(bytes, it) }
+        val parsed = moovKids.filter { it.type == "trak" }.mapNotNull { parseTrak(bytes, it, top) }
         val colorTrack = parsed.firstOrNull { it.handler == "pict" && it.codec == "av01" }
             ?: parsed.firstOrNull { it.handler == "vide" && it.codec == "av01" }
             ?: parsed.firstOrNull { it.codec == "av01" && it.handler != "auxv" }
@@ -776,21 +832,31 @@ internal object AvifTrackParser {
         val alphaTrack = parsed.firstOrNull { it.handler == "auxv" && it.codec == "av01" }
         val alphaPairs = alphaTrack?.samples?.takeIf { it.size == colorTrack.samples.size }
             ?.map { it.offset to it.size }
+        val resolvedColor = colorTrack.color ?: runCatching { AvifProbe.colorInfo(bytes) }.getOrNull()
+        val resolvedRotation = if (colorTrack.rotationDegrees != 0) {
+            colorTrack.rotationDegrees
+        } else {
+            parseMetaRotation(bytes, top)
+        }
+        val seqPrefix = colorTrack.seqHeaderPrefix ?: parseMetaAv1SeqHeader(bytes, top)
         return Track(
             width = colorTrack.width,
             height = colorTrack.height,
-            rotationDegrees = colorTrack.rotationDegrees,
+            rotationDegrees = resolvedRotation,
             samples = colorTrack.samples,
             alphaSamples = alphaPairs,
-            color = colorTrack.color,
-            loopCount = 0
+            color = resolvedColor,
+            loopCount = 0,
+            seqHeaderPrefix = seqPrefix
         )
     }
 
-    private fun parseTrak(data: ByteArray, trak: Box): ParsedTrack? {
+    private fun parseTrak(data: ByteArray, trak: Box, topBoxes: List<Box>): ParsedTrack? {
         val kids = boxes(data, trak.payload, trak.end)
         val tkhd = kids.firstOrNull { it.type == "tkhd" }
+        val trackId = tkhd?.let { parseTkhdId(data, it) } ?: 0
         val rotation = tkhd?.let { parseTkhdRotation(data, it) } ?: 0
+        val tkhdDims = tkhd?.let { parseTkhdDimensions(data, it) }
         val mdia = kids.firstOrNull { it.type == "mdia" } ?: return null
         val mdiaKids = boxes(data, mdia.payload, mdia.end)
         val mdhd = mdiaKids.firstOrNull { it.type == "mdhd" } ?: return null
@@ -803,37 +869,161 @@ internal object AvifTrackParser {
         val stblKids = boxes(data, stbl.payload, stbl.end)
 
         val stsd = stblKids.firstOrNull { it.type == "stsd" } ?: return null
-        val (codec, w, h, colr) = parseStsd(data, stsd) ?: return null
+        val stsdInfo = parseStsd(data, stsd) ?: return null
+        val codec = stsdInfo.codec
+        var w = stsdInfo.w
+        var h = stsdInfo.h
+        if ((w <= 0 || h <= 0) && tkhdDims != null && tkhdDims.first > 0 && tkhdDims.second > 0) {
+            w = tkhdDims.first
+            h = tkhdDims.second
+        }
+        val colr = stsdInfo.color
+        val seqPrefix = stsdInfo.seqHeaderPrefix
 
-        val sizes = stblKids.firstOrNull { it.type == "stsz" }?.let { parseStsz(data, it) } ?: return null
-        if (sizes.isEmpty()) return null
+        val sizes = stblKids.firstOrNull { it.type == "stsz" }?.let { parseStsz(data, it) }
         val chunkOffsets = (stblKids.firstOrNull { it.type == "stco" }?.let { parseStco(data, it) }
-            ?: stblKids.firstOrNull { it.type == "co64" }?.let { parseCo64(data, it) }) ?: return null
-        val stsc = stblKids.firstOrNull { it.type == "stsc" }?.let { parseStsc(data, it) } ?: return null
-        val durations = stblKids.firstOrNull { it.type == "stts" }?.let { parseStts(data, it, sizes.size, timescale) }
-            ?: IntArray(sizes.size) { 83 }
+            ?: stblKids.firstOrNull { it.type == "co64" }?.let { parseCo64(data, it) })
+        val stsc = stblKids.firstOrNull { it.type == "stsc" }?.let { parseStsc(data, it) }
 
-        val samples = ArrayList<Sample>(sizes.size)
-        var sampleIdx = 0
-        val chunkCount = chunkOffsets.size
-        for (c in 0 until chunkCount) {
-            val chunkNum1Based = c + 1
-            var spc = 1
-            for (entry in stsc) {
-                if (chunkNum1Based >= entry.first) spc = entry.second else break
+        val samples = if (sizes != null && sizes.isNotEmpty() && chunkOffsets != null && stsc != null) {
+            val durations = stblKids.firstOrNull { it.type == "stts" }?.let { parseStts(data, it, sizes.size, timescale) }
+                ?: IntArray(sizes.size) { 83 }
+            val out = ArrayList<Sample>(sizes.size)
+            var sampleIdx = 0
+            val chunkCount = chunkOffsets.size
+            for (c in 0 until chunkCount) {
+                val chunkNum1Based = c + 1
+                var spc = 1
+                for (entry in stsc) {
+                    if (chunkNum1Based >= entry.first) spc = entry.second else break
+                }
+                var off = chunkOffsets[c]
+                for (k in 0 until spc) {
+                    if (sampleIdx >= sizes.size) break
+                    val sz = sizes[sampleIdx]
+                    if (off < 0 || off + sz > data.size) return null
+                    if (sz > 0) {
+                        out.add(Sample(off.toInt(), sz, durations[sampleIdx].coerceIn(16, 10_000)))
+                    }
+                    off += sz
+                    sampleIdx++
+                }
             }
-            var off = chunkOffsets[c]
-            for (k in 0 until spc) {
-                if (sampleIdx >= sizes.size) break
-                val sz = sizes[sampleIdx]
-                if (off < 0 || off + sz > data.size) return null
-                samples.add(Sample(off.toInt(), sz, durations[sampleIdx].coerceIn(16, 10_000)))
-                off += sz
-                sampleIdx++
+            out
+        } else {
+            // 兼容分片 avis（moof/traf/trun）
+            parseFragmentedSamples(data, topBoxes, trackId, timescale)
+        }
+        if (samples.isEmpty() || w <= 0 || h <= 0) return null
+        return ParsedTrack(trackId, handler, codec, w, h, rotation, samples, colr, seqPrefix)
+    }
+
+    private fun parseTkhdId(data: ByteArray, tkhd: Box): Int {
+        val ver = u8(data, tkhd.payload)
+        val idOff = tkhd.payload + if (ver == 1) 20 else 12
+        if (idOff + 4 > tkhd.end) return 0
+        return u32(data, idOff).toInt()
+    }
+
+    private fun parseTkhdDimensions(data: ByteArray, tkhd: Box): Pair<Int, Int>? {
+        val ver = u8(data, tkhd.payload)
+        val dimOff = tkhd.payload + if (ver == 1) 88 else 76
+        if (dimOff + 8 > tkhd.end) return null
+        val w = (u32(data, dimOff) ushr 16).toInt()
+        val h = (u32(data, dimOff + 4) ushr 16).toInt()
+        return if (w in 1..65535 && h in 1..65535) (w to h) else null
+    }
+
+    private fun parseMetaRotation(data: ByteArray, topBoxes: List<Box>): Int {
+        val meta = topBoxes.firstOrNull { it.type == "meta" } ?: return 0
+        if (meta.payload + 4 > meta.end) return 0
+        val kids = boxes(data, meta.payload + 4, meta.end)
+        val iprp = kids.firstOrNull { it.type == "iprp" } ?: return 0
+        val ipco = boxes(data, iprp.payload, iprp.end).firstOrNull { it.type == "ipco" } ?: return 0
+        val irot = boxes(data, ipco.payload, ipco.end).firstOrNull { it.type == "irot" } ?: return 0
+        if (irot.payload >= irot.end) return 0
+        val ccw = (u8(data, irot.payload) and 0x03) * 90
+        return (360 - ccw) % 360
+    }
+
+    private fun parseMetaAv1SeqHeader(data: ByteArray, topBoxes: List<Box>): ByteArray? {
+        val meta = topBoxes.firstOrNull { it.type == "meta" } ?: return null
+        if (meta.payload + 4 > meta.end) return null
+        val kids = boxes(data, meta.payload + 4, meta.end)
+        val iprp = kids.firstOrNull { it.type == "iprp" } ?: return null
+        val ipco = boxes(data, iprp.payload, iprp.end).firstOrNull { it.type == "ipco" } ?: return null
+        val av1c = boxes(data, ipco.payload, ipco.end).firstOrNull { it.type == "av1C" } ?: return null
+        if (av1c.payload + 4 >= av1c.end) return null
+        val configObus = data.copyOfRange(av1c.payload + 4, av1c.end)
+        return AvifItemExtractor.sequenceHeaderObu(configObus)
+    }
+
+    private fun parseFragmentedSamples(
+        data: ByteArray,
+        topBoxes: List<Box>,
+        targetTrackId: Int,
+        timescale: Long
+    ): List<Sample> {
+        val out = ArrayList<Sample>()
+        for (moof in topBoxes) {
+            if (moof.type != "moof") continue
+            val moofBase = moof.payload - 8
+            for (traf in boxes(data, moof.payload, moof.end)) {
+                if (traf.type != "traf") continue
+                val tKids = boxes(data, traf.payload, traf.end)
+                val tfhd = tKids.firstOrNull { it.type == "tfhd" } ?: continue
+                if (tfhd.payload + 8 > tfhd.end) continue
+                val tfFlags = (u8(data, tfhd.payload + 1) shl 16) or
+                    (u8(data, tfhd.payload + 2) shl 8) or u8(data, tfhd.payload + 3)
+                val tid = u32(data, tfhd.payload + 4).toInt()
+                if (targetTrackId != 0 && tid != targetTrackId) continue
+                var p = tfhd.payload + 8
+                var baseDataOffset = moofBase.toLong()
+                if ((tfFlags and 0x01) != 0 && p + 8 <= tfhd.end) {
+                    baseDataOffset = u64(data, p)
+                    p += 8
+                }
+                if ((tfFlags and 0x02) != 0) p += 4
+                var defDuration = 0L
+                if ((tfFlags and 0x08) != 0 && p + 4 <= tfhd.end) {
+                    defDuration = u32(data, p)
+                    p += 4
+                }
+                var defSize = 0
+                if ((tfFlags and 0x10) != 0 && p + 4 <= tfhd.end) {
+                    defSize = u32(data, p).toInt()
+                    p += 4
+                }
+                for (trun in tKids) {
+                    if (trun.type != "trun" || trun.payload + 8 > trun.end) continue
+                    val trFlags = (u8(data, trun.payload + 1) shl 16) or
+                        (u8(data, trun.payload + 2) shl 8) or u8(data, trun.payload + 3)
+                    val sampleCount = u32(data, trun.payload + 4).coerceAtMost(32768L).toInt()
+                    var tp = trun.payload + 8
+                    val dataOffset = if ((trFlags and 0x01) != 0 && tp + 4 <= trun.end) {
+                        s32(data, tp).also { tp += 4 }.toLong()
+                    } else 0L
+                    if ((trFlags and 0x04) != 0) tp += 4
+                    var curOff = baseDataOffset + dataOffset
+                    for (i in 0 until sampleCount) {
+                        val dur = if ((trFlags and 0x100) != 0 && tp + 4 <= trun.end) {
+                            u32(data, tp).also { tp += 4 }
+                        } else defDuration
+                        val sz = if ((trFlags and 0x200) != 0 && tp + 4 <= trun.end) {
+                            u32(data, tp).toInt().also { tp += 4 }
+                        } else defSize
+                        if ((trFlags and 0x400) != 0) tp += 4
+                        if ((trFlags and 0x800) != 0) tp += 4
+                        val ms = if (dur > 0L) kotlin.math.round((dur * 1000.0) / timescale.toDouble()).toInt().coerceIn(16, 10_000) else 83
+                        if (sz > 0 && curOff >= 0L && curOff + sz <= data.size) {
+                            out.add(Sample(curOff.toInt(), sz, ms))
+                        }
+                        if (sz > 0) curOff += sz
+                    }
+                }
             }
         }
-        if (samples.isEmpty()) return null
-        return ParsedTrack(handler, codec, w, h, rotation, samples, colr)
+        return out
     }
 
     private fun parseTkhdRotation(data: ByteArray, tkhd: Box): Int {
@@ -859,7 +1049,13 @@ internal object AvifTrackParser {
         }
     }
 
-    private data class StsdInfo(val codec: String, val w: Int, val h: Int, val color: AvifProbe.ColorInfo?)
+    private data class StsdInfo(
+        val codec: String,
+        val w: Int,
+        val h: Int,
+        val color: AvifProbe.ColorInfo?,
+        val seqHeaderPrefix: ByteArray? = null
+    )
 
     private fun parseStsd(data: ByteArray, stsd: Box): StsdInfo? {
         if (stsd.payload + 8 > stsd.end) return null
@@ -869,6 +1065,7 @@ internal object AvifTrackParser {
         val w = u16(data, entry.payload + 24)
         val h = u16(data, entry.payload + 26)
         var color: AvifProbe.ColorInfo? = null
+        var seqHeader: ByteArray? = null
         for (sub in boxes(data, entry.payload + 78, entry.end)) {
             if (sub.type == "colr" && sub.payload + 11 <= sub.end && ascii(data, sub.payload, 4) == "nclx") {
                 color = AvifProbe.ColorInfo(
@@ -878,9 +1075,12 @@ internal object AvifTrackParser {
                     fullRange = (u8(data, sub.payload + 10) and 0x80) != 0,
                     hasNclx = true
                 )
+            } else if (sub.type == "av1C" && sub.payload + 4 < sub.end && seqHeader == null) {
+                val configObus = data.copyOfRange(sub.payload + 4, sub.end)
+                seqHeader = AvifItemExtractor.sequenceHeaderObu(configObus)
             }
         }
-        return StsdInfo(entry.type, w, h, color)
+        return StsdInfo(entry.type, w, h, color, seqHeader)
     }
 
     private fun parseStsz(data: ByteArray, stsz: Box): IntArray? {
@@ -940,16 +1140,19 @@ internal object AvifTrackParser {
     private fun parseStts(data: ByteArray, stts: Box, totalSamples: Int, timescale: Long): IntArray {
         val out = IntArray(totalSamples) { 83 }
         if (stts.payload + 8 > stts.end) return out
-        val count = u32(data, stts.payload + 4).coerceAtMost(32768L).toInt()
+        val maxEntries = ((stts.end - (stts.payload + 8)) / 8).coerceAtLeast(0)
+        val count = minOf(u32(data, stts.payload + 4), maxEntries.toLong(), 32768L).toInt()
         var p = stts.payload + 8
         var idx = 0
         for (i in 0 until count) {
-            if (p + 8 > stts.end) break
-            val sampleCount = u32(data, p).toInt()
+            if (p + 8 > stts.end || idx >= totalSamples) break
+            val sampleCount = u32(data, p)
             val delta = u32(data, p + 4)
-            val ms = ((delta * 1000L) / timescale).toInt().coerceIn(16, 10_000)
-            for (k in 0 until sampleCount) {
-                if (idx >= totalSamples) break
+            val ms = if (delta == 0L) 83 else {
+                kotlin.math.round((delta.toDouble() * 1000.0) / timescale.toDouble()).toInt().coerceIn(16, 10_000)
+            }
+            val take = minOf(sampleCount, (totalSamples - idx).toLong()).toInt().coerceAtLeast(0)
+            for (k in 0 until take) {
                 out[idx++] = ms
             }
             p += 8

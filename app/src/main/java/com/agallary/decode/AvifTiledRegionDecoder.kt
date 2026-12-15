@@ -1157,13 +1157,14 @@ class AvifTiledRegionDecoder private constructor(
                                     if (p != 4) { // 跳过 minor_version
                                         val brand = String(b, p, 4, Charsets.US_ASCII).lowercase()
                                         if (brand == "avif") isAvif = true
-                                        if (brand == "avis") isAnimated = true
+                                        if (brand == "avis" || brand == "msf1") isAnimated = true
                                     }
                                     p += 4
                                 }
                             }
                         }
                     }
+                    "moov" -> isAnimated = true
                     "meta" -> {
                         val payloadLen = boxSize - headerLen
                         // meta 盒通常只有几 KB 到几百 KB，设 8 MB 安全上限

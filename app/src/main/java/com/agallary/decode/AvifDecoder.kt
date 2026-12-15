@@ -397,8 +397,10 @@ class AvifDecoder {
                 )
             } catch (t: Throwable) {
                 val failure = t as? DirectStillDecoder.Failure
-                if (failure?.sizeUnsupported == true && resolvedInfo != null) {
-                    // 只是这个尺寸不行：记进尺寸缓存，别的尺寸照用
+                val basic8Bit420 = av1 == null ||
+                    (av1.profile == 0 && av1.chroma == "4:2:0" && av1.bitDepth <= 8 && !av1.monochrome)
+                if (failure?.sizeUnsupported == true && resolvedInfo != null && basic8Bit420) {
+                    // 仅基础 8bit 4:2:0 的配置失败才按尺寸缓存，避免特殊档位/位深污染常规图判断
                     CodecLimits.markSizeUnsupported(resolvedInfo.width, resolvedInfo.height)
                 }
                 NativePolicy.recordDirectFailure(caps, failure?.fatal == true)

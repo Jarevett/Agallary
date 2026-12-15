@@ -340,7 +340,17 @@ object HeicDecoder {
         if (!FfmpegLibrary.isAvailable() || !FfmpegLibrary.supportsFormat(MimeTypes.VIDEO_H265)) {
             return null
         }
-        val item = extractPrimaryHevcItem(bytes) ?: return null
+        val item = extractPrimaryHevcItem(bytes) ?: run {
+            val seq = runCatching { HeifSequenceExtractor.parse(bytes) }.getOrNull()
+            val s0 = seq?.samples?.firstOrNull()
+            if (seq != null && s0 != null) {
+                val annexB = toAnnexB(bytes, s0.offset, s0.size, seq.nalLenSize)
+                if (annexB.isNotEmpty()) {
+                    AppLog.i("[HEIC] FFmpeg 软解复用 moov 序列第 0 帧兜底 (${seq.width}x${seq.height})")
+                    PrimaryHevcItem(csd0 = seq.csd0, annexBFrame = annexB)
+                } else null
+            } else null
+        } ?: return null
         val cls = runCatching {
             Class.forName("io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoDecoder")
         }.getOrNull() ?: return null

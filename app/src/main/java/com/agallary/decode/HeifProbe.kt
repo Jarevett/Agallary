@@ -67,13 +67,21 @@ object HeifProbe {
         val limit = bytes.size.toLong()
         while (0L <= p && p + 8L <= limit) {
             val pi = p.toInt()
-            val size = readU32(bytes, pi)
-            if (size < 8L || size > limit - p) break
+            var size = readU32(bytes, pi)
+            var hdr = 8
+            if (size == 1L) {
+                if (p + 16L > limit) break
+                size = readU64(bytes, pi + 8)
+                hdr = 16
+            } else if (size == 0L) {
+                size = limit - p
+            }
+            if (size < hdr.toLong() || size > limit - p) break
             val type = String(bytes, pi + 4, 4, Charsets.US_ASCII)
             val boxEnd = (p + size).toInt()
             if (type == "moov") hasMoov = true
-            if (type == "meta" && pi + 12 <= boxEnd) {
-                walkMeta(bytes, pi + 12, boxEnd) { props ->
+            if (type == "meta" && pi + hdr + 4 <= boxEnd) {
+                walkMeta(bytes, pi + hdr + 4, boxEnd) { props ->
                     if (props.w > width) width = props.w
                     if (props.h > height) height = props.h
                     if (props.bits > bitDepth) bitDepth = props.bits
@@ -92,6 +100,13 @@ object HeifProbe {
                 }
             }
             p += size
+        }
+        if ((width <= 0 || height <= 0) && hasMoov) {
+            val track = HeifSequenceExtractor.parse(bytes)
+            if (track != null && track.width > 0 && track.height > 0) {
+                width = track.width
+                height = track.height
+            }
         }
         if (width <= 0 || height <= 0) return null
         val animated = brands.any { it in SEQUENCE_BRANDS } || hasMoov
@@ -280,16 +295,29 @@ object HeifProbe {
     }
 
     private fun readBrands(buf: ByteBuffer): List<String>? {
-        if (buf.remaining() < 16) return null
-        val sizeL = buf.getInt(0).toLong() and 0xFFFFFFFFL
-        if (sizeL < 16L || sizeL > buf.remaining().toLong()) return null
-        val size = sizeL.toInt()
+        val total = buf.remaining()
+        if (total < 16) return null
         if (String(ByteArray(4).also { buf.position(4); buf.get(it) }, Charsets.US_ASCII) != "ftyp") return null
-        val brands = ArrayList<String>()
-        // 8 是 major brand；12..15 是 minor version（不是 brand），从 16 开始才是兼容 brand 列表
+        val sizeL = buf.getInt(0).toLong() and 0xFFFFFFFFL
         var p = 8
-        while (p + 4 <= size) {
-            if (p == 12) {
+        var end = total
+        if (sizeL == 1L) {
+            if (total < 24) return null
+            val ext = buf.getLong(8)
+            if (ext < 24L) return null
+            p = 16
+            end = minOf(ext, total.toLong()).toInt()
+        } else if (sizeL == 0L) {
+            end = total
+        } else {
+            if (sizeL < 16L) return null
+            end = minOf(sizeL, total.toLong()).toInt()
+        }
+        val brands = ArrayList<String>()
+        // p 是 major brand；p+4..p+7 是 minor version（不是 brand），之后是兼容 brand 列表
+        val minorOff = p + 4
+        while (p + 4 <= end) {
+            if (p == minorOff) {
                 p += 4
                 continue
             }
@@ -313,5 +341,12 @@ object HeifProbe {
             ((b[p + 1].toLong() and 0xFF) shl 16) or
             ((b[p + 2].toLong() and 0xFF) shl 8) or
             (b[p + 3].toLong() and 0xFF)
+    }
+
+    private fun readU64(b: ByteArray, p: Int): Long {
+        if (p < 0 || p + 7 >= b.size) return 0
+        val hi = readU32(b, p)
+        val lo = readU32(b, p + 4)
+        return (hi shl 32) or lo
     }
 }

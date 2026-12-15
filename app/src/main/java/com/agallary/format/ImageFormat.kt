@@ -81,12 +81,35 @@ object FormatSniffer {
     private fun detectBmff(b: ByteArray): ImageFormat? {
         if (b.size < 16) return null
         if (!text(b, 4, 4).equals("ftyp", true)) return null
-        val boxSize = ((b[0].toInt() and 0xFF) shl 24) or ((b[1].toInt() and 0xFF) shl 16) or
-            ((b[2].toInt() and 0xFF) shl 8) or (b[3].toInt() and 0xFF)
-        if (boxSize < 16 || boxSize > b.size) return null
-        val brands = ArrayList<String>()
+        val rawSize = ((b[0].toLong() and 0xFF) shl 24) or ((b[1].toLong() and 0xFF) shl 16) or
+            ((b[2].toLong() and 0xFF) shl 8) or (b[3].toLong() and 0xFF)
         var p = 8
-        while (p + 4 <= boxSize) {
+        val end = when {
+            rawSize == 1L -> {
+                if (b.size < 24) return null
+                val extSize = ((b[8].toLong() and 0xFF) shl 56) or
+                    ((b[9].toLong() and 0xFF) shl 48) or
+                    ((b[10].toLong() and 0xFF) shl 40) or
+                    ((b[11].toLong() and 0xFF) shl 32) or
+                    ((b[12].toLong() and 0xFF) shl 24) or
+                    ((b[13].toLong() and 0xFF) shl 16) or
+                    ((b[14].toLong() and 0xFF) shl 8) or
+                    (b[15].toLong() and 0xFF)
+                if (extSize < 24L) return null
+                p = 16
+                minOf(extSize, b.size.toLong()).toInt()
+            }
+            rawSize == 0L -> b.size
+            rawSize < 16L -> return null
+            else -> minOf(rawSize, b.size.toLong()).toInt()
+        }
+        val brands = ArrayList<String>()
+        val minorOff = p + 4
+        while (p + 4 <= end) {
+            if (p == minorOff) {
+                p += 4
+                continue
+            }
             brands.add(text(b, p, 4).lowercase())
             p += 4
         }
@@ -94,6 +117,17 @@ object FormatSniffer {
         if (brands.any { it in HEVC_BRANDS }) return ImageFormat.HEIF
         if (brands.any { it == "avif" || it == "avis" }) return ImageFormat.AVIF
         if (brands.any { it == "crx " }) return ImageFormat.RAW
+        // 部分封装器只写 msf1/mif1/miaf 而不重复 avif/heic brand：按内部编解码标记区分 AVIF / HEIF
+        if (brands.any { it == "msf1" || it == "mif1" || it == "miaf" }) {
+            val scanLimit = minOf(b.size, HEAD_SCAN)
+            val hasHevc = indexOf(b, "hvc1".toByteArray(), 0, scanLimit) >= 0 ||
+                indexOf(b, "hev1".toByteArray(), 0, scanLimit) >= 0 ||
+                indexOf(b, "hvcC".toByteArray(), 0, scanLimit) >= 0
+            if (hasHevc) return ImageFormat.HEIF
+            val hasAv1 = indexOf(b, "av01".toByteArray(), 0, scanLimit) >= 0 ||
+                indexOf(b, "av1C".toByteArray(), 0, scanLimit) >= 0
+            if (hasAv1) return ImageFormat.AVIF
+        }
         return null
     }
 

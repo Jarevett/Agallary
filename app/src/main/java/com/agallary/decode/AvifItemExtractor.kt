@@ -79,7 +79,7 @@ object AvifItemExtractor {
         val located = parseIloc(bytes, kids, idatStart, notes)
         val props = parseProperties(bytes, kids, notes)
         val assoc = parseAssociations(bytes, kids, notes)
-        val alphaId = parseAuxl(bytes, kids, primaryId, notes)
+        val alphaId = parseAuxl(bytes, kids, primaryId, props, assoc, notes)
 
         val items = mutableListOf<Item>()
         for ((id, loc) in located) {
@@ -235,9 +235,12 @@ object AvifItemExtractor {
         for (infe in boxes(bytes, p, iinf.end)) {
             if (infe.type != "infe") continue
             val iv = u8(bytes, infe.payload)
-            if (iv >= 2 && infe.payload + 12 <= infe.end) {
+            if (iv == 2 && infe.payload + 12 <= infe.end) {
                 val id = u16(bytes, infe.payload + 4)
                 out[id] = String(bytes, infe.payload + 8, 4, Charsets.US_ASCII)
+            } else if (iv >= 3 && infe.payload + 14 <= infe.end) {
+                val id = u32(bytes, infe.payload + 4)
+                out[id] = String(bytes, infe.payload + 10, 4, Charsets.US_ASCII)
             } else if (infe.payload + 4 <= infe.end) {
                 // v0/v1：item_ID + item_protection_index + item_name
                 out[u16(bytes, infe.payload + 4)] = "?"
@@ -322,40 +325,42 @@ object AvifItemExtractor {
         notes: MutableList<String>
     ): Map<Int, List<Int>> {
         val iprp = kids.firstOrNull { it.type == "iprp" } ?: return emptyMap()
-        val ipma = boxes(bytes, iprp.payload, iprp.end).firstOrNull { it.type == "ipma" }
-            ?: run {
-                notes.add("没有 ipma，属性关联未知")
-                return emptyMap()
-            }
-        val v = u8(bytes, ipma.payload)
-        val flags = (u8(bytes, ipma.payload + 1) shl 16) or
-            (u8(bytes, ipma.payload + 2) shl 8) or
-            u8(bytes, ipma.payload + 3)
-        val wide = flags and 1 == 1
-        var p = ipma.payload + 4
-        val rawCount = u32(bytes, p)
-        p += 4
-        val count = clampBoxCount(rawCount, ipma.end - p, 3)
-        val out = HashMap<Int, List<Int>>(count)
-        for (idx in 0 until count) {
-            if (p >= ipma.end) return out
-            val id = if (v < 1) u16(bytes, p).also { p += 2 } else u32(bytes, p).also { p += 4 }
-            if (p >= ipma.end) return out
-            val n = clampBoxCount(u8(bytes, p), ipma.end - (p + 1), if (wide) 2 else 1, 1024)
-            p++
-            val list = ArrayList<Int>(n)
-            repeat(n) {
-                if (wide) {
-                    if (p + 2 > ipma.end) return out
-                    list.add(u16(bytes, p) and 0x7FFF)
-                    p += 2
-                } else {
-                    if (p + 1 > ipma.end) return out
-                    list.add(u8(bytes, p) and 0x7F)
-                    p++
+        val ipmas = boxes(bytes, iprp.payload, iprp.end).filter { it.type == "ipma" }
+        if (ipmas.isEmpty()) {
+            notes.add("没有 ipma，属性关联未知")
+            return emptyMap()
+        }
+        val out = HashMap<Int, MutableList<Int>>()
+        for (ipma in ipmas) {
+            if (ipma.payload + 8 > ipma.end) continue
+            val v = u8(bytes, ipma.payload)
+            val flags = (u8(bytes, ipma.payload + 1) shl 16) or
+                (u8(bytes, ipma.payload + 2) shl 8) or
+                u8(bytes, ipma.payload + 3)
+            val wide = flags and 1 == 1
+            var p = ipma.payload + 4
+            val rawCount = u32(bytes, p)
+            p += 4
+            val count = clampBoxCount(rawCount, ipma.end - p, 3)
+            for (idx in 0 until count) {
+                if (p >= ipma.end) break
+                val id = if (v < 1) u16(bytes, p).also { p += 2 } else u32(bytes, p).also { p += 4 }
+                if (p >= ipma.end) break
+                val n = clampBoxCount(u8(bytes, p), ipma.end - (p + 1), if (wide) 2 else 1, 1024)
+                p++
+                val list = out.getOrPut(id) { ArrayList(n) }
+                for (a in 0 until n) {
+                    if (wide) {
+                        if (p + 2 > ipma.end) break
+                        list.add(u16(bytes, p) and 0x7FFF)
+                        p += 2
+                    } else {
+                        if (p + 1 > ipma.end) break
+                        list.add(u8(bytes, p) and 0x7F)
+                        p++
+                    }
                 }
             }
-            out[id] = list
         }
         return out
     }
@@ -373,28 +378,47 @@ object AvifItemExtractor {
         return minOf(unsigned, maxByBytes, hardCap.toLong()).toInt().coerceAtLeast(0)
     }
 
-    /** iref 里 'auxl' 引用：Alpha 图 → 主图 */
+    /** iref 里 'auxl' 引用：Alpha 图 → 主图（若有 auxC 盒则校验确为 alpha，避免把深度图/增益图误当透明通道） */
     private fun parseAuxl(
         bytes: ByteArray,
         kids: List<Box>,
         primaryId: Int,
+        props: List<Box>,
+        assoc: Map<Int, List<Int>>,
         notes: MutableList<String>
     ): Int {
         val iref = kids.firstOrNull { it.type == "iref" } ?: return -1
         val v = u8(bytes, iref.payload)
+        val idSize = if (v == 0) 2 else 4
         for (ref in boxes(bytes, iref.payload + 4, iref.end)) {
             if (ref.type != "auxl") continue
             var p = ref.payload
+            if (p + idSize + 2 > ref.end) continue
             val from = if (v == 0) u16(bytes, p).also { p += 2 } else u32(bytes, p).also { p += 4 }
-            if (p + 2 > ref.end) continue
             val n = u16(bytes, p)
             p += 2
-            repeat(n) {
+            var matchesPrimary = false
+            for (k in 0 until n) {
+                if (p + idSize > ref.end) break
                 val to = if (v == 0) u16(bytes, p).also { p += 2 } else u32(bytes, p).also { p += 4 }
-                if (to == primaryId) return from
+                if (to == primaryId) {
+                    matchesPrimary = true
+                    break
+                }
             }
+            if (!matchesPrimary) continue
+            val auxC = assoc[from].orEmpty().mapNotNull { props.getOrNull(it - 1) }
+                .firstOrNull { it.type == "auxC" }
+            if (auxC != null && auxC.payload + 4 < auxC.end) {
+                val urn = String(bytes, auxC.payload + 4, auxC.end - (auxC.payload + 4), Charsets.US_ASCII)
+                if (!urn.contains("alpha", ignoreCase = true)) {
+                    notes.add("跳过非 Alpha 的 auxl #$from ($urn)")
+                    continue
+                }
+            }
+            return from
         }
-        if (iref.end > iref.payload) notes.add("iref 存在但没有指向主图的 auxl 引用")
+        if (iref.end > iref.payload) notes.add("iref 存在但没有指向主图的 Alpha auxl 引用")
         return -1
     }
 

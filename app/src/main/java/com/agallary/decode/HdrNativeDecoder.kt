@@ -230,6 +230,8 @@ object HdrNativeDecoder {
 
     /** 有状态 AV1 动图解码会话（支持帧间预测 P/B 帧与循环 flush 重置） */
     class Av1AnimSession private constructor(private var handle: Long) : java.io.Closeable {
+        data class SampleOutcome(val bitmap: Bitmap?, val status: Int)
+
         fun reset() {
             val h = handle
             if (h != 0L) nativeAv1AnimReset(h)
@@ -244,25 +246,80 @@ object HdrNativeDecoder {
             colorRange: Int = -1,
             targetW: Int = 0,
             targetH: Int = 0
-        ): Bitmap? {
+        ): Bitmap? = decodeSampleDetailed(
+            primaryObu, alphaObu, primaries, transfer, matrix, colorRange, targetW, targetH
+        ).bitmap
+
+        fun decodeSampleDetailed(
+            primaryObu: ByteArray,
+            alphaObu: ByteArray? = null,
+            primaries: Int = 2,
+            transfer: Int = 2,
+            matrix: Int = 2,
+            colorRange: Int = -1,
+            targetW: Int = 0,
+            targetH: Int = 0
+        ): SampleOutcome {
             val h = handle
-            if (h == 0L || primaryObu.isEmpty()) return null
-            return runCatching {
-                nativeAv1AnimDecode(
-                    handle = h,
-                    primaryObu = primaryObu,
-                    alphaObu = alphaObu,
-                    primaries = primaries,
-                    transfer = transfer,
-                    matrix = matrix,
-                    colorRange = colorRange,
-                    reqTargetW = targetW,
-                    reqTargetH = targetH,
-                    configArgb8888 = Bitmap.Config.ARGB_8888,
-                    csSrgb = srgbCs(),
-                    csDisplayP3 = displayP3Cs()
-                )
-            }.getOrNull()
+            if (h == 0L || primaryObu.isEmpty()) return SampleOutcome(null, STATUS_ERROR)
+            val statusArr = intArrayOf(STATUS_ERROR)
+            val bmp = try {
+                if (animDecodeExSupported) {
+                    try {
+                        nativeAv1AnimDecodeEx(
+                            handle = h,
+                            primaryObu = primaryObu,
+                            alphaObu = alphaObu,
+                            primaries = primaries,
+                            transfer = transfer,
+                            matrix = matrix,
+                            colorRange = colorRange,
+                            reqTargetW = targetW,
+                            reqTargetH = targetH,
+                            configArgb8888 = Bitmap.Config.ARGB_8888,
+                            csSrgb = srgbCs(),
+                            csDisplayP3 = displayP3Cs(),
+                            outStatus = statusArr
+                        )
+                    } catch (_: UnsatisfiedLinkError) {
+                        animDecodeExSupported = false
+                        AppLog.w("[Anim] libhdrjni.so 未包含 nativeAv1AnimDecodeEx，兼容降级到 12 参 nativeAv1AnimDecode")
+                        nativeAv1AnimDecode(
+                            handle = h,
+                            primaryObu = primaryObu,
+                            alphaObu = alphaObu,
+                            primaries = primaries,
+                            transfer = transfer,
+                            matrix = matrix,
+                            colorRange = colorRange,
+                            reqTargetW = targetW,
+                            reqTargetH = targetH,
+                            configArgb8888 = Bitmap.Config.ARGB_8888,
+                            csSrgb = srgbCs(),
+                            csDisplayP3 = displayP3Cs()
+                        )
+                    }
+                } else {
+                    nativeAv1AnimDecode(
+                        handle = h,
+                        primaryObu = primaryObu,
+                        alphaObu = alphaObu,
+                        primaries = primaries,
+                        transfer = transfer,
+                        matrix = matrix,
+                        colorRange = colorRange,
+                        reqTargetW = targetW,
+                        reqTargetH = targetH,
+                        configArgb8888 = Bitmap.Config.ARGB_8888,
+                        csSrgb = srgbCs(),
+                        csDisplayP3 = displayP3Cs()
+                    )
+                }
+            } catch (t: Throwable) {
+                AppLog.w("[Anim] nativeAv1AnimDecode exception: ${t.message}")
+                null
+            }
+            return SampleOutcome(bmp, if (bmp != null) STATUS_OK else statusArr[0])
         }
 
         override fun close() {
@@ -274,10 +331,23 @@ object HdrNativeDecoder {
         }
 
         companion object {
+            const val STATUS_OK = 0
+            const val STATUS_NO_OUTPUT = 1
+            const val STATUS_ERROR = -1
+
             fun open(threads: Int = 2, hasAlpha: Boolean = false): Av1AnimSession? {
-                if (!ensureAv1Ready()) return null
-                val h = runCatching { nativeAv1AnimOpen(threads, hasAlpha) }.getOrDefault(0L)
-                return if (h != 0L) Av1AnimSession(h) else null
+                if (!ensureAv1Ready()) {
+                    AppLog.w("[Anim] Av1AnimSession open failed: libhdrjni/libdav1d not ready")
+                    return null
+                }
+                val h = runCatching { nativeAv1AnimOpen(threads, hasAlpha) }
+                    .onFailure { AppLog.w("[Anim] nativeAv1AnimOpen failed: ${it.message}") }
+                    .getOrDefault(0L)
+                if (h == 0L) {
+                    AppLog.w("[Anim] nativeAv1AnimOpen returned 0 (threads=$threads hasAlpha=$hasAlpha)")
+                    return null
+                }
+                return Av1AnimSession(h)
             }
         }
     }
@@ -506,6 +576,9 @@ object HdrNativeDecoder {
 
     private external fun nativeAv1AnimOpen(threads: Int, hasAlpha: Boolean): Long
 
+    @Volatile
+    private var animDecodeExSupported = true
+
     private external fun nativeAv1AnimReset(handle: Long)
 
     private external fun nativeAv1AnimDecode(
@@ -521,6 +594,22 @@ object HdrNativeDecoder {
         configArgb8888: Bitmap.Config,
         csSrgb: ColorSpace,
         csDisplayP3: ColorSpace
+    ): Bitmap?
+
+    private external fun nativeAv1AnimDecodeEx(
+        handle: Long,
+        primaryObu: ByteArray,
+        alphaObu: ByteArray?,
+        primaries: Int,
+        transfer: Int,
+        matrix: Int,
+        colorRange: Int,
+        reqTargetW: Int,
+        reqTargetH: Int,
+        configArgb8888: Bitmap.Config,
+        csSrgb: ColorSpace,
+        csDisplayP3: ColorSpace,
+        outStatus: IntArray?
     ): Bitmap?
 
     private external fun nativeAv1AnimClose(handle: Long)

@@ -53,6 +53,9 @@ object AnimatedDecoders {
     fun decodeDrawable(bytes: ByteArray, budgetBytes: Long): Result? {
         var w = 0
         var h = 0
+        var scaledW = 0
+        var scaledH = 0
+        var mimeType = ""
         // 官方的动画判据是 ImageInfo.isAnimated（Android 11 起 HEIF 序列才会为 true）。
         // 反过来的情况也存在：isAnimated 为 true 但 ROM 只给了 BitmapDrawable，
         // 这时要如实记录，别假装播起来了。
@@ -62,10 +65,19 @@ object AnimatedDecoders {
             ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
                 w = info.size.width
                 h = info.size.height
+                mimeType = info.mimeType
                 infoAnimated = info.isAnimated
                 // 强制软件分配：硬件位图在动图逐帧绘制时反而更慢，也更容易被系统回收
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val target = BitmapBudget.target(w, h, budgetBytes / 4L)
+                if (target != null) {
+                    decoder.setTargetSize(target.first, target.second)
+                    scaledW = target.first
+                    scaledH = target.second
+                }
             }
+        }.onFailure { t ->
+            AppLog.w("[Anim] ImageDecoder.decodeDrawable 失败（${t.message ?: t::class.java.simpleName}）")
         }.getOrNull() ?: return null
 
         if (w <= 0 || h <= 0) {
@@ -76,19 +88,26 @@ object AnimatedDecoders {
                 h = ih
             }
         }
-        // 动图逐帧解码，单帧就要 4 字节/像素；超过预算就放弃（大尺寸动图在手机上没意义）
-        if (w.toLong() * h * 4 > budgetBytes) return null
+        val effectiveW = if (scaledW > 0) scaledW else w
+        val effectiveH = if (scaledH > 0) scaledH else h
+        // 动图逐帧解码，单帧就要 4 字节/像素；超过预算就放弃（避免 Canvas 崩溃）
+        if (effectiveW.toLong() * effectiveH * 4 > budgetBytes) {
+            AppLog.w("[Anim] ImageDecoder 超出预算放弃：${effectiveW}×$effectiveH > ${budgetBytes / 1024 / 1024}MB")
+            return null
+        }
 
         val animated = drawable is AnimatedImageDrawable
         if (infoAnimated && !animated) {
-            // 容器声明了序列、系统却只返回单帧 —— 这台设备的 HEIF 序列通路不可用
-            AppLog.w("动图降级：容器声明 isAnimated=true，但系统只返回 ${drawable.javaClass.simpleName}")
+            // 容器声明了序列、系统却只返回单帧 —— 这台设备的系统动图通路不可用
+            AppLog.w("动图降级：mime=$mimeType 容器声明 isAnimated=true，但系统只返回 ${drawable.javaClass.simpleName}")
         }
         // AnimatedImageDrawable 没有帧数接口；repeatCount 是"循环次数"不是帧数，不要混用
         val frames = 0
         AppLog.i(
-            "动图解码：${w}×$h，animated=$animated，" +
-                "帧数=${(drawable as? AnimatedImageDrawable)?.let { it.repeatCount }}，类型=${drawable.javaClass.simpleName}"
+            "动图解码：mime=$mimeType ${w}×$h" +
+                (if (scaledW > 0) "→${scaledW}×$scaledH" else "") +
+                "，animated=$animated，" +
+                "repeatCount=${(drawable as? AnimatedImageDrawable)?.repeatCount}，类型=${drawable.javaClass.simpleName}"
         )
         return Result(drawable, animated, w, h, frames)
     }
@@ -148,6 +167,8 @@ class AvifAnimatedDrawable private constructor(
 
     private var displayBitmap: Bitmap? = null
     private var nextBitmap: Bitmap? = null
+    private var preloadedFirst: Bitmap? = null
+    private var lastGoodBitmap: Bitmap? = null
 
     private val endRunnable = Runnable {
         if (!running || released) return@Runnable
@@ -211,7 +232,14 @@ class AvifAnimatedDrawable private constructor(
         running = true
         AppLog.i("[Anim] AVIF start frames=$frameCount fileLoops=$fileLoops forceLoop=$forceLoop")
         if (displayBitmap == null && nextBitmap == null) {
-            requestFrame(frameIndex)
+            val pre = preloadedFirst
+            if (pre != null && !pre.isRecycled) {
+                preloadedFirst = null
+                nextBitmap = pre
+                run()
+            } else {
+                requestFrame(frameIndex)
+            }
         } else if (showNextImmediately) {
             requestFrame(0)
         } else {
@@ -236,6 +264,9 @@ class AvifAnimatedDrawable private constructor(
         displayBitmap = null
         nextBitmap?.let { if (!it.isRecycled) it.recycle() }
         nextBitmap = null
+        preloadedFirst?.let { if (!it.isRecycled) it.recycle() }
+        preloadedFirst = null
+        lastGoodBitmap = null
         decodeHandler.post {
             runCatching { session.close() }
             decodeThread.quitSafely()
@@ -309,6 +340,7 @@ class AvifAnimatedDrawable private constructor(
         val colorRange = if (hasNclx) (if (c!!.fullRange) 1 else 0) else -1
 
         var outBmp: Bitmap? = null
+        var sawNoOutput = false
         val start = (lastDecodedSampleIdx + 1).coerceAtLeast(0)
         for (i in start..index) {
             if (released) {
@@ -316,12 +348,19 @@ class AvifAnimatedDrawable private constructor(
                 return null
             }
             val s = track.samples[i]
-            val priObu = bytes.copyOfRange(s.offset, s.offset + s.size)
+            val rawObu = bytes.copyOfRange(s.offset, s.offset + s.size)
+            val prefix = track.seqHeaderPrefix
+            val priObu = if (i == 0 && prefix != null && prefix.isNotEmpty() &&
+                AvifItemExtractor.sequenceHeaderObu(rawObu) == null
+            ) {
+                prefix + rawObu
+            } else {
+                rawObu
+            }
             val alphaObu = track.alphaSamples?.getOrNull(i)?.let { (ao, asz) ->
                 bytes.copyOfRange(ao, ao + asz)
             }
-            outBmp?.recycle()
-            outBmp = session.decodeSample(
+            val outcome = session.decodeSampleDetailed(
                 primaryObu = priObu,
                 alphaObu = alphaObu,
                 primaries = primaries,
@@ -332,9 +371,45 @@ class AvifAnimatedDrawable private constructor(
                 targetH = rawTargetH
             )
             lastDecodedSampleIdx = i
+            if (outcome.bitmap != null) {
+                outBmp?.recycle()
+                outBmp = outcome.bitmap
+                sawNoOutput = false
+            } else if (outcome.status == HdrNativeDecoder.Av1AnimSession.STATUS_NO_OUTPUT) {
+                sawNoOutput = true
+            } else {
+                outBmp?.recycle()
+                AppLog.w("[Anim] AVIF sample $i/$frameCount decode error (status=${outcome.status})")
+                return null
+            }
         }
-        val raw = outBmp ?: return null
-        return AvifSoftwareDecoder.applyOrientation(raw, track.rotationDegrees, -1)
+        val raw = outBmp
+        if (raw == null) {
+            // 仅当此帧是 AV1 不可见参考帧（show_frame=0）时复用上一可见帧，避免中断播放
+            if (sawNoOutput) {
+                val prev = lastGoodBitmap
+                if (prev != null && !prev.isRecycled) {
+                    return prev.copy(prev.config ?: Bitmap.Config.ARGB_8888, false)
+                }
+            }
+            return null
+        }
+        val oriented = AvifSoftwareDecoder.applyOrientation(raw, track.rotationDegrees, -1)
+        lastGoodBitmap = oriented
+        return oriented
+    }
+
+    private fun preloadFirstFrameSync(): Boolean {
+        val maxProbe = minOf(frameCount, 4)
+        for (idx in 0 until maxProbe) {
+            val bmp = runCatching { decodeFrameSync(idx) }.getOrNull()
+            if (bmp != null) {
+                preloadedFirst = bmp
+                frameIndex = idx
+                return true
+            }
+        }
+        return false
     }
 
     private fun requestFrame(index: Int) {
@@ -394,10 +469,19 @@ class AvifAnimatedDrawable private constructor(
             val session = HdrNativeDecoder.Av1AnimSession.open(
                 threads = 2,
                 hasAlpha = track.alphaSamples != null
-            ) ?: return null
+            ) ?: run {
+                AppLog.w("[Anim] AVIF open failed: Av1AnimSession.open returned null")
+                return null
+            }
+            val drawable = AvifAnimatedDrawable(bytes, track, session, targetW, targetH, rawTargetW, rawTargetH)
+            if (!drawable.preloadFirstFrameSync()) {
+                AppLog.w("[Anim] AVIF open failed: frame 0 preload failed (${fullW}x${fullH} frames=$frames)")
+                drawable.release()
+                return null
+            }
             AppLog.i("[Anim] AVIF open (libdav1d) ${fullW}x${fullH} frames=$frames loops=${track.loopCount} totalMs=${track.totalDurationMs} decode=${targetW}x${targetH}")
             return AnimatedDecoders.Result(
-                drawable = AvifAnimatedDrawable(bytes, track, session, targetW, targetH, rawTargetW, rawTargetH),
+                drawable = drawable,
                 animated = true,
                 width = fullW,
                 height = fullH,

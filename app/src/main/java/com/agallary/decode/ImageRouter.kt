@@ -56,79 +56,105 @@ class ImageRouter(private val avif: AvifDecoder) {
                     )
                 }
 
-                // 动画 JPEG XL：jxl-coder 的静图 API 只会出第一帧，这里先试多帧接口
-                if (format == ImageFormat.JXL) {
-                    val anim = runCatching { JxlFrameDrawable.open(bytes, BitmapBudget.normalBytes()) }.getOrNull()
-                    if (anim != null) {
-                        createdDrawable = anim.drawable
-                        if (!isActive) throw CancellationException()
-                        AppLog.i("动图：JXL ${anim.width}×${anim.height}，${anim.frames} 帧")
-                        return@withContext DecodeOutcome(
-                            drawable = anim.drawable,
-                            animated = true,
-                            used = DecodeStrategy.SOFTWARE,
-                            sourceWidth = anim.width,
-                            sourceHeight = anim.height,
-                            elapsedMs = System.currentTimeMillis() - started,
-                            fallbackReason = "libjxl 多帧软解"
-                        )
-                    }
-                }
+                // 动图路由（纯函数规划 + 显式兜底日志）：
+                // · AVIF (`avis`)：优先自研 libdav1d 多帧软解（规避三星 One UI ImageDecoder/AnimatedImageDrawable
+                //   接管 image/avif 后报错、卡死或只出单帧静图的问题），不可用再兜底系统 ImageDecoder，最终兜底首帧静图；
+                // · HEIF (`msf1`/`pict`)：系统 ImageDecoder 已知损坏时直接跳过 4s 等待走 HeifFrameDrawable；
+                // · JXL / GIF / WebP：先试动图通道，失败自动降级首帧静图解码。
+                val animBmff = (format == ImageFormat.AVIF || format == ImageFormat.HEIF) && isAnimatedBmff(bytes)
+                val imageDecoderBroken = NativeSelfTest.stateOf(avif.capabilities) == NativeSelfTest.State.UNAVAILABLE ||
+                    (format == ImageFormat.HEIF && avif.capabilities.heifState == 2)
+                val animPlan = resolveAnimRoutePlan(format, animBmff, imageDecoderBroken)
+                for (step in animPlan) {
+                    when (step) {
+                        AnimRouteStep.JXL_LIBJXL -> {
+                            val anim = runCatching {
+                                JxlFrameDrawable.open(bytes, BitmapBudget.normalBytes())
+                            }.onFailure {
+                                AppLog.w("[Anim] JXL 多帧软解异常，回退静图：${it.message}")
+                            }.getOrNull()
+                            if (anim != null) {
+                                createdDrawable = anim.drawable
+                                if (!isActive) throw CancellationException()
+                                AppLog.i("[Anim] route format=JXL via=JxlFrameDrawable ${anim.width}x${anim.height} frames=${anim.frames}")
+                                return@withContext DecodeOutcome(
+                                    drawable = anim.drawable,
+                                    animated = true,
+                                    used = DecodeStrategy.SOFTWARE,
+                                    sourceWidth = anim.width,
+                                    sourceHeight = anim.height,
+                                    elapsedMs = System.currentTimeMillis() - started,
+                                    fallbackReason = "libjxl 多帧软解"
+                                )
+                            }
+                        }
 
-                // 动图优先：GIF 天然是动图容器；WebP 可能是；AVIF/HEIF 要看 brand（avis / msf1）或 moov 序列轨道
-                if (format == ImageFormat.GIF || format == ImageFormat.WEBP ||
-                    ((format == ImageFormat.AVIF || format == ImageFormat.HEIF) && isAnimatedBmff(bytes))
-                ) {
-                    val animated = AnimatedDecoders.decodeDrawable(bytes, BitmapBudget.normalBytes())
-                    if (animated != null && animated.animated) {
-                        AppLog.i("[Anim] route format=${format.label} via=ImageDecoder ${animated.width}x${animated.height}")
-                        return@withContext DecodeOutcome(
-                            drawable = animated.drawable,
-                            animated = true,
-                            used = DecodeStrategy.SOFTWARE,
-                            sourceWidth = animated.width,
-                            sourceHeight = animated.height,
-                            elapsedMs = System.currentTimeMillis() - started,
-                            fallbackReason = "系统动图解码器"
-                        )
-                    }
-                    if (format == ImageFormat.AVIF) {
-                        val avifAnim = runCatching {
-                            AvifAnimatedDrawable.open(bytes, BitmapBudget.normalBytes())
-                        }.getOrNull()
-                        if (avifAnim != null) {
-                            createdDrawable = avifAnim.drawable
-                            if (!isActive) throw CancellationException()
-                            AppLog.i("[Anim] route format=AVIF via=AvifAnimatedDrawable ${avifAnim.width}x${avifAnim.height} frames=${avifAnim.frames}")
-                            return@withContext DecodeOutcome(
-                                drawable = avifAnim.drawable,
-                                animated = true,
-                                used = DecodeStrategy.SOFTWARE,
-                                sourceWidth = avifAnim.width,
-                                sourceHeight = avifAnim.height,
-                                elapsedMs = System.currentTimeMillis() - started,
-                                fallbackReason = "libavif 多帧软解"
-                            )
+                        AnimRouteStep.AVIF_LIBDAV1D -> {
+                            val avifAnim = runCatching {
+                                AvifAnimatedDrawable.open(bytes, BitmapBudget.normalBytes())
+                            }.onFailure {
+                                AppLog.w("[Anim] AVIF libdav1d 动图打开异常：${it.message}")
+                            }.getOrNull()
+                            if (avifAnim != null) {
+                                createdDrawable = avifAnim.drawable
+                                if (!isActive) throw CancellationException()
+                                AppLog.i("[Anim] route format=AVIF via=AvifAnimatedDrawable ${avifAnim.width}x${avifAnim.height} frames=${avifAnim.frames}")
+                                return@withContext DecodeOutcome(
+                                    drawable = avifAnim.drawable,
+                                    animated = true,
+                                    used = DecodeStrategy.SOFTWARE,
+                                    sourceWidth = avifAnim.width,
+                                    sourceHeight = avifAnim.height,
+                                    elapsedMs = System.currentTimeMillis() - started,
+                                    fallbackReason = "libdav1d 多帧软解"
+                                )
+                            }
+                            AppLog.w("[Anim] AVIF libdav1d 动图不可用，继续尝试兜底通道")
                         }
-                    }
-                    if (format == ImageFormat.HEIF) {
-                        val heifAnim = runCatching {
-                            HeifFrameDrawable.open(bytes, BitmapBudget.normalBytes())
-                        }.getOrNull()
-                        if (heifAnim != null) {
-                            createdDrawable = heifAnim.drawable
-                            if (!isActive) throw CancellationException()
-                            AppLog.i("[Anim] route format=HEIF via=HeifFrameDrawable ${heifAnim.width}x${heifAnim.height} frames=${heifAnim.frames}")
-                            return@withContext DecodeOutcome(
-                                drawable = heifAnim.drawable,
-                                animated = true,
-                                used = DecodeStrategy.NATIVE,
-                                sourceWidth = heifAnim.width,
-                                sourceHeight = heifAnim.height,
-                                elapsedMs = System.currentTimeMillis() - started,
-                                fallbackReason = "HEVC 序列帧解码"
-                            )
+
+                        AnimRouteStep.SYSTEM_IMAGE_DECODER -> {
+                            val animated = AnimatedDecoders.decodeDrawable(bytes, BitmapBudget.normalBytes())
+                            if (animated != null && animated.animated) {
+                                AppLog.i("[Anim] route format=${format.label} via=ImageDecoder ${animated.width}x${animated.height}")
+                                return@withContext DecodeOutcome(
+                                    drawable = animated.drawable,
+                                    animated = true,
+                                    used = DecodeStrategy.SOFTWARE,
+                                    sourceWidth = animated.width,
+                                    sourceHeight = animated.height,
+                                    elapsedMs = System.currentTimeMillis() - started,
+                                    fallbackReason = "系统动图解码器"
+                                )
+                            }
+                            if (animBmff || format == ImageFormat.GIF) {
+                                AppLog.i("[Anim] ImageDecoder 未产出动图（format=${format.label} animated=${animated?.animated}），继续回退")
+                            }
                         }
+
+                        AnimRouteStep.HEIF_SEQUENCE -> {
+                            val heifAnim = runCatching {
+                                HeifFrameDrawable.open(bytes, BitmapBudget.normalBytes())
+                            }.onFailure {
+                                AppLog.w("[Anim] HEIC HeifFrameDrawable 异常：${it.message}")
+                            }.getOrNull()
+                            if (heifAnim != null) {
+                                createdDrawable = heifAnim.drawable
+                                if (!isActive) throw CancellationException()
+                                AppLog.i("[Anim] route format=HEIF via=HeifFrameDrawable ${heifAnim.width}x${heifAnim.height} frames=${heifAnim.frames}")
+                                return@withContext DecodeOutcome(
+                                    drawable = heifAnim.drawable,
+                                    animated = true,
+                                    used = DecodeStrategy.NATIVE,
+                                    sourceWidth = heifAnim.width,
+                                    sourceHeight = heifAnim.height,
+                                    elapsedMs = System.currentTimeMillis() - started,
+                                    fallbackReason = "HEVC 序列帧解码"
+                                )
+                            }
+                            AppLog.w("[Anim] HEIC 序列动图不可用，降级为静图首帧解码")
+                        }
+
+                        AnimRouteStep.STATIC_FALLBACK -> Unit
                     }
                 }
 
@@ -394,17 +420,84 @@ class ImageRouter(private val avif: AvifDecoder) {
             return TiffKind.PLAIN_TIFF
         }
 
+        internal enum class AnimRouteStep {
+            AVIF_LIBDAV1D,
+            SYSTEM_IMAGE_DECODER,
+            HEIF_SEQUENCE,
+            JXL_LIBJXL,
+            STATIC_FALLBACK
+        }
+
+        /**
+         * 规划动图路由优先级（纯逻辑，便于 JVM 单元测试）：
+         * - AVIF (`avis`) 首选自研 `libdav1d` 多帧软解，彻底避开三星 One UI `ImageDecoder` / `AnimatedImageDrawable`
+         *   声称支持 `image/avif` 却抛错/卡住/只出单帧的厂商缺陷；
+         * - HEIF (`msf1`/`pict`) 若本机 `ImageDecoder` 已知损坏，跳过 4s 超时直接走 `HeifFrameDrawable`；
+         * - 所有动图在末尾均保留 `STATIC_FALLBACK` 保证最差也能出首帧而不显示空白/报错。
+         */
+        internal fun resolveAnimRoutePlan(
+            format: ImageFormat,
+            isAnimatedBmff: Boolean,
+            imageDecoderBroken: Boolean
+        ): List<AnimRouteStep> = when (format) {
+            ImageFormat.JXL -> listOf(AnimRouteStep.JXL_LIBJXL, AnimRouteStep.STATIC_FALLBACK)
+            ImageFormat.AVIF -> if (!isAnimatedBmff) {
+                listOf(AnimRouteStep.STATIC_FALLBACK)
+            } else if (imageDecoderBroken) {
+                listOf(AnimRouteStep.AVIF_LIBDAV1D, AnimRouteStep.STATIC_FALLBACK)
+            } else {
+                listOf(AnimRouteStep.AVIF_LIBDAV1D, AnimRouteStep.SYSTEM_IMAGE_DECODER, AnimRouteStep.STATIC_FALLBACK)
+            }
+            ImageFormat.HEIF -> if (!isAnimatedBmff) {
+                listOf(AnimRouteStep.STATIC_FALLBACK)
+            } else if (imageDecoderBroken) {
+                listOf(AnimRouteStep.HEIF_SEQUENCE, AnimRouteStep.STATIC_FALLBACK)
+            } else {
+                listOf(AnimRouteStep.SYSTEM_IMAGE_DECODER, AnimRouteStep.HEIF_SEQUENCE, AnimRouteStep.STATIC_FALLBACK)
+            }
+            ImageFormat.GIF, ImageFormat.WEBP -> listOf(
+                AnimRouteStep.SYSTEM_IMAGE_DECODER,
+                AnimRouteStep.STATIC_FALLBACK
+            )
+            else -> emptyList()
+        }
+
         /**
          * 判断 BMFF 容器是不是"图像序列"（动图）。
          * AVIF 动图的 brand 里有 `avis`，HEIF 序列有 `msf1` 或顶层 `moov` 轨道；静图不会带。
          */
         internal fun isAnimatedBmff(bytes: ByteArray): Boolean {
             if (bytes.size < 16) return false
-            val boxSize = ((bytes[0].toInt() and 0xFF) shl 24) or ((bytes[1].toInt() and 0xFF) shl 16) or
-                ((bytes[2].toInt() and 0xFF) shl 8) or (bytes[3].toInt() and 0xFF)
-            if (boxSize in 16..bytes.size) {
+            val ftyp = String(bytes, 4, 4, Charsets.US_ASCII)
+            if (ftyp == "ftyp") {
+                val rawSize = ((bytes[0].toLong() and 0xFF) shl 24) or ((bytes[1].toLong() and 0xFF) shl 16) or
+                    ((bytes[2].toLong() and 0xFF) shl 8) or (bytes[3].toLong() and 0xFF)
                 var p = 8
-                while (p + 4 <= boxSize) {
+                var end = bytes.size
+                if (rawSize == 1L) {
+                    if (bytes.size < 24) return HeifSequenceExtractor.hasSequenceTrack(bytes)
+                    val ext = ((bytes[8].toLong() and 0xFF) shl 56) or
+                        ((bytes[9].toLong() and 0xFF) shl 48) or
+                        ((bytes[10].toLong() and 0xFF) shl 40) or
+                        ((bytes[11].toLong() and 0xFF) shl 32) or
+                        ((bytes[12].toLong() and 0xFF) shl 24) or
+                        ((bytes[13].toLong() and 0xFF) shl 16) or
+                        ((bytes[14].toLong() and 0xFF) shl 8) or
+                        (bytes[15].toLong() and 0xFF)
+                    if (ext < 24L) return HeifSequenceExtractor.hasSequenceTrack(bytes)
+                    p = 16
+                    end = minOf(ext, bytes.size.toLong()).toInt()
+                } else if (rawSize >= 16L) {
+                    end = minOf(rawSize, bytes.size.toLong()).toInt()
+                } else if (rawSize != 0L) {
+                    return HeifSequenceExtractor.hasSequenceTrack(bytes)
+                }
+                val minorOff = p + 4
+                while (p + 4 <= end) {
+                    if (p == minorOff) {
+                        p += 4
+                        continue
+                    }
                     val brand = String(bytes, p, 4, Charsets.US_ASCII).lowercase()
                     if (brand == "avis" || brand == "msf1") return true
                     p += 4

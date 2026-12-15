@@ -154,7 +154,14 @@ object NativePolicy {
                 "没有能覆盖 ${info.width}×${info.height} 的硬件 AV1 解码器，走软解"
             )
         }
-        val bits = info.av1?.bitDepth ?: 8
+        val av1 = info.av1
+        if (av1 != null && (av1.profile != 0 || av1.chroma != "4:2:0" || av1.monochrome)) {
+            return Verdict(
+                false,
+                "源档次 ${av1.profileName}/${av1.chroma}${if (av1.monochrome) "/单色" else ""} 超出硬件 AV1 直连范围（仅支持 Main 4:2:0），走其它通道"
+            )
+        }
+        val bits = av1?.bitDepth ?: 8
         if (wideColor && bits > 8) {
             return Verdict(false, "源 ${bits}bit，直连通道只能给 8bit，为保宽色深走其它通道")
         }

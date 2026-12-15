@@ -45,7 +45,8 @@ internal object HeifSequenceExtractor {
         val timescale: Long,
         val nalLenSize: Int,
         val csd0: ByteArray,
-        val samples: List<Sample>
+        val samples: List<Sample>,
+        val rotationDegrees: Int = 0
     )
 
     private class Box(val type: String, val payload: Int, val end: Int)
@@ -67,7 +68,9 @@ internal object HeifSequenceExtractor {
         val traks = boxes(bytes, moov.payload, moov.end).filter { it.type == "trak" }
         var fallback: TrackInfo? = null
         for (trak in traks) {
-            val mdia = boxes(bytes, trak.payload, trak.end).firstOrNull { it.type == "mdia" } ?: continue
+            val trakKids = boxes(bytes, trak.payload, trak.end)
+            val rotation = trakKids.firstOrNull { it.type == "tkhd" }?.let { parseTkhdRotation(bytes, it) } ?: 0
+            val mdia = trakKids.firstOrNull { it.type == "mdia" } ?: continue
             val mdiaKids = boxes(bytes, mdia.payload, mdia.end)
             val hdlr = mdiaKids.firstOrNull { it.type == "hdlr" } ?: continue
             val handler = if (hdlr.payload + 12 <= hdlr.end) ascii(bytes, hdlr.payload + 8, 4) else ""
@@ -107,7 +110,8 @@ internal object HeifSequenceExtractor {
                 timescale = timescale,
                 nalLenSize = hvcc.nalLenSize,
                 csd0 = hvcc.csd0,
-                samples = samples
+                samples = samples,
+                rotationDegrees = rotation
             )
             if (handler == "pict") return info
             if (fallback == null) fallback = info
@@ -150,7 +154,7 @@ internal object HeifSequenceExtractor {
                     val childBoxes = boxes(bytes, entry.payload + 78, entry.end)
                     val hvccBox = childBoxes.firstOrNull { it.type == "hvcC" }
                     if (w > 0 && h > 0 && hvccBox != null) {
-                        val parsed = parseHvcc(bytes, hvccBox.payload, hvccBox.end)
+                        val parsed = parseHvcc(bytes, hvccBox.payload, hvccBox.end, allowEmptyCsd = (entry.type == "hev1"))
                         if (parsed != null) {
                             return HevcConfig(w, h, parsed.first, parsed.second)
                         }
@@ -163,7 +167,7 @@ internal object HeifSequenceExtractor {
         return null
     }
 
-    private fun parseHvcc(bytes: ByteArray, start: Int, end: Int): Pair<Int, ByteArray>? {
+    private fun parseHvcc(bytes: ByteArray, start: Int, end: Int, allowEmptyCsd: Boolean = false): Pair<Int, ByteArray>? {
         if (start > end - 23) return null
         val nalLenSize = (bytes[start + 21].toInt() and 0x03) + 1
         val numArrays = bytes[start + 22].toInt() and 0xFF
@@ -185,8 +189,23 @@ internal object HeifSequenceExtractor {
             }
         }
         val csd0 = out.toByteArray()
-        if (csd0.isEmpty()) return null
+        if (csd0.isEmpty() && !allowEmptyCsd) return null
         return nalLenSize to csd0
+    }
+
+    private fun parseTkhdRotation(bytes: ByteArray, tkhd: Box): Int {
+        if (tkhd.payload >= tkhd.end) return 0
+        val ver = bytes[tkhd.payload].toInt() and 0xFF
+        val matrixOff = tkhd.payload + if (ver == 1) 52 else 40
+        if (matrixOff + 8 > tkhd.end) return 0
+        val a = u32(bytes, matrixOff).toInt()
+        val b = u32(bytes, matrixOff + 4).toInt()
+        return when {
+            a == 0 && b > 0 -> 90
+            a < 0 && b == 0 -> 180
+            a == 0 && b < 0 -> 270
+            else -> 0
+        }
     }
 
     private fun parseStsz(bytes: ByteArray, stsz: Box): IntArray? {
@@ -675,7 +694,10 @@ class HeifFrameDrawable private constructor(
                     if (!reader.awaitNewColorFrame(1_500L)) {
                         throw IllegalStateException("GlFrameReader timeout")
                     }
-                    return reader.renderAndRead()
+                    val raw = reader.renderAndRead()
+                    return if (t.rotationDegrees != 0) {
+                        AvifSoftwareDecoder.applyOrientation(raw, t.rotationDegrees, -1)
+                    } else raw
                 }
                 if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) return null
             }
@@ -719,7 +741,9 @@ class HeifFrameDrawable private constructor(
                 val fmt = MediaFormat.createVideoFormat(
                     MediaFormat.MIMETYPE_VIDEO_HEVC, trackInfo.width, trackInfo.height
                 ).apply {
-                    setByteBuffer("csd-0", ByteBuffer.wrap(trackInfo.csd0))
+                    if (trackInfo.csd0.isNotEmpty()) {
+                        setByteBuffer("csd-0", ByteBuffer.wrap(trackInfo.csd0))
+                    }
                 }
                 mc.configure(fmt, reader.surface, null, 0)
                 mc.start()
@@ -752,30 +776,36 @@ class HeifFrameDrawable private constructor(
             // 通道 1：ISO BMFF pict/vide + MediaCodec(video/hevc) + GlFrameReader
             val track = runCatching { HeifSequenceExtractor.parse(bytes) }.getOrNull()
             if (track != null && track.samples.size > 1 && track.width > 0 && track.height > 0) {
-                var targetW = track.width
-                var targetH = track.height
-                val twoFrames = track.width.toLong() * track.height * 4 * 2
+                val swapped = track.rotationDegrees % 180 != 0
+                val fullW = if (swapped) track.height else track.width
+                val fullH = if (swapped) track.width else track.height
+                var targetW = fullW
+                var targetH = fullH
+                val twoFrames = fullW.toLong() * fullH * 4 * 2
                 if (twoFrames > budgetBytes) {
-                    val scale = sqrt(budgetBytes.toDouble() / (track.width.toDouble() * track.height * 4 * 2))
-                    targetW = (track.width * scale).roundToInt().coerceIn(1, track.width)
-                    targetH = (track.height * scale).roundToInt().coerceIn(1, track.height)
+                    val scale = sqrt(budgetBytes.toDouble() / (fullW.toDouble() * fullH * 4 * 2))
+                    targetW = (fullW * scale).roundToInt().coerceIn(1, fullW)
+                    targetH = (fullH * scale).roundToInt().coerceIn(1, fullH)
                 }
                 val durations = IntArray(track.samples.size) { track.samples[it].durationMs }
                 val drawable = HeifFrameDrawable(targetW, targetH, track.samples.size, durations)
                 if (drawable.initTrackSync(bytes, track)) {
                     AppLog.i(
-                        "[Anim] HEIC pict open ${track.width}x${track.height} frames=${track.samples.size} " +
-                            "durMs=${durations.firstOrNull()} decode=${targetW}x$targetH"
+                        "[Anim] HEIC pict open ${fullW}x${fullH} frames=${track.samples.size} " +
+                            "durMs=${durations.firstOrNull()} decode=${targetW}x$targetH rot=${track.rotationDegrees}"
                     )
                     return AnimatedDecoders.Result(
                         drawable = drawable,
                         animated = true,
-                        width = track.width,
-                        height = track.height,
+                        width = fullW,
+                        height = fullH,
                         frames = track.samples.size
                     )
                 }
+                AppLog.w("[Anim] HEIC pict MediaCodec 不可用，切换 MediaMetadataRetriever 兜底")
                 drawable.release()
+            } else {
+                AppLog.i("[Anim] HEIC HeifSequenceExtractor 未解析出多帧轨迹（frames=${track?.samples?.size ?: 0}），尝试 MediaMetadataRetriever")
             }
 
             // 通道 2：MediaMetadataRetriever(MediaDataSource) 兜底

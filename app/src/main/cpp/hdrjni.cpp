@@ -1430,7 +1430,13 @@ struct Av1AnimSession {
 
 void noopDav1dFree(const uint8_t*, void*) {}
 
-bool decodeAnimSample(
+enum class AnimSampleStatus : int {
+    OK = 0,
+    NO_OUTPUT = 1,
+    ERROR = -1
+};
+
+AnimSampleStatus decodeAnimSample(
     const Dav1dApi& api,
     Dav1dContext* ctx,
     const uint8_t* obu,
@@ -1438,30 +1444,71 @@ bool decodeAnimSample(
     Dav1dPicture& outPic
 ) {
     memset(&outPic, 0, sizeof(outPic));
-    if (!ctx || !obu || obuLen == 0) return false;
+    if (!ctx || !obu || obuLen == 0) return AnimSampleStatus::ERROR;
     Dav1dData data;
     memset(&data, 0, sizeof(data));
     if (api.data_wrap(&data, obu, obuLen, noopDav1dFree, nullptr) < 0) {
-        return false;
+        return AnimSampleStatus::ERROR;
     }
+
     bool gotPic = false;
-    int res = api.send_data(ctx, &data);
-    if (res == 0 || res == -EAGAIN) {
-        for (int attempt = 0; attempt < 32; ++attempt) {
-            int g = api.get_picture(ctx, &outPic);
+    bool hadError = false;
+    int spin = 0;
+    while (data.sz > 0 && spin++ < 64) {
+        int res = api.send_data(ctx, &data);
+        if (res < 0 && res != -EAGAIN) {
+            hadError = true;
+            break;
+        }
+        for (int gAttempt = 0; gAttempt < 16; ++gAttempt) {
+            Dav1dPicture tmp;
+            memset(&tmp, 0, sizeof(tmp));
+            int g = api.get_picture(ctx, &tmp);
             if (g == 0) {
-                gotPic = true;
+                if (tmp.data[0] != nullptr && tmp.p.w > 0 && tmp.p.h > 0) {
+                    if (gotPic) api.picture_unref(&outPic);
+                    outPic = tmp;
+                    gotPic = true;
+                } else {
+                    api.picture_unref(&tmp);
+                }
+            } else if (g == -EAGAIN) {
+                break;
+            } else {
+                hadError = true;
                 break;
             }
-            if (g != -EAGAIN) break;
-            if (res == -EAGAIN) {
-                res = api.send_data(ctx, &data);
-                if (res < 0 && res != -EAGAIN) break;
+        }
+        if (hadError) break;
+        if (res == 0 && data.sz == 0) break;
+    }
+
+    if (!hadError && !gotPic) {
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            Dav1dPicture tmp;
+            memset(&tmp, 0, sizeof(tmp));
+            int g = api.get_picture(ctx, &tmp);
+            if (g == 0) {
+                if (tmp.data[0] != nullptr && tmp.p.w > 0 && tmp.p.h > 0) {
+                    if (gotPic) api.picture_unref(&outPic);
+                    outPic = tmp;
+                    gotPic = true;
+                } else {
+                    api.picture_unref(&tmp);
+                }
+            } else if (g == -EAGAIN) {
+                break;
+            } else {
+                hadError = true;
+                break;
             }
         }
     }
+
     api.data_unref(&data);
-    return gotPic && outPic.data[0] != nullptr && outPic.p.w > 0 && outPic.p.h > 0;
+    if (gotPic) return AnimSampleStatus::OK;
+    if (hadError) return AnimSampleStatus::ERROR;
+    return AnimSampleStatus::NO_OUTPUT;
 }
 
 bool decodeSingleAv1Frame(
@@ -1484,32 +1531,9 @@ bool decodeSingleAv1Frame(
         return false;
     }
 
-    Dav1dData data;
-    memset(&data, 0, sizeof(data));
-    if (api.data_wrap(&data, obu, obuLen, noopDav1dFree, nullptr) < 0) {
-        api.close(&ctx);
-        return false;
-    }
-
-    bool gotPic = false;
-    int res = api.send_data(ctx, &data);
-    if (res == 0 || res == -EAGAIN) {
-        for (int attempt = 0; attempt < 16; ++attempt) {
-            int g = api.get_picture(ctx, &outPic);
-            if (g == 0) {
-                gotPic = true;
-                break;
-            }
-            if (g != -EAGAIN) break;
-            if (res == -EAGAIN) {
-                res = api.send_data(ctx, &data);
-                if (res < 0 && res != -EAGAIN) break;
-            }
-        }
-    }
-    api.data_unref(&data);
+    const AnimSampleStatus status = decodeAnimSample(api, ctx, obu, obuLen, outPic);
     api.close(&ctx);
-    return gotPic && outPic.data[0] != nullptr && outPic.p.w > 0 && outPic.p.h > 0;
+    return status == AnimSampleStatus::OK && outPic.data[0] != nullptr && outPic.p.w > 0 && outPic.p.h > 0;
 }
 
 // Forward-orient raw (rx, ry) in [0..rawOutW-1]x[0..rawOutH-1] -> final oriented (dx, dy)
@@ -1851,7 +1875,7 @@ void* gridDecodeWorker(void* arg) {
 
         if (api.flush) api.flush(colorCtx);
         Dav1dPicture pic;
-        if (!decodeAnimSample(api, colorCtx, tileData, static_cast<size_t>(len), pic)) {
+        if (decodeAnimSample(api, colorCtx, tileData, static_cast<size_t>(len), pic) != AnimSampleStatus::OK) {
             continue;
         }
 
@@ -1891,7 +1915,7 @@ void* gridDecodeWorker(void* arg) {
             }
             if (alphaData) {
                 if (api.flush) api.flush(alphaCtx);
-                if (decodeAnimSample(api, alphaCtx, alphaData, static_cast<size_t>(aLen), alphaPic)) {
+                if (decodeAnimSample(api, alphaCtx, alphaData, static_cast<size_t>(aLen), alphaPic) == AnimSampleStatus::OK) {
                     if (alphaPic.p.w == tw && alphaPic.p.h == th) {
                         tileHasAlpha = true;
                     } else {
@@ -2593,10 +2617,8 @@ Java_com_agallary_decode_HdrNativeDecoder_nativeAv1AnimReset(
     if (sess->alphaCtx) api.flush(sess->alphaCtx);
 }
 
-extern "C" JNIEXPORT jobject JNICALL
-Java_com_agallary_decode_HdrNativeDecoder_nativeAv1AnimDecode(
+static jobject av1AnimDecodeImpl(
     JNIEnv* env,
-    jobject /*thiz*/,
     jlong handle,
     jbyteArray jPrimaryObu,
     jbyteArray jAlphaObu,
@@ -2608,18 +2630,40 @@ Java_com_agallary_decode_HdrNativeDecoder_nativeAv1AnimDecode(
     jint reqTargetH,
     jobject configArgb8888,
     jobject csSrgb,
-    jobject csDisplayP3
+    jobject csDisplayP3,
+    jintArray jOutStatus
 ) {
-    if (handle == 0L || !jPrimaryObu) return nullptr;
+    auto writeStatus = [&](int code) {
+        if (jOutStatus && env->GetArrayLength(jOutStatus) >= 1) {
+            jint st = code;
+            env->SetIntArrayRegion(jOutStatus, 0, 1, &st);
+        }
+    };
+    if (handle == 0L || !jPrimaryObu) {
+        writeStatus(static_cast<int>(AnimSampleStatus::ERROR));
+        return nullptr;
+    }
     const Dav1dApi& api = getDav1dApi();
-    if (!api.loaded) return nullptr;
+    if (!api.loaded) {
+        writeStatus(static_cast<int>(AnimSampleStatus::ERROR));
+        return nullptr;
+    }
     auto* sess = reinterpret_cast<Av1AnimSession*>(handle);
-    if (!sess->colorCtx) return nullptr;
+    if (!sess->colorCtx) {
+        writeStatus(static_cast<int>(AnimSampleStatus::ERROR));
+        return nullptr;
+    }
 
     const jsize priLen = env->GetArrayLength(jPrimaryObu);
-    if (priLen <= 0) return nullptr;
+    if (priLen <= 0) {
+        writeStatus(static_cast<int>(AnimSampleStatus::ERROR));
+        return nullptr;
+    }
     jbyte* priBytes = env->GetByteArrayElements(jPrimaryObu, nullptr);
-    if (!priBytes) return nullptr;
+    if (!priBytes) {
+        writeStatus(static_cast<int>(AnimSampleStatus::ERROR));
+        return nullptr;
+    }
 
     Av1SeqColorConfig parsedSeq;
     if (parseAv1SeqColorConfig(reinterpret_cast<const uint8_t*>(priBytes), static_cast<size_t>(priLen), parsedSeq)) {
@@ -2627,12 +2671,18 @@ Java_com_agallary_decode_HdrNativeDecoder_nativeAv1AnimDecode(
     }
 
     Dav1dPicture pic;
-    bool ok = decodeAnimSample(
+    const AnimSampleStatus status = decodeAnimSample(
         api, sess->colorCtx,
         reinterpret_cast<const uint8_t*>(priBytes), static_cast<size_t>(priLen), pic
     );
     env->ReleaseByteArrayElements(jPrimaryObu, priBytes, JNI_ABORT);
-    if (!ok) return nullptr;
+    if (status != AnimSampleStatus::OK) {
+        writeStatus(static_cast<int>(status));
+        if (status == AnimSampleStatus::ERROR) {
+            LOGW("nativeAv1AnimDecode sample error len=%d", static_cast<int>(priLen));
+        }
+        return nullptr;
+    }
 
     Dav1dPicture alphaPic;
     memset(&alphaPic, 0, sizeof(alphaPic));
@@ -2644,7 +2694,7 @@ Java_com_agallary_decode_HdrNativeDecoder_nativeAv1AnimDecode(
             if (aBytes) {
                 if (decodeAnimSample(
                         api, sess->alphaCtx,
-                        reinterpret_cast<const uint8_t*>(aBytes), static_cast<size_t>(aLen), alphaPic)) {
+                        reinterpret_cast<const uint8_t*>(aBytes), static_cast<size_t>(aLen), alphaPic) == AnimSampleStatus::OK) {
                     if (alphaPic.p.w == pic.p.w && alphaPic.p.h == pic.p.h) {
                         hasAlpha = true;
                     } else {
@@ -2666,7 +2716,59 @@ Java_com_agallary_decode_HdrNativeDecoder_nativeAv1AnimDecode(
 
     if (hasAlpha) api.picture_unref(&alphaPic);
     api.picture_unref(&pic);
+    writeStatus(bmp ? static_cast<int>(AnimSampleStatus::OK) : static_cast<int>(AnimSampleStatus::ERROR));
     return bmp;
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_agallary_decode_HdrNativeDecoder_nativeAv1AnimDecode(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jbyteArray jPrimaryObu,
+    jbyteArray jAlphaObu,
+    jint primaries,
+    jint transfer,
+    jint matrix,
+    jint colorRange,
+    jint reqTargetW,
+    jint reqTargetH,
+    jobject configArgb8888,
+    jobject csSrgb,
+    jobject csDisplayP3
+) {
+    return av1AnimDecodeImpl(
+        env, handle, jPrimaryObu, jAlphaObu,
+        primaries, transfer, matrix, colorRange,
+        reqTargetW, reqTargetH,
+        configArgb8888, csSrgb, csDisplayP3, nullptr
+    );
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_agallary_decode_HdrNativeDecoder_nativeAv1AnimDecodeEx(
+    JNIEnv* env,
+    jobject /*thiz*/,
+    jlong handle,
+    jbyteArray jPrimaryObu,
+    jbyteArray jAlphaObu,
+    jint primaries,
+    jint transfer,
+    jint matrix,
+    jint colorRange,
+    jint reqTargetW,
+    jint reqTargetH,
+    jobject configArgb8888,
+    jobject csSrgb,
+    jobject csDisplayP3,
+    jintArray jOutStatus
+) {
+    return av1AnimDecodeImpl(
+        env, handle, jPrimaryObu, jAlphaObu,
+        primaries, transfer, matrix, colorRange,
+        reqTargetW, reqTargetH,
+        configArgb8888, csSrgb, csDisplayP3, jOutStatus
+    );
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -183,12 +183,13 @@ object MediaSniffer {
 
     /** MP4 的 brand 表：8=major，16 起是兼容 brand（12~15 是 minor version） */
     private fun readBrands(b: ByteArray): List<String> {
-        val size = (((b[0].toInt() and 0xFF) shl 24) or ((b[1].toInt() and 0xFF) shl 16) or
-            ((b[2].toInt() and 0xFF) shl 8) or (b[3].toInt() and 0xFF))
-        if (size < 16 || size > b.size) return emptyList()
+        val rawSize = (((b[0].toLong() and 0xFF) shl 24) or ((b[1].toLong() and 0xFF) shl 16) or
+            ((b[2].toLong() and 0xFF) shl 8) or (b[3].toLong() and 0xFF))
+        if (rawSize != 0L && rawSize < 16L) return emptyList()
+        val end = if (rawSize == 0L) b.size else minOf(rawSize, b.size.toLong()).toInt()
         val out = ArrayList<String>()
         var p = 8
-        while (p + 4 <= size) {
+        while (p + 4 <= end) {
             if (p == 12) {
                 p += 4
                 continue

@@ -113,12 +113,13 @@ object DirectStillDecoder {
                 // 总比为了透明度退回 10 秒的软解强。
                 try {
                     val alphaPayload = AvifItemExtractor.payloadOf(bytes, alphaItem)
+                    gl.resetAlphaFrameReady()
                     alphaCodec = start(alphaItem, alphaPayload, gl.alphaOutputSurface!!)
                     AppLog.i("直连步骤：Alpha 解码器已启动（${alphaItem.width}×${alphaItem.height}）")
                     if (!awaitFirstFrame(alphaCodec, FRAME_TIMEOUT_MS)) {
                         throw Failure("Alpha 辅助图解码超时")
                     }
-                    if (!gl.updateAlpha(TEXTURE_TIMEOUT_MS)) throw Failure("Alpha 取纹理超时")
+                    if (!gl.awaitNewAlphaFrame(TEXTURE_TIMEOUT_MS)) throw Failure("Alpha 取纹理超时")
                     // 快照到普通纹理后就能把这一路解码器放掉，给主图腾出硬件实例
                     gl.snapshotAlpha()
                     alphaOk = true
@@ -133,12 +134,13 @@ object DirectStillDecoder {
             }
 
             val colorPayload = AvifItemExtractor.payloadOf(bytes, item)
+            gl.resetColorFrameReady()
             colorCodec = start(item, colorPayload, gl.surface, codecName)
             AppLog.i("直连步骤：主图解码器已启动（${item.width}×${item.height}）")
             if (!awaitFirstFrame(colorCodec, FRAME_TIMEOUT_MS)) {
                 throw Failure("主图解码超时（${FRAME_TIMEOUT_MS}ms 没有输出帧）")
             }
-            if (!gl.updateColor(TEXTURE_TIMEOUT_MS)) throw Failure("主图取纹理超时")
+            if (!gl.awaitNewColorFrame(TEXTURE_TIMEOUT_MS)) throw Failure("主图取纹理超时")
 
             val decodeMs = SystemClock.elapsedRealtime() - decodeStart
             trace?.mark("直连出帧")
@@ -255,15 +257,17 @@ object DirectStillDecoder {
         }
     }
 
-    /** 等解码器把第一帧渲染到 Surface 上 */
+    /** 等解码器把第一帧渲染到 Surface 上（过滤 0 字节 EOS/配置缓冲，防止 Exynos 解码器出黑帧） */
     private fun awaitFirstFrame(codec: MediaCodec, timeoutMs: Long): Boolean {
         val info = MediaCodec.BufferInfo()
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (SystemClock.elapsedRealtime() < deadline) {
             val index = codec.dequeueOutputBuffer(info, 2_000)
             if (index >= 0) {
-                codec.releaseOutputBuffer(index, true)
-                return true
+                val render = info.size > 0
+                codec.releaseOutputBuffer(index, render)
+                if (render) return true
+                if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) return false
             }
         }
         return false
