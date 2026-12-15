@@ -64,7 +64,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.util.Locale
 import com.agallary.BuildConfig
 import com.agallary.R
@@ -82,6 +84,7 @@ import com.agallary.ui.theme.glassPill
 import com.agallary.ui.theme.glassSource
 import com.agallary.ui.theme.glassSurface
 import com.agallary.ui.theme.pressScale
+import com.agallary.ui.theme.rememberUiFormFactor
 import com.agallary.ui.theme.staggeredEntrance
 import com.agallary.ui.theme.tabular
 import com.agallary.ui.theme.toImmutableList
@@ -110,10 +113,9 @@ fun MetadataSheet(
     onUpdateAiTags: ((Set<AiTag>) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val cfg = LocalConfiguration.current
-    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-        cfg.screenWidthDp > cfg.screenHeightDp
-    val twoColumn = LandscapeLayoutPolicy.useTwoColumnSheet(isLandscape, cfg.screenWidthDp)
+    val formFactor = rememberUiFormFactor()
+    val twoColumn = formFactor.useTwoColumnSheet
+    val tabletSheet = formFactor.isTablet
     val spec = LocalGlass.current
     val reduceMotion = spec.reduceMotion
     var showEditAiTagsDialog by remember { mutableStateOf(false) }
@@ -145,11 +147,11 @@ fun MetadataSheet(
             ) {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = if (twoColumn) 880.dp else 720.dp)
+                        .widthIn(max = formFactor.sheetMaxWidth)
                         .fillMaxSize()
                         .then(if (overlayBgBlur > 0.5.dp) Modifier.blur(overlayBgBlur) else Modifier)
                         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
-                        .padding(horizontal = GalleryTokens.Spacing.Xl)
+                        .padding(horizontal = formFactor.sheetHorizontalPadding)
                         .verticalScroll(rememberScrollState())
                 ) {
                 Row(
@@ -164,13 +166,13 @@ fun MetadataSheet(
                         ) {
                             Text(
                                 text = stringResource(R.string.media_photo_meta_title),
-                                style = MaterialTheme.typography.titleLarge,
+                                style = if (tabletSheet) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
                             )
                             Text(
                                 text = fileName,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = if (tabletSheet) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -231,7 +233,9 @@ fun MetadataSheet(
                             context.getString(R.string.media_section_file),
                             meta.fileRows.toImmutableList(),
                             idx,
-                            reduceMotion
+                            reduceMotion,
+                            labelWidth = formFactor.sheetLabelWidth,
+                            spacious = tabletSheet
                         )
                     }
                 }
@@ -267,7 +271,9 @@ fun MetadataSheet(
                                 context.getString(R.string.media_section_image),
                                 imgRows.toImmutableList(),
                                 idx,
-                                reduceMotion
+                                reduceMotion,
+                                labelWidth = formFactor.sheetLabelWidth,
+                                spacious = tabletSheet
                             )
                         }
                     }
@@ -318,7 +324,9 @@ fun MetadataSheet(
                                 context.getString(R.string.media_section_motion),
                                 rows.toImmutableList(),
                                 idx,
-                                reduceMotion
+                                reduceMotion,
+                                labelWidth = formFactor.sheetLabelWidth,
+                                spacious = tabletSheet
                             )
                         }
                     }
@@ -329,7 +337,9 @@ fun MetadataSheet(
                             context.getString(R.string.media_section_capture),
                             meta.captureRows.toImmutableList(),
                             idx,
-                            reduceMotion
+                            reduceMotion,
+                            labelWidth = formFactor.sheetLabelWidth,
+                            spacious = tabletSheet
                         )
                     }
                 }
@@ -339,7 +349,9 @@ fun MetadataSheet(
                             context.getString(R.string.media_section_location),
                             meta.locationRows.toImmutableList(),
                             idx,
-                            reduceMotion
+                            reduceMotion,
+                            labelWidth = formFactor.sheetLabelWidth,
+                            spacious = tabletSheet
                         )
                     }
                 }
@@ -349,7 +361,7 @@ fun MetadataSheet(
                 val (leftCards, rightCards) = LandscapeLayoutPolicy.partitionTwoColumns(cards.mapIndexed { i, c -> i to c })
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(GalleryTokens.Spacing.Lg),
+                    horizontalArrangement = Arrangement.spacedBy(formFactor.sheetColumnGap),
                     verticalAlignment = Alignment.Top
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -654,20 +666,30 @@ private fun AiTagsEditOverlay(
 }
 
 @Composable
-private fun SectionCard(title: String, rows: ImmutableList<MetaRow>, index: Int, reduceMotion: Boolean) {
+private fun SectionCard(
+    title: String,
+    rows: ImmutableList<MetaRow>,
+    index: Int,
+    reduceMotion: Boolean,
+    labelWidth: Dp = 84.dp,
+    spacious: Boolean = false
+) {
     if (rows.isEmpty()) return
     val scheme = MaterialTheme.colorScheme
-    Spacer(Modifier.height(GalleryTokens.Spacing.Lg))
+    Spacer(Modifier.height(if (spacious) GalleryTokens.Spacing.Xl else GalleryTokens.Spacing.Lg))
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .staggeredEntrance(index = index, enabled = !reduceMotion)
             .glassCard(GalleryTokens.CardShape)
-            .padding(horizontal = GalleryTokens.Spacing.Lg, vertical = GalleryTokens.Spacing.Md)
+            .padding(
+                horizontal = if (spacious) GalleryTokens.Spacing.Xl else GalleryTokens.Spacing.Lg,
+                vertical = if (spacious) GalleryTokens.Spacing.Lg else GalleryTokens.Spacing.Md
+            )
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.labelLarge,
+            style = if (spacious) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge,
             color = scheme.primary,
             fontWeight = FontWeight.SemiBold
         )
@@ -679,18 +701,18 @@ private fun SectionCard(title: String, rows: ImmutableList<MetaRow>, index: Int,
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 7.dp),
+                    .padding(vertical = if (spacious) 9.dp else 7.dp),
                 verticalAlignment = Alignment.Top
             ) {
                 Text(
                     text = row.label,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = if (spacious) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
-                    modifier = Modifier.width(84.dp)
+                    modifier = Modifier.width(labelWidth)
                 )
                 Text(
                     text = row.value,
-                    style = MaterialTheme.typography.bodyMedium.tabular(),
+                    style = (if (spacious) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium).tabular(),
                     color = scheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )

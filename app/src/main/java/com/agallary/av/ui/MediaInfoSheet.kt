@@ -38,6 +38,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.agallary.R
 import com.agallary.av.media.MediaCapability
@@ -48,6 +49,7 @@ import com.agallary.ui.theme.ImmutableList
 import com.agallary.ui.theme.LocalGlass
 import com.agallary.ui.theme.glassCard
 import com.agallary.ui.theme.pressScale
+import com.agallary.ui.theme.rememberUiFormFactor
 import com.agallary.ui.theme.staggeredEntrance
 import com.agallary.ui.theme.tabular
 import com.agallary.ui.theme.toImmutableList
@@ -74,10 +76,9 @@ fun MediaInfoSheet(
     actualAudioDecoder: String? = null
 ) {
     val context = LocalContext.current
-    val cfg = LocalConfiguration.current
-    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-        cfg.screenWidthDp > cfg.screenHeightDp
-    val twoColumn = LandscapeLayoutPolicy.useTwoColumnSheet(isLandscape, cfg.screenWidthDp)
+    val formFactor = rememberUiFormFactor()
+    val twoColumn = formFactor.useTwoColumnSheet
+    val tabletSheet = formFactor.isTablet
     val cameraModel = liveCameraModel?.takeIf { it.isNotBlank() } ?: info.cameraModel
     val reduceMotion = LocalGlass.current.reduceMotion
 
@@ -98,11 +99,11 @@ fun MediaInfoSheet(
         ) {
             Column(
                 Modifier
-                    .widthIn(max = if (twoColumn) 880.dp else 720.dp)
+                    .widthIn(max = formFactor.sheetMaxWidth)
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = GalleryTokens.Spacing.Xl)
+                    .padding(horizontal = formFactor.sheetHorizontalPadding)
                     .padding(bottom = GalleryTokens.Spacing.Section)
             ) {
                 Row(
@@ -117,13 +118,13 @@ fun MediaInfoSheet(
                         ) {
                             Text(
                                 stringResource(R.string.media_info_title),
-                                style = MaterialTheme.typography.titleLarge,
+                                style = if (tabletSheet) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
                             )
                             Text(
                                 name,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = if (tabletSheet) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -176,7 +177,9 @@ fun MediaInfoSheet(
                         context.getString(R.string.media_section_overview),
                         overviewRows.toImmutableList(),
                         idx,
-                        reduceMotion
+                        reduceMotion,
+                        labelWidth = formFactor.sheetLabelWidth,
+                        spacious = tabletSheet
                     )
                 }
 
@@ -208,7 +211,9 @@ fun MediaInfoSheet(
                             context.getString(R.string.media_section_video),
                             videoRows.toImmutableList(),
                             idx,
-                            reduceMotion
+                            reduceMotion,
+                            labelWidth = formFactor.sheetLabelWidth,
+                            spacious = tabletSheet
                         )
                     }
                 }
@@ -240,7 +245,9 @@ fun MediaInfoSheet(
                             context.getString(R.string.media_section_audio),
                             audioRows.toImmutableList(),
                             idx,
-                            reduceMotion
+                            reduceMotion,
+                            labelWidth = formFactor.sheetLabelWidth,
+                            spacious = tabletSheet
                         )
                     }
                 }
@@ -261,7 +268,9 @@ fun MediaInfoSheet(
                         context.getString(R.string.media_section_decode),
                         decodeRows.toImmutableList(),
                         idx,
-                        reduceMotion
+                        reduceMotion,
+                        labelWidth = formFactor.sheetLabelWidth,
+                        spacious = tabletSheet
                     )
                 }
             }
@@ -270,7 +279,7 @@ fun MediaInfoSheet(
                 val (leftCards, rightCards) = LandscapeLayoutPolicy.partitionTwoColumns(cards.mapIndexed { i, c -> i to c })
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(GalleryTokens.Spacing.Lg),
+                    horizontalArrangement = Arrangement.spacedBy(formFactor.sheetColumnGap),
                     verticalAlignment = Alignment.Top
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -294,21 +303,26 @@ private fun MediaSectionCard(
     title: String,
     rows: ImmutableList<Pair<String, String>>,
     index: Int,
-    reduceMotion: Boolean
+    reduceMotion: Boolean,
+    labelWidth: Dp = 84.dp,
+    spacious: Boolean = false
 ) {
     if (rows.isEmpty()) return
     val scheme = MaterialTheme.colorScheme
-    Spacer(Modifier.height(GalleryTokens.Spacing.Lg))
+    Spacer(Modifier.height(if (spacious) GalleryTokens.Spacing.Xl else GalleryTokens.Spacing.Lg))
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .staggeredEntrance(index = index, enabled = !reduceMotion)
             .glassCard(GalleryTokens.CardShape)
-            .padding(horizontal = GalleryTokens.Spacing.Lg, vertical = GalleryTokens.Spacing.Md)
+            .padding(
+                horizontal = if (spacious) GalleryTokens.Spacing.Xl else GalleryTokens.Spacing.Lg,
+                vertical = if (spacious) GalleryTokens.Spacing.Lg else GalleryTokens.Spacing.Md
+            )
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.labelLarge,
+            style = if (spacious) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge,
             color = scheme.primary,
             fontWeight = FontWeight.SemiBold
         )
@@ -320,18 +334,20 @@ private fun MediaSectionCard(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 7.dp),
+                    .padding(vertical = if (spacious) 9.dp else 7.dp),
                 verticalAlignment = Alignment.Top
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = if (spacious) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                     color = scheme.onSurfaceVariant,
-                    modifier = Modifier.width(84.dp)
+                    modifier = Modifier.width(labelWidth)
                 )
                 Text(
                     text = value,
-                    style = MaterialTheme.typography.bodyMedium.tabular().copy(fontWeight = FontWeight.Medium),
+                    style = (if (spacious) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium)
+                        .tabular()
+                        .copy(fontWeight = FontWeight.Medium),
                     color = scheme.onSurface,
                     textAlign = TextAlign.End,
                     modifier = Modifier.weight(1f)

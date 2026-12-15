@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -131,10 +132,12 @@ import com.agallary.ui.theme.LocalGlass
 import com.agallary.ui.theme.LocalPowerSaveDisableHdr
 import com.agallary.ui.theme.LocalScreenOccluded
 import com.agallary.ui.theme.Motion
+import com.agallary.ui.theme.UiFormFactor
 import com.agallary.ui.theme.glassBarColors
 import com.agallary.ui.theme.glassPill
 import com.agallary.ui.theme.immutableListOf
 import com.agallary.ui.theme.plus
+import com.agallary.ui.theme.rememberUiFormFactor
 import com.agallary.ui.theme.tabular
 import com.agallary.ui.theme.toImmutableList
 import com.agallary.util.AppLog
@@ -651,11 +654,9 @@ private fun AppNavigation(vm: GalleryViewModel, onRequestMore: () -> Unit) {
         )
     }
 
-    val cfg = LocalConfiguration.current
-    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-        cfg.screenWidthDp > cfg.screenHeightDp
+    val formFactor = rememberUiFormFactor()
     ImmersiveMode(
-        enabled = isLandscape && baseRoute is Route.Home,
+        enabled = formFactor.hideHomeStatusBar && baseRoute is Route.Home,
         types = WindowInsetsCompat.Type.statusBars()
     )
     val avVm: com.agallary.av.ui.AppViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
@@ -1341,9 +1342,9 @@ private fun HomeScaffold(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val cfg = LocalConfiguration.current
-    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-        cfg.screenWidthDp > cfg.screenHeightDp
+    val formFactor = rememberUiFormFactor()
+    val isLandscape = formFactor.isLandscape
+    val useCompactTopBar = formFactor.useCompactHomeTopBar
     val glassSpec = LocalGlass.current
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     val albums by vm.albums.collectAsStateWithLifecycle()
@@ -1427,20 +1428,20 @@ private fun HomeScaffold(
                 if (selecting) {
                     val isLibMode = librarySelection.active
                     val activeCount = if (isLibMode) librarySelection.count else selection.count
-                    if (isLandscape) {
+                    if (useCompactTopBar || formFactor.isTabletLandscape) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .then(if (!glassSpec.isGlass) Modifier.background(MaterialTheme.colorScheme.surface) else Modifier)
                                 .windowInsetsPadding(landscapeTopInsets)
-                                .height(46.dp)
-                                .padding(horizontal = 6.dp),
+                                .height(formFactor.homeTopBarHeight)
+                                .padding(horizontal = if (useCompactTopBar) 6.dp else formFactor.homeTopHorizontalPadding - 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             TextButton(onClick = {
                                 if (isLibMode) librarySelection.clear() else selection.clear()
                             }) { Text(stringResource(R.string.action_cancel)) }
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(if (useCompactTopBar) 4.dp else 8.dp))
                             Box(Modifier.weight(1f)) {
                                 androidx.compose.animation.AnimatedContent(
                                     targetState = activeCount,
@@ -1451,16 +1452,23 @@ private fun HomeScaffold(
                                 ) { n ->
                                     Text(
                                         stringResource(R.string.selected_count, n),
-                                        style = MaterialTheme.typography.titleMedium.tabular()
+                                        style = (if (useCompactTopBar) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge).tabular()
                                     )
                                 }
                             }
                             if (isLibMode) {
                                 if (librarySelection.onlyAlbums && librarySelection.count == 1) {
-                                    TactileIconButton(onClick = {
-                                        librarySelection.albums.firstOrNull()?.let(onLibraryRenameAlbum)
-                                    }) {
-                                        Icon(Icons.Outlined.Edit, contentDescription = stringResource(R.string.action_rename))
+                                    TactileIconButton(
+                                        onClick = {
+                                            librarySelection.albums.firstOrNull()?.let(onLibraryRenameAlbum)
+                                        },
+                                        modifier = Modifier.size(formFactor.homeTopActionTouchSize)
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Edit,
+                                            contentDescription = stringResource(R.string.action_rename),
+                                            modifier = Modifier.size(formFactor.homeTopActionIconSize)
+                                        )
                                     }
                                 }
                                 LibraryRangeSelectButton(librarySelection)
@@ -1533,35 +1541,60 @@ private fun HomeScaffold(
                             }
                         )
                     }
-                } else if (isLandscape) {
+                } else if (useCompactTopBar || formFactor.isTablet) {
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .then(if (!glassSpec.isGlass) Modifier.background(MaterialTheme.colorScheme.background) else Modifier)
                             .windowInsetsPadding(landscapeTopInsets)
-                            .height(46.dp)
-                            .padding(start = 14.dp, end = 4.dp),
+                            .height(formFactor.homeTopBarHeight)
+                            .padding(
+                                start = formFactor.homeTopHorizontalPadding,
+                                end = if (useCompactTopBar) 4.dp else (formFactor.homeTopHorizontalPadding - 10.dp).coerceAtLeast(8.dp)
+                            ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(Modifier.weight(1f)) {
                             HomeTitle(
                                 vm = vm,
                                 tab = tab,
-                                compactInline = true,
+                                compactInline = useCompactTopBar,
+                                formFactor = formFactor,
                                 onSecretHiddenEntry = onOpenHidden
                             )
                         }
                         if (historyEnabled) {
-                            TactileIconButton(onClick = onOpenHistory) {
-                                Icon(AppIcons.History, contentDescription = stringResource(R.string.cd_recent_opened))
+                            TactileIconButton(
+                                onClick = onOpenHistory,
+                                modifier = Modifier.size(formFactor.homeTopActionTouchSize)
+                            ) {
+                                Icon(
+                                    AppIcons.History,
+                                    contentDescription = stringResource(R.string.cd_recent_opened),
+                                    modifier = Modifier.size(formFactor.homeTopActionIconSize)
+                                )
                             }
                         }
-                        TactileIconButton(onClick = onOpenSearch) {
-                            Icon(Icons.Default.Search, contentDescription = stringResource(R.string.cd_search))
+                        TactileIconButton(
+                            onClick = onOpenSearch,
+                            modifier = Modifier.size(formFactor.homeTopActionTouchSize)
+                        ) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = stringResource(R.string.cd_search),
+                                modifier = Modifier.size(formFactor.homeTopActionIconSize)
+                            )
                         }
                         Box {
-                            TactileIconButton(onClick = { menuOpen = true }) {
-                                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.cd_more))
+                            TactileIconButton(
+                                onClick = { menuOpen = true },
+                                modifier = Modifier.size(formFactor.homeTopActionTouchSize)
+                            ) {
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = stringResource(R.string.cd_more),
+                                    modifier = Modifier.size(formFactor.homeTopActionIconSize)
+                                )
                             }
                             GlassDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                 DropdownMenuItem(
@@ -1593,6 +1626,7 @@ private fun HomeScaffold(
                             HomeTitle(
                                 vm = vm,
                                 tab = tab,
+                                formFactor = formFactor,
                                 onSecretHiddenEntry = onOpenHidden
                             )
                         },
@@ -1876,6 +1910,7 @@ private fun HomeTitle(
     vm: GalleryViewModel,
     tab: Int,
     compactInline: Boolean = false,
+    formFactor: UiFormFactor? = null,
     onSecretHiddenEntry: () -> Unit
 ) {
     val t0 = stringResource(R.string.nav_timeline)
@@ -1931,13 +1966,17 @@ private fun HomeTitle(
             ) {
                 Text(
                     titles.getOrElse(t) { t0 },
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = formFactor?.homeTitleFontSize ?: MaterialTheme.typography.titleMedium.fontSize
+                    ),
                     maxLines = 1
                 )
                 if (sub != null) {
                     Text(
                         sub,
-                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        style = MaterialTheme.typography.labelMedium.tabular().copy(
+                            fontSize = formFactor?.homeSubtitleFontSize ?: MaterialTheme.typography.labelMedium.fontSize
+                        ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
                     )
@@ -1945,12 +1984,21 @@ private fun HomeTitle(
             }
         } else {
             Column(titleModifier) {
-                Text(titles.getOrElse(t) { t0 }, style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    titles.getOrElse(t) { t0 },
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontSize = formFactor?.homeTitleFontSize ?: MaterialTheme.typography.headlineSmall.fontSize
+                    ),
+                    maxLines = 1
+                )
                 if (sub != null) {
                     Text(
                         sub,
-                        style = MaterialTheme.typography.labelMedium.tabular(),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        style = MaterialTheme.typography.labelMedium.tabular().copy(
+                            fontSize = formFactor?.homeSubtitleFontSize ?: MaterialTheme.typography.labelMedium.fontSize
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                 }
             }

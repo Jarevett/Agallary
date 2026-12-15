@@ -106,6 +106,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -139,6 +140,7 @@ import com.agallary.ui.theme.glassPill
 import com.agallary.ui.theme.glassSource
 import com.agallary.ui.theme.glassSurface
 import com.agallary.ui.theme.pressScale
+import com.agallary.ui.theme.rememberUiFormFactor
 import com.agallary.ui.theme.tabular
 
 /**
@@ -1700,14 +1702,13 @@ fun ViewerScreen(
         }
     }
 
-    // 图片页同样全屏：媒体铺满时状态栏留着会切掉一截
-    val configuration = LocalConfiguration.current
-    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-        configuration.screenWidthDp > configuration.screenHeightDp
+    // 图片页同样全屏：紧凑手机横屏始终隐藏系统栏；竖屏与平板横屏在控件可见时保留系统栏，隐藏控件时全屏沉浸
+    val formFactor = rememberUiFormFactor()
+    val isLandscape = formFactor.isLandscape
+    val hideBarsForChrome = formFactor.hideViewerBarsWhenChromeVisible
 
-    // 控件（顶栏/底栏）可见时竖屏保留状态栏、隐藏控件时全屏；横屏始终隐藏系统栏（边缘滑动可临时呼出）
     if (isActivePage) {
-        ImmersiveMode(enabled = !chromeVisible || isLandscape)
+        ImmersiveMode(enabled = !chromeVisible || hideBarsForChrome)
     }
 
     // 需求 #3 & 2.2.6：结合 DisplayHdrCapability 精准门控 COLOR_MODE_HDR：
@@ -2167,10 +2168,10 @@ fun ViewerScreen(
         val cutoutInsets = WindowInsets.displayCutout
         val sysBarInsets = WindowInsets.systemBars
         val safeTopInset = with(density) {
-            maxOf(cutoutInsets.getTop(density), if (isLandscape) 0 else sysBarInsets.getTop(density)).toDp()
+            maxOf(cutoutInsets.getTop(density), if (hideBarsForChrome) 0 else sysBarInsets.getTop(density)).toDp()
         }
         val safeBottomInset = with(density) {
-            maxOf(cutoutInsets.getBottom(density), if (isLandscape) 0 else sysBarInsets.getBottom(density)).toDp()
+            maxOf(cutoutInsets.getBottom(density), if (hideBarsForChrome) 0 else sysBarInsets.getBottom(density)).toDp()
         }
         val safeStartInset = with(density) {
             maxOf(cutoutInsets.getLeft(density, layoutDir), sysBarInsets.getLeft(density, layoutDir)).toDp()
@@ -2184,11 +2185,9 @@ fun ViewerScreen(
             Column(
                 Modifier
                     .align(Alignment.TopStart)
-                    .then(if (isLandscape) Modifier else Modifier.statusBarsPadding())
                     .padding(
-                        start = if (isLandscape) safeStartInset + 14.dp else 14.dp,
-                        top = if (isLandscape) safeTopInset + (if (chromeVisible) 58.dp else 14.dp)
-                        else (if (chromeVisible) 112.dp else 14.dp)
+                        start = safeStartInset + formFactor.viewerTopEdgePadding,
+                        top = safeTopInset + (if (chromeVisible) formFactor.viewerStatsTopOffset else 14.dp)
                     )
             ) {
                 if (motionPlaying) {
@@ -2329,14 +2328,14 @@ fun ViewerScreen(
                 },
             label = "viewerTop"
         ) {
-            if (isLandscape) {
+            if (formFactor.useViewerFloatingTopPills) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            top = safeTopInset + 10.dp,
-                            start = safeStartInset + 14.dp,
-                            end = safeEndInset + 14.dp
+                            top = safeTopInset + formFactor.viewerTopOffset,
+                            start = safeStartInset + formFactor.viewerTopEdgePadding,
+                            end = safeEndInset + formFactor.viewerTopEdgePadding
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -2344,46 +2343,53 @@ fun ViewerScreen(
                     Row(
                         modifier = Modifier.weight(1f, fill = false),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (formFactor.isTablet) 10.dp else 8.dp)
                     ) {
                         Row(
                             modifier = Modifier
                                 .weight(1f, fill = false)
-                                .height(40.dp)
+                                .height(formFactor.viewerTopPillHeight)
                                 .glassSurface(
                                     state = activeViewerHaze,
                                     shape = CircleShape,
                                     solidColor = scheme.surface.copy(alpha = 0.94f),
                                     edge = GlassEdge.Outline
                                 )
-                                .padding(start = 2.dp, end = 12.dp),
+                                .padding(
+                                    start = if (formFactor.isTablet) 4.dp else 2.dp,
+                                    end = if (formFactor.isTablet) 18.dp else 12.dp
+                                ),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                            IconButton(onClick = onBack, modifier = Modifier.size(formFactor.viewerTopButtonSize)) {
                                 Icon(
                                     AppIcons.ArrowBack,
                                     contentDescription = stringResource(R.string.media_back),
                                     tint = scheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(formFactor.viewerTopIconSize)
                                 )
                             }
                             Text(
                                 text = fileName.ifBlank { stringResource(R.string.media_photo) },
                                 color = scheme.onSurface,
-                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = formFactor.viewerTopTitleFontSize),
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 260.dp)
+                                modifier = Modifier.widthIn(max = formFactor.viewerTopTitleMaxWidth)
                             )
                         }
                         if (isHdrContent) {
-                            Badge(text = if (hdrAllowed) "HDR" else stringResource(R.string.media_badge_hdr_off))
+                            Badge(
+                                text = if (hdrAllowed) "HDR" else stringResource(R.string.media_badge_hdr_off),
+                                large = formFactor.isTablet
+                            )
                         }
                         if (panoramaInfo?.canEnter360 == true && outcome?.bitmap != null && animatedDrawable == null) {
                             Badge(
                                 text = stringResource(R.string.media_badge_360),
                                 active = in360Mode,
+                                large = formFactor.isTablet,
                                 onClick = {
                                     panoUserToggled = true
                                     in360Mode = !in360Mode
@@ -2395,6 +2401,7 @@ fun ViewerScreen(
                                 Badge(
                                     text = stringResource(R.string.media_badge_gyro),
                                     active = panoGyroEnabled,
+                                    large = formFactor.isTablet,
                                     onClick = {
                                         panoGyroEnabled = !panoGyroEnabled
                                         AppLog.i("[Pano360] toggle gyro=$panoGyroEnabled")
@@ -2406,23 +2413,24 @@ fun ViewerScreen(
                             Badge(
                                 text = stringResource(R.string.media_badge_motion),
                                 active = showLiveInfo,
+                                large = formFactor.isTablet,
                                 onClick = { toggleMotionStats() }
                             )
                         }
                     }
 
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(if (formFactor.isTablet) 14.dp else 10.dp))
 
                     Row(
                         modifier = Modifier
-                            .height(40.dp)
+                            .height(formFactor.viewerTopPillHeight)
                             .glassSurface(
                                 state = activeViewerHaze,
                                 shape = CircleShape,
                                 solidColor = scheme.surface.copy(alpha = 0.94f),
                                 edge = GlassEdge.Outline
                             )
-                            .padding(horizontal = 2.dp),
+                            .padding(horizontal = if (formFactor.isTablet) 4.dp else 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
@@ -2431,22 +2439,25 @@ fun ViewerScreen(
                                 val norm = ((rotation % 360) + 360) % 360
                                 AppLog.i("[Viewer] rotate angle=$rotation normalized=$norm")
                             },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(formFactor.viewerTopButtonSize)
                         ) {
                             Icon(
                                 AppIcons.Rotate90DegreesCcw,
                                 contentDescription = stringResource(R.string.media_rotate_90),
                                 tint = if (normalizedRotation == 0) scheme.onSurface else scheme.primary,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(formFactor.viewerTopIconSize)
                             )
                         }
                         Box {
-                            IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(38.dp)) {
+                            IconButton(
+                                onClick = { showMoreMenu = true },
+                                modifier = Modifier.size(formFactor.viewerTopButtonSize)
+                            ) {
                                 Icon(
                                     Icons.Default.MoreVert,
                                     contentDescription = stringResource(R.string.media_more),
                                     tint = scheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(formFactor.viewerTopIconSize)
                                 )
                             }
                             ViewerMoreMenuDropdown()
@@ -2472,7 +2483,7 @@ fun ViewerScreen(
                         Text(
                             text = fileName.ifBlank { stringResource(R.string.media_photo) },
                             color = scheme.onSurface,
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = formFactor.viewerTopTitleFontSize),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
@@ -2573,9 +2584,9 @@ fun ViewerScreen(
         val compactDock = dockSlots.size >= 6
         val showDockChrome = chromeVisible && !motionPlaying && (imageBitmap != null || animatedDrawable != null || (loading && previewBitmap != null))
 
-        // 横屏右侧极简竖向操作胶囊（无标签纯图标，贴右侧安全边距，16:9/4:3 照片侧边几乎零遮挡）
+        // 紧凑手机横屏右侧极简竖向操作胶囊（仅 COMPACT_LANDSCAPE_PHONE 启用；平板横屏有充足高度，显示带文字底部悬浮 Dock）
         androidx.compose.animation.AnimatedVisibility(
-            visible = isLandscape && showDockChrome,
+            visible = formFactor.useViewerRightRail && showDockChrome,
             enter = if (reduceMotion) fadeIn(Motion.standard(Motion.REDUCE))
             else fadeIn(Motion.smooth(Motion.MEDIUM)) +
                 slideInHorizontally(Motion.smooth(Motion.LONG - 40)) { it / 2 } +
@@ -2599,7 +2610,7 @@ fun ViewerScreen(
         ) {
             Box(
                 Modifier
-                    .width(46.dp)
+                    .width(formFactor.viewerRailWidth)
                     .glassSurface(
                         state = activeViewerHaze,
                         shape = CircleShape,
@@ -2672,18 +2683,20 @@ fun ViewerScreen(
             }
         }
 
+        val dockIconSize = formFactor.viewerDockIconSize(compactDock)
+        val dockLabelFontSize = formFactor.viewerDockLabelFontSize(compactDock)
+        val dockEdgePad = if (compactDock && !formFactor.isTablet) 10.dp else formFactor.viewerTopEdgePadding.coerceAtLeast(18.dp)
         androidx.compose.animation.AnimatedVisibility(
-            visible = !isLandscape && showDockChrome,
+            visible = !formFactor.useViewerRightRail && showDockChrome,
             enter = Motion.chromeBottomEnter(),
             exit = Motion.chromeBottomExit(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(
-                    start = if (compactDock) 10.dp else 18.dp,
-                    end = if (compactDock) 10.dp else 18.dp,
-                    bottom = 12.dp
+                    start = safeStartInset + dockEdgePad,
+                    end = safeEndInset + dockEdgePad,
+                    bottom = safeBottomInset + formFactor.viewerDockBottomPadding
                 )
                 .graphicsLayer {
                     val p = maxOf(dismissProgress.floatValue * 2.2f, predictiveBackProgress() * 1.4f)
@@ -2697,9 +2710,9 @@ fun ViewerScreen(
             ) {
                 Box(
                     Modifier
-                        .widthIn(max = if (compactDock) 560.dp else 520.dp)
+                        .widthIn(max = formFactor.viewerDockMaxWidth(compactDock))
                         .fillMaxWidth()
-                        .height(66.dp)
+                        .height(formFactor.viewerDockHeight)
                         .glassSurface(
                             state = activeViewerHaze,
                             shape = GalleryTokens.DockShape,
@@ -2710,7 +2723,7 @@ fun ViewerScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = if (compactDock) 4.dp else 8.dp),
+                            .padding(horizontal = if (formFactor.isTablet) 14.dp else if (compactDock) 4.dp else 8.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -2719,7 +2732,8 @@ fun ViewerScreen(
                                 ViewerDockSlot.SHARE -> DockIcon(
                                     icon = Icons.Default.Share,
                                     label = stringResource(R.string.media_share),
-                                    compact = compactDock,
+                                    iconSize = dockIconSize,
+                                    labelFontSize = dockLabelFontSize,
                                     modifier = Modifier.weight(1f).fillMaxHeight()
                                 ) {
                                     ShareUtilCompat.share(context, uri, fileName.ifBlank { context.getString(R.string.media_photo) })
@@ -2727,7 +2741,8 @@ fun ViewerScreen(
                                 ViewerDockSlot.EDIT -> DockIcon(
                                     icon = Icons.Default.Edit,
                                     label = stringResource(R.string.action_edit),
-                                    compact = compactDock,
+                                    iconSize = dockIconSize,
+                                    labelFontSize = dockLabelFontSize,
                                     modifier = Modifier.weight(1f).fillMaxHeight()
                                 ) {
                                     mediaItem?.let { onEdit?.invoke(it) }
@@ -2736,7 +2751,8 @@ fun ViewerScreen(
                                     icon = Icons.Default.Delete,
                                     label = stringResource(R.string.media_delete),
                                     destructive = true,
-                                    compact = compactDock,
+                                    iconSize = dockIconSize,
+                                    labelFontSize = dockLabelFontSize,
                                     modifier = Modifier.weight(1f).fillMaxHeight()
                                 ) {
                                     showDeleteDialog = true
@@ -2746,7 +2762,8 @@ fun ViewerScreen(
                                     label = stringResource(R.string.media_restore),
                                     tint = scheme.primary,
                                     labelTint = scheme.primary,
-                                    compact = compactDock,
+                                    iconSize = dockIconSize,
+                                    labelFontSize = dockLabelFontSize,
                                     modifier = Modifier.weight(1f).fillMaxHeight()
                                 ) { onRestoreItem?.invoke() }
                                 ViewerDockSlot.BOOKMARK -> DockIcon(
@@ -2755,28 +2772,32 @@ fun ViewerScreen(
                                     contentDesc = stringResource(if (bookmarked) R.string.media_bookmark_remove else R.string.media_bookmark_add),
                                     tint = if (bookmarked) Color(0xFFFFC857) else scheme.onSurface,
                                     labelTint = if (bookmarked) Color(0xFFFFC857) else scheme.onSurfaceVariant,
-                                    compact = compactDock,
+                                    iconSize = dockIconSize,
+                                    labelFontSize = dockLabelFontSize,
                                     modifier = Modifier.weight(1f).fillMaxHeight()
                                 ) { toggleBookmarkNow() }
                                 ViewerDockSlot.INFO -> DockIcon(
                                     icon = Icons.Default.Info,
                                     label = stringResource(R.string.viewer_dock_info),
                                     contentDesc = stringResource(R.string.media_more_info),
-                                    compact = compactDock,
+                                    iconSize = dockIconSize,
+                                    labelFontSize = dockLabelFontSize,
                                     modifier = Modifier.weight(1f).fillMaxHeight()
                                 ) { openMetaSheet() }
                                 ViewerDockSlot.PLAY_MOTION -> DockIcon(
                                     icon = Icons.Default.PlayArrow,
                                     label = stringResource(R.string.media_badge_motion),
                                     contentDesc = stringResource(R.string.media_play_motion),
-                                    compact = compactDock,
+                                    iconSize = dockIconSize,
+                                    labelFontSize = dockLabelFontSize,
                                     modifier = Modifier.weight(1f).fillMaxHeight()
                                 ) { startMotionPlayback() }
                                 ViewerDockSlot.TOGGLE_ANIM -> DockIcon(
                                     icon = if (animRunning) AppIcons.Pause else Icons.Default.PlayArrow,
                                     label = stringResource(if (animRunning) R.string.media_action_pause else R.string.viewer_dock_play),
                                     contentDesc = stringResource(if (animRunning) R.string.media_pause_anim else R.string.media_play_anim),
-                                    compact = compactDock,
+                                    iconSize = dockIconSize,
+                                    labelFontSize = dockLabelFontSize,
                                     modifier = Modifier.weight(1f).fillMaxHeight()
                                 ) { toggleAnim() }
                             }
@@ -3073,6 +3094,7 @@ private fun Badge(
     text: String,
     highlight: Boolean = false,
     active: Boolean = false,
+    large: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -3096,8 +3118,14 @@ private fun Badge(
         Text(
             text = text,
             color = if (highlight) Color.White else scheme.primary,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = if (large) 12.5.sp else 11.sp,
+                fontWeight = FontWeight.SemiBold
+            ),
+            modifier = Modifier.padding(
+                horizontal = if (large) 12.dp else 9.dp,
+                vertical = if (large) 6.dp else 3.dp
+            )
         )
     }
 }
@@ -3681,7 +3709,8 @@ private fun DockIcon(
     modifier: Modifier = Modifier,
     contentDesc: String = label,
     destructive: Boolean = false,
-    compact: Boolean = false,
+    iconSize: Dp = 22.dp,
+    labelFontSize: TextUnit = 11.sp,
     tint: Color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
     labelTint: Color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
     onClick: () -> Unit
@@ -3705,13 +3734,13 @@ private fun DockIcon(
             imageVector = icon,
             contentDescription = contentDesc,
             tint = tint,
-            modifier = Modifier.size(if (compact) 20.dp else 22.dp)
+            modifier = Modifier.size(iconSize)
         )
         Spacer(Modifier.height(3.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            fontSize = if (compact) 10.sp else 11.sp,
+            fontSize = labelFontSize,
             fontWeight = FontWeight.Medium,
             color = labelTint,
             maxLines = 1,

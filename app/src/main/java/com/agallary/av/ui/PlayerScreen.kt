@@ -117,9 +117,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -160,6 +162,7 @@ import com.agallary.ui.theme.glassCard
 import com.agallary.ui.theme.glassSource
 import com.agallary.ui.theme.glassSurface
 import com.agallary.ui.theme.pressScale
+import com.agallary.ui.theme.rememberUiFormFactor
 import com.agallary.ui.theme.tabular
 import com.agallary.util.AppLog
 import com.agallary.util.ShareUtil
@@ -1411,9 +1414,9 @@ fun PlayerScreen(
     }
 
     val configuration = LocalConfiguration.current
-    val isLargeScreen = configuration.smallestScreenWidthDp >= 600
-    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE ||
-        configuration.screenWidthDp > configuration.screenHeightDp
+    val formFactor = rememberUiFormFactor()
+    val isLargeScreen = formFactor.isTablet || configuration.smallestScreenWidthDp >= 600
+    val isLandscape = formFactor.isLandscape
     val isAudioOnly = !info.hasVideo
     val glassSpec = LocalGlass.current
     val reduceMotion = glassSpec.reduceMotion
@@ -1487,11 +1490,11 @@ fun PlayerScreen(
             }
         }
     }
-    // 视频锁屏/横屏/隐藏控件时始终沉浸全屏（铺满含刘海两端）；纯音频仅横屏隐藏状态栏，竖屏保留系统栏
+    // 紧凑手机横屏全沉浸；平板横屏/竖屏在控件可见时保留系统栏，隐藏控件或锁屏时沉浸全屏；纯音频仅紧凑手机横屏隐藏状态栏
     if (isAudioOnly) {
-        ImmersiveMode(enabled = isLandscape, types = WindowInsetsCompat.Type.statusBars())
+        ImmersiveMode(enabled = formFactor.hideAudioStatusBar, types = WindowInsetsCompat.Type.statusBars())
     } else {
-        ImmersiveMode(enabled = locked || !controlsVisible || isLandscape)
+        ImmersiveMode(enabled = locked || !controlsVisible || formFactor.hideVideoBarsWhenChromeVisible)
     }
 
     val bookmarked = bookmarks.any { it.uri == bookmarkUriStr }
@@ -1511,16 +1514,20 @@ fun PlayerScreen(
 
     // 真实 Activity 方向下系统自动提供当前方向的刘海/系统栏安全边距，
     // 外层画布与顶/底栏背景铺满全屏（含刘海），仅内部控件避开安全区。
-    val hideTopBar = isLandscape || (!isAudioOnly && locked)
-    val hideBottomBar = !isAudioOnly && (isLandscape || locked)
+    val hideTopBar = if (isAudioOnly) {
+        formFactor.hideAudioStatusBar
+    } else {
+        formFactor.hideVideoBarsWhenChromeVisible || locked
+    }
+    val hideBottomBar = !isAudioOnly && (formFactor.hideVideoBarsWhenChromeVisible || locked)
     val barTopInset = if (hideTopBar) physCutoutTop else maxOf(physSysTop, physCutoutTop)
     val barBottomInset = if (hideBottomBar) physCutoutBottom else maxOf(physSysBottom, physCutoutBottom)
     val barStartInset = maxOf(physCutoutLeft, if (isLandscape) physSysLeft else 0.dp)
     val barEndInset = maxOf(physCutoutRight, if (isLandscape) physSysRight else 0.dp)
 
-    LaunchedEffect(isLandscape, configuration.screenWidthDp, configuration.screenHeightDp) {
+    LaunchedEffect(formFactor.mode, configuration.screenWidthDp, configuration.screenHeightDp) {
         AppLog.i(
-            "[Player] 布局 landscape=$isLandscape screen=${configuration.screenWidthDp}x${configuration.screenHeightDp}dp " +
+            "[Player] 布局 mode=${formFactor.mode.name} landscape=$isLandscape screen=${configuration.screenWidthDp}x${configuration.screenHeightDp}dp " +
                 "cutout=(${physCutoutLeft.value.toInt()},${physCutoutTop.value.toInt()},${physCutoutRight.value.toInt()},${physCutoutBottom.value.toInt()}) " +
                 "dvShader=$useDvGlShader hwDv=$useHwDvPipeline"
         )
@@ -1913,7 +1920,7 @@ fun PlayerScreen(
                                 start = 20.dp + barStartInset,
                                 end = 20.dp + barEndInset,
                                 bottom = if (controlsVisible && !locked) {
-                                    (if (isLandscape) 70.dp else 136.dp) + barBottomInset
+                                    formFactor.playerSubtitleBottomOffset + barBottomInset
                                 } else {
                                     24.dp + barBottomInset
                                 }
@@ -2025,23 +2032,23 @@ fun PlayerScreen(
                             }
                         }
                 )
-                if (isLandscape) {
+                if (formFactor.useAudioTwoColumnStage) {
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .align(Alignment.Center)
                             .padding(
-                                start = 24.dp + barStartInset,
-                                end = 24.dp + barEndInset,
+                                start = (if (formFactor.isTablet) 48.dp else 24.dp) + barStartInset,
+                                end = (if (formFactor.isTablet) 48.dp else 24.dp) + barEndInset,
                                 top = 16.dp,
-                                bottom = 20.dp
+                                bottom = if (formFactor.isTablet) 32.dp else 20.dp
                             ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
                     ) {
                         Box(
                             Modifier
-                                .size(116.dp)
+                                .size(formFactor.audioArtSize)
                                 .graphicsLayer {
                                     scaleX = stageScale
                                     scaleY = stageScale
@@ -2067,25 +2074,28 @@ fun PlayerScreen(
                                         AppIcons.MusicNote,
                                         contentDescription = "切换到波形",
                                         tint = scheme.primary,
-                                        modifier = Modifier.size(54.dp)
+                                        modifier = Modifier.size(formFactor.audioArtIconSize)
                                     )
                                 }
                             }
                         }
-                        Spacer(Modifier.width(24.dp))
+                        Spacer(Modifier.width(formFactor.audioStageGap))
                         Column(
-                            Modifier.widthIn(max = 360.dp),
+                            Modifier.widthIn(max = formFactor.audioTitleMaxWidth),
                             horizontalAlignment = Alignment.Start
                         ) {
                             Text(
                                 text = displayName,
                                 color = scheme.onBackground,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = formFactor.audioTitleFontSize,
+                                    lineHeight = (formFactor.audioTitleFontSize.value * 1.32f).sp
+                                ),
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Start,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(if (formFactor.isTablet) 10.dp else 6.dp))
                             Text(
                                 text = AudioFormatFormatter.formatTopBadge(
                                     info = effectiveInfo,
@@ -2095,7 +2105,7 @@ fun PlayerScreen(
                                     isProvisional = isProvisional
                                 ).ifBlank { effectiveInfo.container },
                                 color = scheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.copy(fontSize = formFactor.audioSubtitleFontSize),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -2111,7 +2121,7 @@ fun PlayerScreen(
                     ) {
                         Box(
                             Modifier
-                                .size(156.dp)
+                                .size(formFactor.audioArtSize)
                                 .graphicsLayer {
                                     scaleX = stageScale
                                     scaleY = stageScale
@@ -2137,16 +2147,19 @@ fun PlayerScreen(
                                         AppIcons.MusicNote,
                                         contentDescription = "切换到波形",
                                         tint = scheme.primary,
-                                        modifier = Modifier.size(72.dp)
+                                        modifier = Modifier.size(formFactor.audioArtIconSize)
                                     )
                                 }
                             }
                         }
-                        Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(formFactor.audioStageGap))
                         Text(
                             text = displayName,
                             color = scheme.onBackground,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = formFactor.audioTitleFontSize,
+                                lineHeight = (formFactor.audioTitleFontSize.value * 1.32f).sp
+                            ),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -2209,8 +2222,8 @@ fun PlayerScreen(
                 Modifier
                     .align(Alignment.TopStart)
                     .padding(
-                        start = 14.dp + barStartInset,
-                        top = barTopInset + if (controlsVisible) (if (isLandscape) 58.dp else 96.dp) else 14.dp
+                        start = formFactor.playerTopEdgePadding + barStartInset,
+                        top = barTopInset + if (controlsVisible) formFactor.playerStatsTopOffset else 14.dp
                     )
             ) {
                 if (info.hasVideo) {
@@ -2228,7 +2241,7 @@ fun PlayerScreen(
             val lockOrigin = TransformOrigin(0f, 0.5f)
             val lockAnchorModifier = Modifier
                 .align(Alignment.CenterStart)
-                .padding(start = 14.dp + barStartInset, top = 12.dp, bottom = 12.dp, end = 12.dp)
+                .padding(start = formFactor.playerTopEdgePadding + barStartInset, top = 12.dp, bottom = 12.dp, end = 12.dp)
 
             AnimatedVisibility(
                 visible = locked && lockPillVisible,
@@ -2258,20 +2271,25 @@ fun PlayerScreen(
                             setControlsVisible(true)
                             AppLog.i("[Player] lock_state locked=${next.locked} lockPillVisible=${next.lockPillVisible} reason=user_unlock")
                         }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(
+                            horizontal = if (formFactor.isTablet) 18.dp else 14.dp,
+                            vertical = if (formFactor.isTablet) 12.dp else 10.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(if (formFactor.isTablet) 8.dp else 6.dp)
                 ) {
                     Icon(
                         Icons.Default.Lock,
                         contentDescription = "解锁",
                         tint = scheme.primary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(formFactor.playerLockIconSize)
                     )
                     Text(
                         text = "解锁",
                         color = scheme.onSurface,
-                        style = MaterialTheme.typography.labelLarge
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = if (formFactor.isTablet) 15.sp else 14.sp
+                        )
                     )
                 }
             }
@@ -2298,6 +2316,7 @@ fun PlayerScreen(
                 ) {
                     IconButton(
                         interactionSource = lockInteraction,
+                        modifier = Modifier.size(formFactor.playerLockButtonSize),
                         onClick = {
                             val next = PlayerLockLogic.onLock(lockState)
                             lockState = next
@@ -2308,7 +2327,8 @@ fun PlayerScreen(
                         Icon(
                             AppIcons.LockOpen,
                             contentDescription = "锁定交互",
-                            tint = scheme.onSurfaceVariant
+                            tint = scheme.onSurfaceVariant,
+                            modifier = Modifier.size(formFactor.playerLockIconSize)
                         )
                     }
                 }
@@ -2337,12 +2357,18 @@ fun PlayerScreen(
                         if (info.hasVideo) actualDecoder else actualAudioDecoder
                     ),
                     color = scheme.primary,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = if (formFactor.isTablet) 12.5.sp else 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
                     modifier = Modifier
                         .clip(RoundedCornerShape(GalleryTokens.Radius.Micro))
                         .background(scheme.surfaceVariant.copy(alpha = 0.85f))
                         .clickable { showDecodeMenu = true }
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .padding(
+                            horizontal = if (formFactor.isTablet) 10.dp else 7.dp,
+                            vertical = if (formFactor.isTablet) 5.dp else 3.dp
+                        )
                 )
                 com.agallary.ui.components.GlassDropdownMenu(
                     expanded = showDecodeMenu,
@@ -2473,14 +2499,14 @@ fun PlayerScreen(
                 },
             label = "playerTopBar"
         ) {
-            if (isLandscape) {
+            if (formFactor.usePlayerFloatingTopPills) {
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .padding(
-                            top = barTopInset + 10.dp,
-                            start = barStartInset + 14.dp,
-                            end = barEndInset + 14.dp
+                            top = barTopInset + formFactor.playerTopOffset,
+                            start = barStartInset + formFactor.playerTopEdgePadding,
+                            end = barEndInset + formFactor.playerTopEdgePadding
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -2488,7 +2514,7 @@ fun PlayerScreen(
                     Row(
                         Modifier
                             .weight(1f, fill = false)
-                            .height(40.dp)
+                            .height(formFactor.playerTopPillHeight)
                             .playerGlassSurface(
                                 haze = activePlayerHaze,
                                 shape = CircleShape,
@@ -2497,48 +2523,53 @@ fun PlayerScreen(
                                 useVideoGlassBackdrop = useVideoGlassBackdrop,
                                 backdropState = videoBackdropState
                             )
-                            .padding(start = 2.dp, end = 10.dp),
+                            .padding(
+                                start = if (formFactor.isTablet) 4.dp else 2.dp,
+                                end = if (formFactor.isTablet) 16.dp else 10.dp
+                            ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                        IconButton(onClick = onBack, modifier = Modifier.size(formFactor.playerTopButtonSize)) {
                             Icon(
                                 AppIcons.ArrowBack,
                                 contentDescription = stringResource(com.agallary.R.string.cd_back),
                                 tint = scheme.onSurface,
-                                modifier = Modifier.size(20.dp)
+                                modifier = Modifier.size(formFactor.playerTopBackIconSize)
                             )
                         }
                         Text(
                             displayName,
                             color = scheme.onSurface,
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = formFactor.playerTopTitleFontSize),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 220.dp)
+                            modifier = Modifier.widthIn(max = formFactor.playerTopTitleMaxWidth)
                         )
                         if (topBadgeText.isNotEmpty()) {
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(if (formFactor.isTablet) 12.dp else 8.dp))
                             Text(
                                 text = topBadgeText,
                                 color = scheme.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = if (formFactor.isTablet) 13.sp else 11.sp
+                                ),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
-                                    .widthIn(max = 120.dp)
+                                    .widthIn(max = formFactor.playerTopBadgeMaxWidth)
                                     .clickable { showStats = !showStats }
                             )
                         }
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(if (formFactor.isTablet) 10.dp else 6.dp))
                         PlayerDecodeChip()
                     }
 
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(if (formFactor.isTablet) 14.dp else 10.dp))
 
                     Row(
                         Modifier
-                            .height(40.dp)
+                            .height(formFactor.playerTopPillHeight)
                             .playerGlassSurface(
                                 haze = activePlayerHaze,
                                 shape = CircleShape,
@@ -2547,7 +2578,7 @@ fun PlayerScreen(
                                 useVideoGlassBackdrop = useVideoGlassBackdrop,
                                 backdropState = videoBackdropState
                             )
-                            .padding(horizontal = 2.dp),
+                            .padding(horizontal = if (formFactor.isTablet) 4.dp else 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (showShare) {
@@ -2559,46 +2590,61 @@ fun PlayerScreen(
                                         displayName
                                     )
                                 },
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier.size(formFactor.playerTopButtonSize)
                             ) {
-                                Icon(Icons.Default.Share, contentDescription = "分享", tint = scheme.onSurface, modifier = Modifier.size(19.dp))
+                                Icon(
+                                    Icons.Default.Share,
+                                    contentDescription = "分享",
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(formFactor.playerTopIconSize)
+                                )
                             }
                         }
                         if (showRestore) {
-                            IconButton(onClick = { onRestoreItem?.invoke() }, modifier = Modifier.size(38.dp)) {
+                            IconButton(onClick = { onRestoreItem?.invoke() }, modifier = Modifier.size(formFactor.playerTopButtonSize)) {
                                 Icon(
                                     if (isTrash) AppIcons.RestoreFromTrash else AppIcons.Restore,
                                     contentDescription = "恢复",
                                     tint = scheme.primary,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(formFactor.playerTopIconSize)
                                 )
                             }
                         } else if (showBookmark) {
-                            IconButton(onClick = { togglePlayerBookmark() }, modifier = Modifier.size(38.dp)) {
+                            IconButton(onClick = { togglePlayerBookmark() }, modifier = Modifier.size(formFactor.playerTopButtonSize)) {
                                 Icon(
                                     if (bookmarked) AppIcons.Bookmark else AppIcons.BookmarkBorder,
                                     contentDescription = if (bookmarked) "取消书签" else "添加书签",
                                     tint = if (bookmarked) Color(0xFFFFC857) else scheme.onSurface,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(formFactor.playerTopIconSize)
                                 )
                             }
                         }
-                        IconButton(onClick = { showInfo = true }, modifier = Modifier.size(38.dp)) {
-                            Icon(Icons.Default.Info, contentDescription = "媒体信息", tint = scheme.onSurface, modifier = Modifier.size(19.dp))
+                        IconButton(onClick = { showInfo = true }, modifier = Modifier.size(formFactor.playerTopButtonSize)) {
+                            Icon(
+                                Icons.Default.Info,
+                                contentDescription = "媒体信息",
+                                tint = scheme.onSurface,
+                                modifier = Modifier.size(formFactor.playerTopIconSize)
+                            )
                         }
                         if (info.hasVideo && !suppressHistory) {
-                            IconButton(onClick = { showDeleteDialog = true }, modifier = Modifier.size(38.dp)) {
+                            IconButton(onClick = { showDeleteDialog = true }, modifier = Modifier.size(formFactor.playerTopButtonSize)) {
                                 Icon(
                                     Icons.Default.Delete,
                                     contentDescription = stringResource(com.agallary.R.string.media_delete),
                                     tint = scheme.onSurface,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(formFactor.playerTopIconSize)
                                 )
                             }
                         }
                         Box {
-                            IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(38.dp)) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "更多", tint = scheme.onSurface, modifier = Modifier.size(19.dp))
+                            IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(formFactor.playerTopButtonSize)) {
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = "更多",
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(formFactor.playerTopIconSize)
+                                )
                             }
                             PlayerMoreMenuDropdown()
                         }
@@ -2634,7 +2680,7 @@ fun PlayerScreen(
                         Text(
                             displayName,
                             color = scheme.onSurface,
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = formFactor.playerTopTitleFontSize),
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
@@ -2730,9 +2776,9 @@ fun PlayerScreen(
                     if (p < 0.999f) alpha = 0.72f + 0.28f * p
                 }
                 .padding(
-                    start = 16.dp + barStartInset,
-                    end = 16.dp + barEndInset,
-                    bottom = (if (isLandscape) 10.dp else 14.dp) + barBottomInset
+                    start = formFactor.playerTopEdgePadding + barStartInset,
+                    end = formFactor.playerTopEdgePadding + barEndInset,
+                    bottom = formFactor.playerDockBottomPadding + barBottomInset
                 ),
             label = "playerBottomDock"
         ) {
@@ -2833,12 +2879,12 @@ fun PlayerScreen(
 
             // 将毛玻璃背景层与动态刷新的进度条拆成兄弟节点：
             // 音频/暂停态 500ms 进度刻度仅重绘文字与滑块，不触发毛玻璃层重新执行全宽 GPU 模糊。
-            if (isLandscape) {
+            if (formFactor.usePlayerSingleRowDock) {
                 Box(
                     Modifier
-                        .widthIn(max = 760.dp)
+                        .widthIn(max = formFactor.playerDockMaxWidth)
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(formFactor.playerDockHeight)
                 ) {
                     Box(
                         Modifier
@@ -2855,14 +2901,14 @@ fun PlayerScreen(
                     Row(
                         Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 10.dp),
+                            .padding(horizontal = if (formFactor.isTablet) 18.dp else 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (formFactor.isTablet) 10.dp else 4.dp)
                     ) {
                         val playInteraction = remember { MutableInteractionSource() }
                         Box(
                             Modifier
-                                .size(36.dp)
+                                .size(formFactor.playerPlayButtonSize)
                                 .pressScale(playInteraction, pressed = 0.90f, enabled = !reduceMotion)
                                 .clip(CircleShape)
                                 .background(scheme.primary.copy(alpha = 0.22f))
@@ -2876,18 +2922,23 @@ fun PlayerScreen(
                                 if (isPlaying) AppIcons.Pause else Icons.Default.PlayArrow,
                                 contentDescription = if (isPlaying) "暂停" else "播放",
                                 tint = scheme.onSurface,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(formFactor.playerPlayIconSize)
                             )
                         }
                         val replayInteraction = remember { MutableInteractionSource() }
                         IconButton(
                             interactionSource = replayInteraction,
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(formFactor.playerSkipButtonSize)
                                 .pressScale(replayInteraction, pressed = 0.90f, enabled = !reduceMotion),
                             onClick = { seekDelta(-10_000L) }
                         ) {
-                            Icon(AppIcons.Replay10, contentDescription = "后退 10 秒", tint = scheme.onSurface, modifier = Modifier.size(20.dp))
+                            Icon(
+                                AppIcons.Replay10,
+                                contentDescription = "后退 10 秒",
+                                tint = scheme.onSurface,
+                                modifier = Modifier.size(formFactor.playerSkipIconSize)
+                            )
                         }
                         PlayerSeekBarRow(
                             positionState = positionState,
@@ -2896,24 +2947,36 @@ fun PlayerScreen(
                             scheme = scheme,
                             reduceMotion = reduceMotion,
                             modifier = Modifier.weight(1f),
-                            compact = true,
+                            compact = formFactor.isCompactLandscape,
+                            trackHeight = formFactor.playerSeekTrackHeight,
+                            thumbSize = formFactor.playerSeekThumbSize,
+                            rowHeight = formFactor.playerSeekRowHeight,
+                            timeFontSize = formFactor.playerTimeFontSize,
                             onSeekFraction = ::seekToFraction
                         )
                         val forwardInteraction = remember { MutableInteractionSource() }
                         IconButton(
                             interactionSource = forwardInteraction,
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(formFactor.playerSkipButtonSize)
                                 .pressScale(forwardInteraction, pressed = 0.90f, enabled = !reduceMotion),
                             onClick = { seekDelta(10_000L) }
                         ) {
-                            Icon(AppIcons.Forward10, contentDescription = "前进 10 秒", tint = scheme.onSurface, modifier = Modifier.size(20.dp))
+                            Icon(
+                                AppIcons.Forward10,
+                                contentDescription = "前进 10 秒",
+                                tint = scheme.onSurface,
+                                modifier = Modifier.size(formFactor.playerSkipIconSize)
+                            )
                         }
                         SpeedChip(
                             current = speed,
                             expanded = showSpeedMenu,
                             onExpandedChange = { showSpeedMenu = it },
-                            reduceMotion = reduceMotion
+                            reduceMotion = reduceMotion,
+                            fontSize = formFactor.playerChipFontSize,
+                            horizontalPadding = formFactor.playerChipHorizontalPadding,
+                            verticalPadding = formFactor.playerChipVerticalPadding
                         ) { newSpeed ->
                             speed = newSpeed
                             player.setPlaybackSpeed(newSpeed)
@@ -2922,6 +2985,9 @@ fun PlayerScreen(
                             AudioLoopChip(
                                 enabled = audioLoopEnabled,
                                 reduceMotion = reduceMotion,
+                                fontSize = formFactor.playerChipFontSize,
+                                horizontalPadding = formFactor.playerChipHorizontalPadding,
+                                verticalPadding = formFactor.playerChipVerticalPadding,
                                 onToggle = ::toggleAudioLoop
                             )
                         }
@@ -2931,7 +2997,10 @@ fun PlayerScreen(
                                 inViewMode = isLargeScreen,
                                 userRotationDeg = normalizedUserRotation,
                                 reduceMotion = reduceMotion,
-                                compact = true,
+                                compact = formFactor.isCompactLandscape,
+                                fontSize = formFactor.playerChipFontSize,
+                                horizontalPadding = formFactor.playerChipHorizontalPadding,
+                                verticalPadding = formFactor.playerChipVerticalPadding,
                                 onClick = ::handleRotateClick
                             )
                         }
@@ -2940,7 +3009,7 @@ fun PlayerScreen(
             } else {
                 Box(
                     Modifier
-                        .widthIn(max = 520.dp)
+                        .widthIn(max = formFactor.playerDockMaxWidth)
                         .fillMaxWidth()
                 ) {
                     Box(
@@ -2958,7 +3027,10 @@ fun PlayerScreen(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .padding(
+                                horizontal = if (formFactor.isTablet) 22.dp else 16.dp,
+                                vertical = if (formFactor.isTablet) 14.dp else 10.dp
+                            )
                     ) {
                         PlayerSeekBarRow(
                             positionState = positionState,
@@ -2966,9 +3038,13 @@ fun PlayerScreen(
                             sleepLeftSec = sleepLeftSec,
                             scheme = scheme,
                             reduceMotion = reduceMotion,
+                            trackHeight = formFactor.playerSeekTrackHeight,
+                            thumbSize = formFactor.playerSeekThumbSize,
+                            rowHeight = formFactor.playerSeekRowHeight,
+                            timeFontSize = formFactor.playerTimeFontSize,
                             onSeekFraction = ::seekToFraction
                         )
-                        Spacer(Modifier.height(4.dp))
+                        Spacer(Modifier.height(if (formFactor.isTablet) 8.dp else 4.dp))
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2980,21 +3056,31 @@ fun PlayerScreen(
                                     inViewMode = isLargeScreen,
                                     userRotationDeg = normalizedUserRotation,
                                     reduceMotion = reduceMotion,
+                                    fontSize = formFactor.playerChipFontSize,
+                                    horizontalPadding = formFactor.playerChipHorizontalPadding,
+                                    verticalPadding = formFactor.playerChipVerticalPadding,
                                     onClick = ::handleRotateClick
                                 )
                             }
                             val replayInteraction = remember { MutableInteractionSource() }
                             IconButton(
                                 interactionSource = replayInteraction,
-                                modifier = Modifier.pressScale(replayInteraction, pressed = 0.90f, enabled = !reduceMotion),
+                                modifier = Modifier
+                                    .size(formFactor.playerSkipButtonSize)
+                                    .pressScale(replayInteraction, pressed = 0.90f, enabled = !reduceMotion),
                                 onClick = { seekDelta(-10_000L) }
                             ) {
-                                Icon(AppIcons.Replay10, contentDescription = "后退 10 秒", tint = scheme.onSurface)
+                                Icon(
+                                    AppIcons.Replay10,
+                                    contentDescription = "后退 10 秒",
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(formFactor.playerSkipIconSize)
+                                )
                             }
                             val playInteraction = remember { MutableInteractionSource() }
                             Box(
                                 Modifier
-                                    .size(48.dp)
+                                    .size(formFactor.playerPlayButtonSize)
                                     .pressScale(playInteraction, pressed = 0.90f, enabled = !reduceMotion)
                                     .clip(CircleShape)
                                     .background(scheme.primary.copy(alpha = 0.22f))
@@ -3008,22 +3094,32 @@ fun PlayerScreen(
                                     if (isPlaying) AppIcons.Pause else Icons.Default.PlayArrow,
                                     contentDescription = if (isPlaying) "暂停" else "播放",
                                     tint = scheme.onSurface,
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(formFactor.playerPlayIconSize)
                                 )
                             }
                             val forwardInteraction = remember { MutableInteractionSource() }
                             IconButton(
                                 interactionSource = forwardInteraction,
-                                modifier = Modifier.pressScale(forwardInteraction, pressed = 0.90f, enabled = !reduceMotion),
+                                modifier = Modifier
+                                    .size(formFactor.playerSkipButtonSize)
+                                    .pressScale(forwardInteraction, pressed = 0.90f, enabled = !reduceMotion),
                                 onClick = { seekDelta(10_000L) }
                             ) {
-                                Icon(AppIcons.Forward10, contentDescription = "前进 10 秒", tint = scheme.onSurface)
+                                Icon(
+                                    AppIcons.Forward10,
+                                    contentDescription = "前进 10 秒",
+                                    tint = scheme.onSurface,
+                                    modifier = Modifier.size(formFactor.playerSkipIconSize)
+                                )
                             }
                             SpeedChip(
                                 current = speed,
                                 expanded = showSpeedMenu,
                                 onExpandedChange = { showSpeedMenu = it },
-                                reduceMotion = reduceMotion
+                                reduceMotion = reduceMotion,
+                                fontSize = formFactor.playerChipFontSize,
+                                horizontalPadding = formFactor.playerChipHorizontalPadding,
+                                verticalPadding = formFactor.playerChipVerticalPadding
                             ) { newSpeed ->
                                 speed = newSpeed
                                 player.setPlaybackSpeed(newSpeed)
@@ -3032,6 +3128,9 @@ fun PlayerScreen(
                                 AudioLoopChip(
                                     enabled = audioLoopEnabled,
                                     reduceMotion = reduceMotion,
+                                    fontSize = formFactor.playerChipFontSize,
+                                    horizontalPadding = formFactor.playerChipHorizontalPadding,
+                                    verticalPadding = formFactor.playerChipVerticalPadding,
                                     onToggle = ::toggleAudioLoop
                                 )
                             }
@@ -3409,6 +3508,9 @@ private fun RotateChip(
     userRotationDeg: Int,
     reduceMotion: Boolean,
     compact: Boolean = false,
+    fontSize: TextUnit = 12.sp,
+    horizontalPadding: Dp = if (compact) 8.dp else 10.dp,
+    verticalPadding: Dp = if (compact) 5.dp else 6.dp,
     onClick: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -3428,7 +3530,7 @@ private fun RotateChip(
     }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (fontSize.value >= 13f) 6.dp else 4.dp),
         modifier = Modifier
             .semantics { contentDescription = desc }
             .pressScale(interaction, pressed = 0.92f, enabled = !reduceMotion)
@@ -3442,19 +3544,19 @@ private fun RotateChip(
                 indication = null,
                 onClick = onClick
             )
-            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 5.dp else 6.dp)
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding)
     ) {
         Icon(
             AppIcons.Rotate90DegreesCcw,
             contentDescription = null,
             tint = if (active) scheme.primary else scheme.onSurface,
-            modifier = Modifier.size(14.dp)
+            modifier = Modifier.size(if (fontSize.value >= 13f) 16.dp else 14.dp)
         )
         if (!compact || inViewMode) {
             Text(
                 text = label,
                 color = if (active) scheme.primary else scheme.onSurface,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = fontSize),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -3468,6 +3570,9 @@ private fun SpeedChip(
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     reduceMotion: Boolean,
+    fontSize: TextUnit = 12.sp,
+    horizontalPadding: Dp = 10.dp,
+    verticalPadding: Dp = 6.dp,
     onPick: (Float) -> Unit
 ) {
     val presets = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f)
@@ -3477,7 +3582,7 @@ private fun SpeedChip(
         Text(
             if (current == 1f) "倍速" else "${trimSpeed(current)}×",
             color = if (current == 1f) scheme.onSurface else scheme.primary,
-            style = MaterialTheme.typography.labelMedium.tabular(),
+            style = MaterialTheme.typography.labelMedium.tabular().copy(fontSize = fontSize),
             modifier = Modifier
                 .pressScale(interaction, pressed = 0.92f, enabled = !reduceMotion)
                 .clip(GalleryTokens.ControlShape)
@@ -3491,7 +3596,7 @@ private fun SpeedChip(
                 ) {
                     onExpandedChange(!expanded)
                 }
-                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .padding(horizontal = horizontalPadding, vertical = verticalPadding)
         )
         com.agallary.ui.components.GlassDropdownMenu(
             expanded = expanded,
@@ -3520,6 +3625,9 @@ private fun SpeedChip(
 private fun AudioLoopChip(
     enabled: Boolean,
     reduceMotion: Boolean,
+    fontSize: TextUnit = 12.sp,
+    horizontalPadding: Dp = 10.dp,
+    verticalPadding: Dp = 6.dp,
     onToggle: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -3532,7 +3640,7 @@ private fun AudioLoopChip(
     Text(
         text = label,
         color = if (enabled) scheme.primary else scheme.onSurface,
-        style = MaterialTheme.typography.labelMedium.tabular(),
+        style = MaterialTheme.typography.labelMedium.tabular().copy(fontSize = fontSize),
         maxLines = 1,
         softWrap = false,
         modifier = Modifier
@@ -3562,7 +3670,7 @@ private fun AudioLoopChip(
                 indication = null,
                 onClick = onToggle
             )
-            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding)
     )
 }
 
@@ -3576,6 +3684,10 @@ private fun PlayerSeekBarRow(
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    trackHeight: Dp = 4.dp,
+    thumbSize: Dp = 14.dp,
+    rowHeight: Dp = 28.dp,
+    timeFontSize: TextUnit = 11.sp,
     onSeekFraction: (Float) -> Unit
 ) {
     val positionMs = positionState.longValue
@@ -3590,12 +3702,12 @@ private fun PlayerSeekBarRow(
     Row(
         modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)
     ) {
         Text(
             fmt(positionMs),
             color = scheme.onSurfaceVariant,
-            style = MaterialTheme.typography.labelSmall.tabular()
+            style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = timeFontSize)
         )
         Slider(
             value = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
@@ -3603,12 +3715,12 @@ private fun PlayerSeekBarRow(
             interactionSource = sliderInteraction,
             modifier = Modifier
                 .weight(1f)
-                .height(28.dp),
+                .height(rowHeight),
             thumb = {
                 // 需求 R3-7：纯色实心圆点光标，零描边、零白边、零阴影间隙；拖动时在 graphicsLayer 层柔和放大
                 Box(
                     Modifier
-                        .size(14.dp)
+                        .size(thumbSize)
                         .graphicsLayer {
                             scaleX = thumbScale
                             scaleY = thumbScale
@@ -3619,10 +3731,10 @@ private fun PlayerSeekBarRow(
             track = { sliderState ->
                 androidx.compose.material3.SliderDefaults.Track(
                     sliderState = sliderState,
-                    modifier = Modifier.height(4.dp),
+                    modifier = Modifier.height(trackHeight),
                     thumbTrackGapSize = 0.dp,
                     drawStopIndicator = null,
-                    trackInsideCornerSize = 2.dp,
+                    trackInsideCornerSize = trackHeight / 2,
                     colors = androidx.compose.material3.SliderDefaults.colors(
                         activeTrackColor = scheme.primary,
                         inactiveTrackColor = scheme.onSurface.copy(alpha = 0.22f)
@@ -3633,7 +3745,7 @@ private fun PlayerSeekBarRow(
         Text(
             if (sleepLeftSec > 0) "${fmt(durationMs)} · ${fmtShort(sleepLeftSec)}" else fmt(durationMs),
             color = scheme.onSurfaceVariant,
-            style = MaterialTheme.typography.labelSmall.tabular()
+            style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = timeFontSize)
         )
     }
 }

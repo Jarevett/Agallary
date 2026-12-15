@@ -84,6 +84,7 @@ import com.agallary.ui.theme.GalleryTokens
 import com.agallary.ui.theme.GlassEdge
 import com.agallary.ui.theme.glassCard
 import com.agallary.ui.theme.glassSurface
+import com.agallary.ui.theme.rememberUiFormFactor
 import com.agallary.ui.theme.tabular
 import com.agallary.util.AppLog
 import kotlinx.coroutines.Dispatchers
@@ -749,18 +750,18 @@ private fun VideoPreviewPage(
     onBack: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val cfg = LocalConfiguration.current
-    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-        cfg.screenWidthDp > cfg.screenHeightDp
+    val formFactor = rememberUiFormFactor()
+    val isLandscape = formFactor.isLandscape
+    val hideBars = formFactor.hideVideoBarsWhenChromeVisible
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val sysBars = WindowInsets.systemBars
     val cutouts = WindowInsets.displayCutout
     val topInset = with(density) {
-        maxOf(if (isLandscape) 0 else sysBars.getTop(density), cutouts.getTop(density)).toDp()
+        maxOf(if (hideBars) 0 else sysBars.getTop(density), cutouts.getTop(density)).toDp()
     }
     val bottomInset = with(density) {
-        maxOf(if (isLandscape) 0 else sysBars.getBottom(density), cutouts.getBottom(density)).toDp()
+        maxOf(if (hideBars) 0 else sysBars.getBottom(density), cutouts.getBottom(density)).toDp()
     }
     val startInset = with(density) { maxOf(cutouts.getLeft(density, layoutDirection), sysBars.getLeft(density, layoutDirection)).toDp() }
     val endInset = with(density) { maxOf(cutouts.getRight(density, layoutDirection), sysBars.getRight(density, layoutDirection)).toDp() }
@@ -779,71 +780,105 @@ private fun VideoPreviewPage(
             }
         }
         if (chromeVisible) {
-            if (isLandscape) {
+            if (formFactor.usePlayerFloatingTopPills) {
                 Row(
                     Modifier
                         .align(Alignment.TopStart)
-                        .padding(top = topInset + 10.dp, start = startInset + 14.dp, end = endInset + 14.dp)
-                        .height(40.dp)
+                        .padding(
+                            top = topInset + formFactor.playerTopOffset,
+                            start = startInset + formFactor.playerTopEdgePadding,
+                            end = endInset + formFactor.playerTopEdgePadding
+                        )
+                        .height(formFactor.playerTopPillHeight)
                         .glassSurface(null, shape = CircleShape, solidColor = scheme.surface.copy(alpha = 0.94f), edge = GlassEdge.Outline)
-                        .padding(start = 2.dp, end = 12.dp),
+                        .padding(
+                            start = if (formFactor.isTablet) 4.dp else 2.dp,
+                            end = if (formFactor.isTablet) 16.dp else 12.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
-                        Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = scheme.onSurface, modifier = Modifier.size(20.dp))
+                    IconButton(onClick = onBack, modifier = Modifier.size(formFactor.playerTopButtonSize)) {
+                        Icon(
+                            AppIcons.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back),
+                            tint = scheme.onSurface,
+                            modifier = Modifier.size(formFactor.playerTopBackIconSize)
+                        )
                     }
                     Text(
                         name,
                         color = scheme.onSurface,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = formFactor.playerTopTitleFontSize),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 220.dp)
+                        modifier = Modifier.widthIn(max = formFactor.playerTopTitleMaxWidth)
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(container, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    Spacer(Modifier.width(if (formFactor.isTablet) 12.dp else 8.dp))
+                    Text(
+                        container,
+                        color = scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = if (formFactor.isTablet) 13.sp else 11.sp),
+                        maxLines = 1
+                    )
                 }
 
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(start = 16.dp + startInset, end = 16.dp + endInset, bottom = 10.dp + bottomInset)
-                        .widthIn(max = 760.dp)
+                        .padding(
+                            start = formFactor.playerTopEdgePadding + startInset,
+                            end = formFactor.playerTopEdgePadding + endInset,
+                            bottom = formFactor.playerDockBottomPadding + bottomInset
+                        )
+                        .widthIn(max = formFactor.playerDockMaxWidth)
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(formFactor.playerDockHeight)
                         .glassSurface(
                             state = null,
                             shape = CircleShape,
                             solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
                             edge = GlassEdge.Outline
                         )
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = if (formFactor.isTablet) 18.dp else 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (formFactor.isTablet) 14.dp else 10.dp)
                     ) {
                         Box(
                             Modifier
-                                .size(36.dp)
+                                .size(formFactor.playerPlayButtonSize)
                                 .clip(CircleShape)
                                 .background(scheme.primary.copy(alpha = 0.22f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = scheme.onSurface, modifier = Modifier.size(22.dp))
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = scheme.onSurface,
+                                modifier = Modifier.size(formFactor.playerPlayIconSize)
+                            )
                         }
-                        Text("00:00", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
+                        Text(
+                            "00:00",
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = formFactor.playerTimeFontSize)
+                        )
                         Box(
                             Modifier
                                 .weight(1f)
-                                .height(4.dp)
+                                .height(formFactor.playerSeekTrackHeight)
                                 .clip(CircleShape)
                                 .background(scheme.onSurface.copy(alpha = 0.22f))
                         )
-                        Text(formatPreviewDuration(durationMs), color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
+                        Text(
+                            formatPreviewDuration(durationMs),
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = formFactor.playerTimeFontSize)
+                        )
                     }
                 }
             } else {
@@ -926,15 +961,15 @@ private fun AudioPreviewPage(
     onBack: () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    val cfg = LocalConfiguration.current
-    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-        cfg.screenWidthDp > cfg.screenHeightDp
+    val formFactor = rememberUiFormFactor()
+    val isLandscape = formFactor.isLandscape
+    val hideStatusBar = formFactor.hideAudioStatusBar
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val sysBars = WindowInsets.systemBars
     val cutouts = WindowInsets.displayCutout
     val topInset = with(density) {
-        maxOf(if (isLandscape) 0 else sysBars.getTop(density), cutouts.getTop(density)).toDp()
+        maxOf(if (hideStatusBar) 0 else sysBars.getTop(density), cutouts.getTop(density)).toDp()
     }
     val bottomInset = with(density) { maxOf(sysBars.getBottom(density), cutouts.getBottom(density)).toDp() }
     val startInset = with(density) { maxOf(cutouts.getLeft(density, layoutDirection), if (isLandscape) sysBars.getLeft(density, layoutDirection) else 0).toDp() }
@@ -968,17 +1003,17 @@ private fun AudioPreviewPage(
                         }
                     }
             )
-            if (isLandscape) {
+            if (formFactor.useAudioTwoColumnStage) {
                 Row(
                     Modifier
                         .align(Alignment.Center)
                         .padding(start = 24.dp + startInset, end = 24.dp + endInset),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(20.dp)
+                    horizontalArrangement = Arrangement.spacedBy(formFactor.audioStageGap)
                 ) {
                     Box(
                         Modifier
-                            .size(116.dp)
+                            .size(formFactor.audioArtSize)
                             .glassCard(CircleShape),
                         contentAlignment = Alignment.Center
                     ) {
@@ -986,26 +1021,33 @@ private fun AudioPreviewPage(
                             AppIcons.MusicNote,
                             contentDescription = null,
                             tint = scheme.primary,
-                            modifier = Modifier.size(52.dp)
+                            modifier = Modifier.size(formFactor.audioArtIconSize)
                         )
                     }
-                    Column(Modifier.widthIn(max = 320.dp)) {
+                    Column(Modifier.widthIn(max = formFactor.audioTitleMaxWidth)) {
                         Text(
                             name,
                             color = scheme.onBackground,
-                            style = MaterialTheme.typography.titleMedium,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = formFactor.audioTitleFontSize,
+                                lineHeight = (formFactor.audioTitleFontSize.value * 1.32f).sp
+                            ),
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(container, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.height(if (formFactor.isTablet) 8.dp else 4.dp))
+                        Text(
+                            container,
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = formFactor.audioSubtitleFontSize)
+                        )
                     }
                 }
             } else {
                 Box(
                     Modifier
                         .align(Alignment.Center)
-                        .size(124.dp)
+                        .size(formFactor.audioArtSize)
                         .glassCard(CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1013,76 +1055,110 @@ private fun AudioPreviewPage(
                         AppIcons.MusicNote,
                         contentDescription = null,
                         tint = scheme.primary,
-                        modifier = Modifier.size(54.dp)
+                        modifier = Modifier.size(formFactor.audioArtIconSize)
                     )
                 }
             }
         }
         if (chromeVisible) {
-            if (isLandscape) {
+            if (formFactor.usePlayerFloatingTopPills) {
                 Row(
                     Modifier
                         .align(Alignment.TopStart)
-                        .padding(top = topInset + 10.dp, start = startInset + 14.dp, end = endInset + 14.dp)
-                        .height(40.dp)
+                        .padding(
+                            top = topInset + formFactor.playerTopOffset,
+                            start = startInset + formFactor.playerTopEdgePadding,
+                            end = endInset + formFactor.playerTopEdgePadding
+                        )
+                        .height(formFactor.playerTopPillHeight)
                         .glassSurface(null, shape = CircleShape, solidColor = scheme.surface.copy(alpha = 0.94f), edge = GlassEdge.Outline)
-                        .padding(start = 2.dp, end = 12.dp),
+                        .padding(
+                            start = if (formFactor.isTablet) 4.dp else 2.dp,
+                            end = if (formFactor.isTablet) 16.dp else 12.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
-                        Icon(AppIcons.ArrowBack, contentDescription = stringResource(R.string.cd_back), tint = scheme.onSurface, modifier = Modifier.size(20.dp))
+                    IconButton(onClick = onBack, modifier = Modifier.size(formFactor.playerTopButtonSize)) {
+                        Icon(
+                            AppIcons.ArrowBack,
+                            contentDescription = stringResource(R.string.cd_back),
+                            tint = scheme.onSurface,
+                            modifier = Modifier.size(formFactor.playerTopBackIconSize)
+                        )
                     }
                     Text(
                         name,
                         color = scheme.onSurface,
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = formFactor.playerTopTitleFontSize),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 220.dp)
+                        modifier = Modifier.widthIn(max = formFactor.playerTopTitleMaxWidth)
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(container, color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    Spacer(Modifier.width(if (formFactor.isTablet) 12.dp else 8.dp))
+                    Text(
+                        container,
+                        color = scheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = if (formFactor.isTablet) 13.sp else 11.sp),
+                        maxLines = 1
+                    )
                 }
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(start = 16.dp + startInset, end = 16.dp + endInset, bottom = 10.dp + bottomInset)
-                        .widthIn(max = 760.dp)
+                        .padding(
+                            start = formFactor.playerTopEdgePadding + startInset,
+                            end = formFactor.playerTopEdgePadding + endInset,
+                            bottom = formFactor.playerDockBottomPadding + bottomInset
+                        )
+                        .widthIn(max = formFactor.playerDockMaxWidth)
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(formFactor.playerDockHeight)
                         .glassSurface(
                             state = null,
                             shape = CircleShape,
                             solidColor = scheme.surfaceVariant.copy(alpha = 0.94f),
                             edge = GlassEdge.Outline
                         )
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = if (formFactor.isTablet) 18.dp else 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(if (formFactor.isTablet) 14.dp else 10.dp)
                     ) {
                         Box(
                             Modifier
-                                .size(36.dp)
+                                .size(formFactor.playerPlayButtonSize)
                                 .clip(CircleShape)
                                 .background(scheme.primary.copy(alpha = 0.22f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = scheme.onSurface, modifier = Modifier.size(22.dp))
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = scheme.onSurface,
+                                modifier = Modifier.size(formFactor.playerPlayIconSize)
+                            )
                         }
-                        Text("00:00", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
+                        Text(
+                            "00:00",
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = formFactor.playerTimeFontSize)
+                        )
                         Box(
                             Modifier
                                 .weight(1f)
-                                .height(4.dp)
+                                .height(formFactor.playerSeekTrackHeight)
                                 .clip(CircleShape)
                                 .background(scheme.onSurface.copy(alpha = 0.22f))
                         )
-                        Text(formatPreviewDuration(durationMs), color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall.tabular())
+                        Text(
+                            formatPreviewDuration(durationMs),
+                            color = scheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall.tabular().copy(fontSize = formFactor.playerTimeFontSize)
+                        )
                     }
                 }
             } else {
