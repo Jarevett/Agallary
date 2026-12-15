@@ -164,4 +164,7 @@
     <string name="media_meta_meter_partial">Parcial</string>
     <string name="media_meta_flash_fired">Disparado</string>
     <string name="media_meta_flash_off">No disparado</string>
+    <string name="media_audio_loop">Bucle</string>
+    <string name="media_audio_loop_on">Bucle de pista activado</string>
+    <string name="media_audio_loop_off">Bucle de pista desactivado</string>
 </resources>

@@ -1,6 +1,7 @@
 package com.agallary.av.ui
 
 import android.content.pm.ActivityInfo
+import androidx.media3.common.Player
 import com.agallary.av.media.MediaCapability
 import com.agallary.av.media.MediaInfo
 import com.agallary.model.ScreenOrientation
@@ -349,6 +350,72 @@ internal object PlayerBackgroundLogic {
     fun shouldUseWakeLock(backgroundVideoPlay: Boolean): Boolean = backgroundVideoPlay
 
     fun shouldStopPlaybackOnExit(): Boolean = true
+}
+
+/**
+ * 音频单曲循环策略与状态机（纯逻辑，支持 JVM 单元测试，2.4.4）：
+ * - 仅在纯音频播放（`hasVideo == false`）时显示「循环」按钮并允许开启单曲循环；
+ * - 视频播放时隐藏按钮且强制映射为 `Player.REPEAT_MODE_OFF`；
+ * - 单曲循环开启映射为 `Player.REPEAT_MODE_ONE`，关闭映射为 `Player.REPEAT_MODE_OFF`；
+ * - 若当前音轨已自然播放至 `STATE_ENDED` 时用户点击开启循环，则立即从头重新起播；
+ * - 后台/息屏单曲循环在循环边界短暂缓冲（`playWhenReady && STATE_BUFFERING`）时不得误停前台保活服务。
+ */
+internal object AudioLoopLogic {
+
+    data class State(
+        val enabled: Boolean = false
+    ) {
+        val repeatMode: Int
+            get() = toRepeatMode(enabled = enabled, hasVideo = false)
+    }
+
+    fun shouldShowLoopButton(hasVideo: Boolean): Boolean = !hasVideo
+
+    fun toggle(state: State, hasVideo: Boolean = false): State =
+        if (hasVideo) State(enabled = false) else state.copy(enabled = !state.enabled)
+
+    fun resolveEffectiveEnabled(enabled: Boolean, hasVideo: Boolean): Boolean =
+        !hasVideo && enabled
+
+    fun toRepeatMode(enabled: Boolean, hasVideo: Boolean = false): Int =
+        if (resolveEffectiveEnabled(enabled, hasVideo)) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
+
+    fun repeatModeName(repeatMode: Int): String = when (repeatMode) {
+        Player.REPEAT_MODE_ONE -> "ONE"
+        Player.REPEAT_MODE_ALL -> "ALL"
+        else -> "OFF"
+    }
+
+    fun shouldRestartOnEnable(
+        enabled: Boolean,
+        hasVideo: Boolean,
+        playbackState: Int
+    ): Boolean = resolveEffectiveEnabled(enabled, hasVideo) && playbackState == Player.STATE_ENDED
+
+    /**
+     * 后台 `onIsPlayingChanged(false)` 时判断是否应停止前台服务：
+     * - 未在后台时直接返回 false；
+     * - 单曲循环或常规播放中处于 `playWhenReady == true` 的瞬时缓冲/循环回绕期，必须保持前台服务存活；
+     * - 仅当主动暂停/失焦（`!playWhenReady`）或已结束/空闲（`STATE_ENDED` / `STATE_IDLE`）时停止前台服务。
+     */
+    fun shouldStopBackgroundServiceOnNotPlaying(
+        inBackground: Boolean,
+        playWhenReady: Boolean,
+        playbackState: Int,
+        repeatMode: Int
+    ): Boolean {
+        if (!inBackground) return false
+        if (playWhenReady && (playbackState == Player.STATE_BUFFERING ||
+                (repeatMode == Player.REPEAT_MODE_ONE && playbackState == Player.STATE_READY))
+        ) {
+            return false
+        }
+        return !playWhenReady || playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE
+    }
 }
 
 /**

@@ -164,4 +164,7 @@
     <string name="media_meta_meter_partial">部分測光</string>
     <string name="media_meta_flash_fired">発光</string>
     <string name="media_meta_flash_off">非発光</string>
+    <string name="media_audio_loop">ループ</string>
+    <string name="media_audio_loop_on">1曲ループオン</string>
+    <string name="media_audio_loop_off">1曲ループオフ</string>
 </resources>

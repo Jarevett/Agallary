@@ -84,11 +84,14 @@ internal class FgsLifecycleGate {
     private var pendingStop: Boolean = false
     private var lastTitle: String = ""
     private var lastIsAudio: Boolean = false
+    private var lastIsLooping: Boolean = false
 
-    fun onRequestStart(title: String, isAudio: Boolean): StartAction = synchronized(lock) {
-        val changed = title != lastTitle || isAudio != lastIsAudio
+    fun onRequestStart(title: String, isAudio: Boolean, isLooping: Boolean = false): StartAction = synchronized(lock) {
+        val effectiveLooping = isAudio && isLooping
+        val changed = title != lastTitle || isAudio != lastIsAudio || effectiveLooping != lastIsLooping
         lastTitle = title
         lastIsAudio = isAudio
+        lastIsLooping = effectiveLooping
         pendingStop = false
         when {
             isForegroundActive -> if (changed) StartAction.UPDATE_NOTIFICATION else StartAction.NO_OP
@@ -166,6 +169,8 @@ internal class FgsLifecycleGate {
     }
 
     fun latestMeta(): Pair<String, Boolean> = synchronized(lock) { lastTitle to lastIsAudio }
+
+    fun latestLooping(): Boolean = synchronized(lock) { lastIsAudio && lastIsLooping }
 }
 
 /**
@@ -201,11 +206,18 @@ class VideoBackgroundService : Service() {
         } else {
             intent?.getBooleanExtra(EXTRA_IS_AUDIO, false) == true
         }
+        val isLooping = isAudio && (
+            if (latestTitle.isNotBlank()) {
+                gate.latestLooping()
+            } else {
+                intent?.getBooleanExtra(EXTRA_IS_LOOPING, false) == true
+            }
+            )
 
         var stopNow = plan.shouldStopAfterForeground
         if (plan.mustCallStartForeground) {
             ensureChannel()
-            val notification = buildNotification(title, isAudio)
+            val notification = buildNotification(title, isAudio, isLooping)
             val promoted = runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(
@@ -233,7 +245,7 @@ class VideoBackgroundService : Service() {
                 isStartAction = isStart,
                 shouldStopAfter = plan.shouldStopAfterForeground
             )
-            AppLog.i("[BgService] foreground_active isAudio=$isAudio stopNow=$stopNow title=$title")
+            AppLog.i("[BgService] foreground_active isAudio=$isAudio isLooping=$isLooping stopNow=$stopNow title=$title")
         }
 
         if (isPause) {
@@ -264,12 +276,12 @@ class VideoBackgroundService : Service() {
         super.onDestroy()
     }
 
-    private fun updateNotificationInPlace(title: String, isAudio: Boolean) {
+    private fun updateNotificationInPlace(title: String, isAudio: Boolean, isLooping: Boolean = false) {
         runCatching {
             ensureChannel()
             val nm = getSystemService(NotificationManager::class.java) ?: return
-            nm.notify(NOTIFICATION_ID, buildNotification(title, isAudio))
-            AppLog.i("[BgService] notify_updated isAudio=$isAudio title=$title")
+            nm.notify(NOTIFICATION_ID, buildNotification(title, isAudio, isLooping))
+            AppLog.i("[BgService] notify_updated isAudio=$isAudio isLooping=$isLooping title=$title")
         }
     }
 
@@ -301,7 +313,7 @@ class VideoBackgroundService : Service() {
         nm.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(title: String, isAudio: Boolean = false): Notification {
+    private fun buildNotification(title: String, isAudio: Boolean = false, isLooping: Boolean = false): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -325,12 +337,16 @@ class VideoBackgroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val contentText = when {
+            isAudio && isLooping -> "${getString(R.string.media_bg_audio_text)} · ${getString(R.string.media_audio_loop)}"
+            isAudio -> getString(R.string.media_bg_audio_text)
+            else -> getString(R.string.media_bg_video_text)
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(title)
-            .setContentText(
-                getString(if (isAudio) R.string.media_bg_audio_text else R.string.media_bg_video_text)
-            )
+            .setContentText(contentText)
             .setOngoing(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
@@ -346,6 +362,7 @@ class VideoBackgroundService : Service() {
         private const val NOTIFICATION_ID = 17301
         private const val EXTRA_TITLE = "extra_title"
         private const val EXTRA_IS_AUDIO = "extra_is_audio"
+        private const val EXTRA_IS_LOOPING = "extra_is_looping"
         private const val ACTION_START = "com.agallary.action.BG_VIDEO_START"
         private const val ACTION_PAUSE = "com.agallary.action.BG_VIDEO_PAUSE"
         private const val ACTION_STOP = "com.agallary.action.BG_VIDEO_STOP"
@@ -355,13 +372,14 @@ class VideoBackgroundService : Service() {
         @Volatile
         private var activeInstance: VideoBackgroundService? = null
 
-        fun start(context: Context, title: String, isAudio: Boolean = false) {
-            when (gate.onRequestStart(title, isAudio)) {
+        fun start(context: Context, title: String, isAudio: Boolean = false, isLooping: Boolean = false) {
+            val effectiveLooping = isAudio && isLooping
+            when (gate.onRequestStart(title, isAudio, effectiveLooping)) {
                 FgsLifecycleGate.StartAction.NO_OP -> {
-                    AppLog.i("[BgService] start_dedup isAudio=$isAudio title=$title")
+                    AppLog.i("[BgService] start_dedup isAudio=$isAudio isLooping=$effectiveLooping title=$title")
                 }
                 FgsLifecycleGate.StartAction.UPDATE_NOTIFICATION -> {
-                    activeInstance?.updateNotificationInPlace(title, isAudio)
+                    activeInstance?.updateNotificationInPlace(title, isAudio, effectiveLooping)
                 }
                 FgsLifecycleGate.StartAction.START_FGS -> {
                     val appCtx = context.applicationContext
@@ -369,10 +387,11 @@ class VideoBackgroundService : Service() {
                         action = ACTION_START
                         putExtra(EXTRA_TITLE, title)
                         putExtra(EXTRA_IS_AUDIO, isAudio)
+                        putExtra(EXTRA_IS_LOOPING, effectiveLooping)
                     }
                     runCatching {
                         ContextCompat.startForegroundService(appCtx, intent)
-                        AppLog.i("[BgService] start isAudio=$isAudio title=$title")
+                        AppLog.i("[BgService] start isAudio=$isAudio isLooping=$effectiveLooping title=$title")
                     }.onFailure { e ->
                         gate.onStartFgsFailed()
                         AppLog.w("[BgService] start 失败（系统后台限制）：${e.javaClass.simpleName}: ${e.message}")

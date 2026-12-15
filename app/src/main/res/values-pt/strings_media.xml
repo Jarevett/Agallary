@@ -164,4 +164,7 @@
     <string name="media_meta_meter_partial">Parcial</string>
     <string name="media_meta_flash_fired">Disparado</string>
     <string name="media_meta_flash_off">Não disparado</string>
+    <string name="media_audio_loop">Repetir</string>
+    <string name="media_audio_loop_on">Repetir faixa ativado</string>
+    <string name="media_audio_loop_off">Repetir faixa desativado</string>
 </resources>

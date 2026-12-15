@@ -112,7 +112,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -284,6 +286,8 @@ fun PlayerScreen(
     val positionState = remember(uri) { mutableLongStateOf(0L) }
     var durationMs by remember(uri) { mutableLongStateOf(info.durationMs) }
     var speed by remember { mutableFloatStateOf(1f) }
+    var audioLoopState by remember(uri) { mutableStateOf(AudioLoopLogic.State()) }
+    val audioLoopEnabled = AudioLoopLogic.resolveEffectiveEnabled(audioLoopState.enabled, hasVideo = info.hasVideo)
     var lockState by remember(uri) { mutableStateOf(PlayerLockLogic.State()) }
     val locked = lockState.locked
     val lockPillVisible = lockState.lockPillVisible
@@ -536,13 +540,20 @@ fun PlayerScreen(
                     seekTo(initialSeekPos)
                     AppLog.i("[Resume] carry_over uri=$bookmarkUriStr codec=${latestCodecRef[0]} posMs=$initialSeekPos dvShader=$useDvGlShader")
                 }
+                repeatMode = AudioLoopLogic.toRepeatMode(audioLoopState.enabled, hasVideo = info.hasVideo)
                 prepare()
                 playWhenReady = playAfterRebuild
                 var audioOverrideApplied = false
                 addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(playing: Boolean) {
                         isPlaying = playing
-                        if (!playing && inBackgroundRef[0]) {
+                        if (!playing && AudioLoopLogic.shouldStopBackgroundServiceOnNotPlaying(
+                                inBackground = inBackgroundRef[0],
+                                playWhenReady = playWhenReady,
+                                playbackState = playbackState,
+                                repeatMode = repeatMode
+                            )
+                        ) {
                             com.agallary.av.media.VideoBackgroundService.stop(context)
                         }
                         val pos = currentPosition.coerceAtLeast(0L)
@@ -560,6 +571,15 @@ fun PlayerScreen(
                     ) {
                         val pos = newPosition.positionMs.coerceAtLeast(0L)
                         positionState.longValue = pos
+                        if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION &&
+                            repeatMode == Player.REPEAT_MODE_ONE &&
+                            !info.hasVideo
+                        ) {
+                            AppLog.i(
+                                "[AudioLoop] auto_repeat posMs=$pos inBackground=${inBackgroundRef[0]} uri=$bookmarkUriStr"
+                            )
+                            extraPlayers.forEach { runCatching { it.seekTo(pos) } }
+                        }
                         if (resumeEvaluated && pos > 0L) {
                             lastKnownPositionMs = pos
                             hasPlaybackOrSeekProgress = true
@@ -1009,6 +1029,21 @@ fun PlayerScreen(
     // 2.4.0 (#20)：纯音频默认始终支持切后台与息屏持续播放（不受视频「后台播放」设置关闭影响），仅手动暂停/退出/播完停止
     val effectiveBackgroundPlay = !info.hasVideo || backgroundVideoPlay
 
+    LaunchedEffect(player, audioLoopEnabled, info.hasVideo) {
+        val targetRepeatMode = AudioLoopLogic.toRepeatMode(audioLoopEnabled, hasVideo = info.hasVideo)
+        val modeName = AudioLoopLogic.repeatModeName(targetRepeatMode)
+        if (player.repeatMode != targetRepeatMode) {
+            player.repeatMode = targetRepeatMode
+        }
+        extraPlayers.forEach { runCatching { it.repeatMode = targetRepeatMode } }
+        if (!info.hasVideo) {
+            AppLog.i(
+                "[AudioLoop] applied repeatMode=$modeName enabled=$audioLoopEnabled " +
+                    "player=${System.identityHashCode(player)} uri=$bookmarkUriStr"
+            )
+        }
+    }
+
     LaunchedEffect(player, effectiveBackgroundPlay) {
         val wakeMode = if (PlayerBackgroundLogic.shouldUseWakeLock(effectiveBackgroundPlay)) {
             C.WAKE_MODE_LOCAL
@@ -1060,7 +1095,9 @@ fun PlayerScreen(
                     startPosition = player.currentPosition,
                     startPlaying = player.isPlaying,
                     volume = extraVolume
-                )
+                ).apply {
+                    repeatMode = AudioLoopLogic.toRepeatMode(audioLoopEnabled, hasVideo = info.hasVideo)
+                }
                 created.add(extra)
             }.onFailure { AppLog.w("附加音轨 ${offset + 1} 启动失败：${it.message}") }
         }
@@ -1089,6 +1126,9 @@ fun PlayerScreen(
                         if (player.isPlaying) extra.play() else extra.pause()
                     }
                     extra.setPlaybackSpeed(player.playbackParameters.speed)
+                    if (extra.repeatMode != player.repeatMode) {
+                        extra.repeatMode = player.repeatMode
+                    }
                     val drift = player.currentPosition - extra.currentPosition
                     if (abs(drift) > 300) extra.seekTo(player.currentPosition)
                 }
@@ -1101,6 +1141,7 @@ fun PlayerScreen(
     val latestDisplayName by rememberUpdatedState(displayName)
     val latestUseDvGlShader by rememberUpdatedState(useDvGlShader)
     val latestHasVideo by rememberUpdatedState(info.hasVideo)
+    val latestAudioLoopEnabled by rememberUpdatedState(audioLoopEnabled)
 
     DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
@@ -1122,7 +1163,8 @@ fun PlayerScreen(
                         com.agallary.av.media.VideoBackgroundService.start(
                             context = context,
                             title = latestDisplayName,
-                            isAudio = !latestHasVideo
+                            isAudio = !latestHasVideo,
+                            isLooping = !latestHasVideo && latestAudioLoopEnabled
                         )
                     }
                 }
@@ -1141,6 +1183,7 @@ fun PlayerScreen(
                         p.isPlaying || (p.playWhenReady && p.playbackState == Player.STATE_BUFFERING)
                     }.getOrDefault(false)
                     val posMs = runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                    val curRepeatMode = runCatching { p.repeatMode }.getOrDefault(Player.REPEAT_MODE_OFF)
                     val keepPlaying = PlayerBackgroundLogic.shouldKeepPlayingOnStop(
                         backgroundVideoPlay = latestEffectiveBackgroundPlay,
                         isPlaying = playingNow,
@@ -1149,10 +1192,17 @@ fun PlayerScreen(
                     AppLog.i(
                         "[Player] lifecycle_stop bgPlay=$latestEffectiveBackgroundPlay isPlaying=$playingNow " +
                             "posMs=$posMs hasVideo=$latestHasVideo dvShader=$latestUseDvGlShader " +
+                            "repeatMode=${AudioLoopLogic.repeatModeName(curRepeatMode)} " +
                             "action=${if (keepPlaying) "keep_playing" else "pause"}"
                     )
                     if (keepPlaying) {
                         inBackgroundRef[0] = true
+                        if (!latestHasVideo) {
+                            AppLog.i(
+                                "[AudioLoop] bg_keep_playing repeatMode=${AudioLoopLogic.repeatModeName(curRepeatMode)} " +
+                                    "enabled=$latestAudioLoopEnabled posMs=$posMs uri=$bookmarkUriStr"
+                            )
+                        }
                         if (PlayerBackgroundLogic.shouldStartForegroundService(
                                 backgroundVideoPlay = latestEffectiveBackgroundPlay,
                                 isPlaying = playingNow,
@@ -1163,7 +1213,8 @@ fun PlayerScreen(
                             com.agallary.av.media.VideoBackgroundService.start(
                                 context = context,
                                 title = latestDisplayName,
-                                isAudio = !latestHasVideo
+                                isAudio = !latestHasVideo,
+                                isLooping = !latestHasVideo && latestAudioLoopEnabled
                             )
                         }
                         if (PlayerBackgroundLogic.shouldDetachVideoSurfaceOnBackground(
@@ -2720,6 +2771,25 @@ fun PlayerScreen(
                 }
             }
 
+            fun toggleAudioLoop() {
+                val next = AudioLoopLogic.toggle(audioLoopState, hasVideo = info.hasVideo)
+                audioLoopState = next
+                val targetRepeatMode = AudioLoopLogic.toRepeatMode(next.enabled, hasVideo = info.hasVideo)
+                val modeName = AudioLoopLogic.repeatModeName(targetRepeatMode)
+                player.repeatMode = targetRepeatMode
+                extraPlayers.forEach { runCatching { it.repeatMode = targetRepeatMode } }
+                AppLog.i(
+                    "[AudioLoop] toggled enabled=${next.enabled} repeatMode=$modeName " +
+                        "hasVideo=${info.hasVideo} inBackground=${inBackgroundRef[0]} uri=$bookmarkUriStr"
+                )
+                if (AudioLoopLogic.shouldRestartOnEnable(next.enabled, info.hasVideo, player.playbackState)) {
+                    player.seekTo(0L)
+                    extraPlayers.forEach { runCatching { it.seekTo(0L) } }
+                    player.play()
+                    AppLog.i("[AudioLoop] restart_from_ended repeatMode=$modeName uri=$bookmarkUriStr")
+                }
+            }
+
             fun handleRotateClick() {
                 val useInViewRotateChip = isLargeScreen
                 if (useInViewRotateChip) {
@@ -2848,6 +2918,13 @@ fun PlayerScreen(
                             speed = newSpeed
                             player.setPlaybackSpeed(newSpeed)
                         }
+                        if (AudioLoopLogic.shouldShowLoopButton(hasVideo = info.hasVideo)) {
+                            AudioLoopChip(
+                                enabled = audioLoopEnabled,
+                                reduceMotion = reduceMotion,
+                                onToggle = ::toggleAudioLoop
+                            )
+                        }
                         if (info.hasVideo) {
                             RotateChip(
                                 isLandscape = isLandscape,
@@ -2950,6 +3027,13 @@ fun PlayerScreen(
                             ) { newSpeed ->
                                 speed = newSpeed
                                 player.setPlaybackSpeed(newSpeed)
+                            }
+                            if (AudioLoopLogic.shouldShowLoopButton(hasVideo = info.hasVideo)) {
+                                AudioLoopChip(
+                                    enabled = audioLoopEnabled,
+                                    reduceMotion = reduceMotion,
+                                    onToggle = ::toggleAudioLoop
+                                )
                             }
                         }
                     }
@@ -3430,6 +3514,56 @@ private fun SpeedChip(
             }
         }
     }
+}
+
+@Composable
+private fun AudioLoopChip(
+    enabled: Boolean,
+    reduceMotion: Boolean,
+    onToggle: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val label = stringResource(com.agallary.R.string.media_audio_loop)
+    val stateDesc = stringResource(
+        if (enabled) com.agallary.R.string.media_audio_loop_on
+        else com.agallary.R.string.media_audio_loop_off
+    )
+    Text(
+        text = label,
+        color = if (enabled) scheme.primary else scheme.onSurface,
+        style = MaterialTheme.typography.labelMedium.tabular(),
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier
+            .semantics {
+                selected = enabled
+                stateDescription = stateDesc
+            }
+            .pressScale(interaction, pressed = 0.92f, enabled = !reduceMotion)
+            .clip(GalleryTokens.ControlShape)
+            .background(
+                if (enabled) scheme.primary.copy(alpha = 0.24f)
+                else scheme.surface.copy(alpha = 0.42f)
+            )
+            .then(
+                if (enabled) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = scheme.primary.copy(alpha = 0.65f),
+                        shape = GalleryTokens.ControlShape
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onToggle
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

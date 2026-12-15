@@ -164,4 +164,7 @@
     <string name="media_meta_meter_partial">Частичный</string>
     <string name="media_meta_flash_fired">Сработала</string>
     <string name="media_meta_flash_off">Не сработала</string>
+    <string name="media_audio_loop">Повтор</string>
+    <string name="media_audio_loop_on">Повтор трека включён</string>
+    <string name="media_audio_loop_off">Повтор трека выключен</string>
 </resources>

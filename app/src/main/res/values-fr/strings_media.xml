@@ -164,4 +164,7 @@
     <string name="media_meta_meter_partial">Partielle</string>
     <string name="media_meta_flash_fired">Déclenché</string>
     <string name="media_meta_flash_off">Non déclenché</string>
+    <string name="media_audio_loop">Boucle</string>
+    <string name="media_audio_loop_on">Boucle simple activée</string>
+    <string name="media_audio_loop_off">Boucle simple désactivée</string>
 </resources>

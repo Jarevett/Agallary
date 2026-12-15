@@ -164,4 +164,7 @@
     <string name="media_meta_meter_partial">جزئي</string>
     <string name="media_meta_flash_fired">تم التشغيل</string>
     <string name="media_meta_flash_off">لم يعمل</string>
+    <string name="media_audio_loop">تكرار</string>
+    <string name="media_audio_loop_on">تكرار المقطع مفعل</string>
+    <string name="media_audio_loop_off">تكرار المقطع متوقف</string>
 </resources>

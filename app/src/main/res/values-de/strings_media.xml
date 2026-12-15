@@ -164,4 +164,7 @@
     <string name="media_meta_meter_partial">Selektiv</string>
     <string name="media_meta_flash_fired">Ausgelöst</string>
     <string name="media_meta_flash_off">Nicht ausgelöst</string>
+    <string name="media_audio_loop">Schleife</string>
+    <string name="media_audio_loop_on">Einzeltitel-Schleife an</string>
+    <string name="media_audio_loop_off">Einzeltitel-Schleife aus</string>
 </resources>

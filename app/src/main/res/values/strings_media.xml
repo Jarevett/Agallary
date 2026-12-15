@@ -164,4 +164,7 @@
     <string name="media_meta_meter_partial">Partial</string>
     <string name="media_meta_flash_fired">Fired</string>
     <string name="media_meta_flash_off">Did not fire</string>
+    <string name="media_audio_loop">Loop</string>
+    <string name="media_audio_loop_on">Single-track loop on</string>
+    <string name="media_audio_loop_off">Single-track loop off</string>
 </resources>

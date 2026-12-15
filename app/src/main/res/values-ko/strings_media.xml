@@ -164,4 +164,7 @@
     <string name="media_meta_meter_partial">부분 측광</string>
     <string name="media_meta_flash_fired">발광됨</string>
     <string name="media_meta_flash_off">발광 안 함</string>
+    <string name="media_audio_loop">반복</string>
+    <string name="media_audio_loop_on">한 곡 반복 켜짐</string>
+    <string name="media_audio_loop_off">한 곡 반복 꺼짐</string>
 </resources>

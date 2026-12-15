@@ -164,4 +164,7 @@
     <string name="media_meta_meter_partial">局部测光</string>
     <string name="media_meta_flash_fired">已闪光</string>
     <string name="media_meta_flash_off">未闪光</string>
+    <string name="media_audio_loop">循环</string>
+    <string name="media_audio_loop_on">单曲循环已开启</string>
+    <string name="media_audio_loop_off">单曲循环已关闭</string>
 </resources>
