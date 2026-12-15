@@ -39,12 +39,12 @@
 
 ---
 
-## 双构建变体（v2.4.2）
+## 双构建变体（v2.4.3）
 
 | 变体 | 说明 | Release 体积 | 端侧 AI |
 | --- | --- | --- | --- |
-| `full` | AI 完整版（ONNX Runtime + MobileCLIP2-S2 + PP-OCRv5） | `75.25 MiB` | ✅ |
-| `lite` | 轻量纯净版（零 AI 依赖、零模型资产） | `16.25 MiB` | ❌ |
+| `full` | AI 完整版（ONNX Runtime + MobileCLIP2-S2 + PP-OCRv5） | `75.35 MiB` | ✅ |
+| `lite` | 轻量纯净版（零 AI 依赖、零模型资产） | `16.31 MiB` | ❌ |
 
 ---
 

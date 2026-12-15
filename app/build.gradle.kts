@@ -28,8 +28,8 @@ android {
         applicationId = "com.agallary"
         minSdk = 29
         targetSdk = 35
-        versionCode = 37
-        versionName = "2.4.2"
+        versionCode = 38
+        versionName = "2.4.3"
 
         // ABI 不在 defaultConfig 里设：buildType 的 abiFilters 与 defaultConfig 的是"并集"，
         // 在这里写两种 ABI 后 release 里 clear() 也去不掉 x86_64（1.3.0 正式包因此多带了 ~10MB x86_64 库）。
