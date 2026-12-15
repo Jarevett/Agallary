@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
+import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
@@ -38,6 +40,13 @@ internal object AiBitmapDecoder {
 
     private const val MIN_ACCEPTABLE_THUMB_LONG_SIDE = 320
     private const val MIN_ACCEPTABLE_THUMB_SHORT_SIDE = 224
+    private const val HEADER_PEEK_BYTES = 16 * 1024
+
+    private val sharedRouter: ImageRouter by lazy { ImageRouter(AvifDecoder()) }
+    private val tlHeaderBuf = ThreadLocal.withInitial { ByteArray(HEADER_PEEK_BYTES) }
+    private val tlCopyPaint = ThreadLocal.withInitial { Paint(Paint.FILTER_BITMAP_FLAG) }
+    private val tlSrcRect = ThreadLocal.withInitial { Rect() }
+    private val tlDstRect = ThreadLocal.withInitial { Rect() }
 
     data class DecodedForAi(
         val bitmap: Bitmap,
@@ -87,23 +96,11 @@ internal object AiBitmapDecoder {
             return null
         }
 
-        // 先精准请求 512px 档（不降级拿 96/128px），其次 384px
-        for (tier in intArrayOf(512, 384)) {
+        // 先精准请求 512px 档（兼容全部 volume/mtime 别名，不降级拿 96/128px），其次 384px / 256px（仅接受 >= 320 长边或 >= 224 短边）
+        for (tier in intArrayOf(512, 384, 256)) {
             acceptOrRecycle(
-                runCatching { ThumbPyrStore.readTier(context, item, tier, allowLowerFallback = false) }.getOrNull()
+                runCatching { ThumbPyrStore.readTierWithAliases(context, item, tier, allowLowerFallback = false) }.getOrNull()
             )?.let { return it }
-
-            if (item.volume.isBlank()) {
-                val aliasKey = "v3:${MediaStore.VOLUME_EXTERNAL_PRIMARY}:${item.id}:${item.dateModified}"
-                acceptOrRecycle(
-                    runCatching { ThumbPyrStore.readTierByMediaKey(context, aliasKey, tier, allowLowerFallback = false) }.getOrNull()
-                )?.let { return it }
-            }
-            if (item.volume == "local" && item.dateModified != 0L) {
-                acceptOrRecycle(
-                    runCatching { ThumbPyrStore.readTierByMediaKey(context, "v3:local:${item.id}:0", tier, allowLowerFallback = false) }.getOrNull()
-                )?.let { return it }
-            }
         }
         return null
     }
@@ -154,9 +151,8 @@ internal object AiBitmapDecoder {
             }
         }
 
-        val router = ImageRouter(AvifDecoder())
         val outcome = runCatching {
-            router.decode(
+            sharedRouter.decode(
                 bytes = bytes,
                 strategy = DecodeStrategy.AUTO,
                 wideColor = false,
@@ -195,27 +191,27 @@ internal object AiBitmapDecoder {
         file: File?,
         maxSidePx: Int
     ): Bitmap? {
-        val sources = ArrayList<ImageDecoder.Source>(2)
-        if (file != null) sources.add(ImageDecoder.createSource(file))
-        sources.add(ImageDecoder.createSource(context.contentResolver, uri))
-        for (src in sources) {
-            val bmp = runCatching {
-                ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
-                    decoder.isMutableRequired = false
-                    runCatching { decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB)) }
-                    val w = info.size.width
-                    val h = info.size.height
-                    if (w > 0 && h > 0 && max(w, h) > maxSidePx) {
-                        val (tw, th) = AiHeuristics.computeScaledSize(w, h, maxSidePx)
-                        decoder.setTargetSize(tw, th)
-                    }
-                }
-            }.getOrNull()
-            if (bmp != null) return bmp
+        if (file != null) {
+            decodeImageSource(ImageDecoder.createSource(file), maxSidePx)?.let { return it }
         }
-        return null
+        return decodeImageSource(ImageDecoder.createSource(context.contentResolver, uri), maxSidePx)
+    }
+
+    private fun decodeImageSource(src: ImageDecoder.Source, maxSidePx: Int): Bitmap? {
+        return runCatching {
+            ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.memorySizePolicy = ImageDecoder.MEMORY_POLICY_LOW_RAM
+                decoder.isMutableRequired = false
+                runCatching { decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB)) }
+                val w = info.size.width
+                val h = info.size.height
+                if (w > 0 && h > 0 && max(w, h) > maxSidePx) {
+                    val (tw, th) = AiHeuristics.computeScaledSize(w, h, maxSidePx)
+                    decoder.setTargetSize(tw, th)
+                }
+            }
+        }.getOrNull()
     }
 
     private fun decodeBytesWithImageDecoder(bytes: ByteArray, maxSidePx: Int): Bitmap? {
@@ -295,9 +291,9 @@ internal object AiBitmapDecoder {
         return try {
             val out = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(out)
-            val srcRect = android.graphics.Rect(0, 0, src.width, src.height)
-            val dstRect = android.graphics.Rect(0, 0, tw, th)
-            val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+            val srcRect = tlSrcRect.get()!!.apply { set(0, 0, src.width, src.height) }
+            val dstRect = tlDstRect.get()!!.apply { set(0, 0, tw, th) }
+            val paint = tlCopyPaint.get()!!
             val drawSrc = if (isHardware) {
                 src.copy(Bitmap.Config.ARGB_8888, false) ?: src
             } else {
@@ -324,7 +320,7 @@ internal object AiBitmapDecoder {
 
     private fun peekHeader(context: Context, uri: Uri, file: File?): ByteArray? {
         return runCatching {
-            val buf = ByteArray(16 * 1024)
+            val buf = tlHeaderBuf.get()!!
             val read = if (file != null) {
                 file.inputStream().use { it.read(buf) }
             } else {

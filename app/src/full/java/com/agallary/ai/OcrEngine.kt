@@ -4,6 +4,8 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.graphics.Bitmap
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.max
 import kotlin.math.min
@@ -34,6 +36,39 @@ internal object OcrEngine {
 
     private val DET_MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
     private val DET_STD = floatArrayOf(0.229f, 0.224f, 0.225f)
+    private val DET_LUT_B = FloatArray(256) { i -> (i / 255f - DET_MEAN[0]) / DET_STD[0] }
+    private val DET_LUT_G = FloatArray(256) { i -> (i / 255f - DET_MEAN[1]) / DET_STD[1] }
+    private val DET_LUT_R = FloatArray(256) { i -> (i / 255f - DET_MEAN[2]) / DET_STD[2] }
+
+    private class OcrStripScratch {
+        val clsTensor = FloatArray(3 * CLS_HEIGHT * CLS_WIDTH)
+        val clsDirectBuf: FloatBuffer = ByteBuffer
+            .allocateDirect(3 * CLS_HEIGHT * CLS_WIDTH * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+        var recTensor = FloatArray(3 * REC_HEIGHT * 512)
+        var recDirectBuf: FloatBuffer = ByteBuffer
+            .allocateDirect(3 * REC_HEIGHT * 512 * 4)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+        var recProbBuf = FloatArray(64 * 18400)
+
+        fun ensureRecInputCapacity(floats: Int): FloatBuffer {
+            if (recTensor.size < floats) recTensor = FloatArray(floats)
+            if (recDirectBuf.capacity() < floats) {
+                recDirectBuf = ByteBuffer
+                    .allocateDirect(floats * 4)
+                    .order(ByteOrder.nativeOrder())
+                    .asFloatBuffer()
+            }
+            return recDirectBuf
+        }
+
+        fun ensureRecProbCapacity(floats: Int): FloatArray {
+            if (recProbBuf.size < floats) recProbBuf = FloatArray(floats)
+            return recProbBuf
+        }
+    }
 
     fun runOcr(
         env: OrtEnvironment,
@@ -62,19 +97,20 @@ internal object OcrEngine {
         val srcPixels = IntArray(origW * origH)
         bitmap.getPixels(srcPixels, 0, origW, 0, 0, origW, origH)
 
-        // Step 2: 逐框透视拉直 → 180° 方向检测 → PP-OCRv5 18,383 字识别
+        // Step 2: 逐框透视拉直 → 180° 方向检测 → PP-OCRv5 18,383 字识别（复用文本框张量与 DirectBuffer）
         val blocks = ArrayList<OcrTextBlock>(quads.size)
         val recInputName = recSession.inputNames.first()
         val clsInputName = clsSession?.inputNames?.first()
+        val stripScratch = OcrStripScratch()
         var flippedCount = 0
 
         for (quad in quads) {
             val (warpedPx, warpedW, warpedH) = OcrPostProcess.warpQuadToArgb(srcPixels, origW, origH, quad)
-            if (clsSession != null && clsInputName != null && isUpsideDown(env, clsSession, clsInputName, warpedPx, warpedW, warpedH)) {
+            if (clsSession != null && clsInputName != null && isUpsideDown(env, clsSession, clsInputName, warpedPx, warpedW, warpedH, stripScratch)) {
                 OcrPostProcess.rotate180InPlace(warpedPx)
                 flippedCount++
             }
-            val recognized = recognizeStrip(env, recSession, recInputName, vocab, warpedPx, warpedW, warpedH) ?: continue
+            val recognized = recognizeStrip(env, recSession, recInputName, vocab, warpedPx, warpedW, warpedH, stripScratch) ?: continue
             blocks.add(
                 OcrTextBlock(
                     text = recognized.first,
@@ -127,19 +163,17 @@ internal object OcrEngine {
         resized.getPixels(pixels, 0, detW, 0, 0, detW, detH)
         if (resized !== bitmap) resized.recycle()
 
-        // 官方 PP-OCRv5 det 输入：BGR 顺序 + ImageNet mean/std 标准化
+        // 官方 PP-OCRv5 det 输入：BGR 顺序 + ImageNet mean/std 标准化（查表零逐像素浮点除法）
         val tensorData = FloatArray(3 * planeSize)
-        val inv255 = 1f / 255f
-        val m0 = DET_MEAN[0]; val m1 = DET_MEAN[1]; val m2 = DET_MEAN[2]
-        val s0 = 1f / DET_STD[0]; val s1 = 1f / DET_STD[1]; val s2 = 1f / DET_STD[2]
+        val p2 = planeSize + planeSize
+        val lutB = DET_LUT_B
+        val lutG = DET_LUT_G
+        val lutR = DET_LUT_R
         for (i in 0 until planeSize) {
             val c = pixels[i]
-            val r = ((c ushr 16) and 0xFF) * inv255
-            val g = ((c ushr 8) and 0xFF) * inv255
-            val b = (c and 0xFF) * inv255
-            tensorData[i] = (b - m0) * s0
-            tensorData[planeSize + i] = (g - m1) * s1
-            tensorData[2 * planeSize + i] = (r - m2) * s2
+            tensorData[i] = lutB[c and 0xFF]
+            tensorData[planeSize + i] = lutG[(c ushr 8) and 0xFF]
+            tensorData[p2 + i] = lutR[(c ushr 16) and 0xFF]
         }
 
         val inputName = detSession.inputNames.first()
@@ -174,12 +208,15 @@ internal object OcrEngine {
         inputName: String,
         srcPx: IntArray,
         srcW: Int,
-        srcH: Int
+        srcH: Int,
+        scratch: OcrStripScratch
     ): Boolean {
         val scaledW = ((srcW.toFloat() * CLS_HEIGHT / max(1, srcH).toFloat()).roundToInt())
             .coerceIn(16, CLS_WIDTH)
         val plane = CLS_HEIGHT * CLS_WIDTH
-        val tensorData = FloatArray(3 * plane) // 剩余补 0（对应 [-1, 1] 中性灰，与官方 RapidOCR 一致）
+        val tensorFloats = 3 * plane
+        val tensorData = scratch.clsTensor
+        java.util.Arrays.fill(tensorData, 0f) // 剩余补 0（对应 [-1, 1] 中性灰，与官方 RapidOCR 一致）
         fillResizedBgrNorm(
             srcPx = srcPx,
             srcW = srcW,
@@ -189,10 +226,13 @@ internal object OcrEngine {
             dstH = CLS_HEIGHT,
             strideW = CLS_WIDTH
         )
+        scratch.clsDirectBuf.clear()
+        scratch.clsDirectBuf.put(tensorData, 0, tensorFloats)
+        scratch.clsDirectBuf.flip()
         return runCatching {
             OnnxTensor.createTensor(
                 env,
-                FloatBuffer.wrap(tensorData),
+                scratch.clsDirectBuf,
                 longArrayOf(1L, 3L, CLS_HEIGHT.toLong(), CLS_WIDTH.toLong())
             ).use { tensor ->
                 clsSession.run(mapOf(inputName to tensor)).use { results ->
@@ -216,12 +256,15 @@ internal object OcrEngine {
         vocab: Array<String>,
         srcPx: IntArray,
         srcW: Int,
-        srcH: Int
+        srcH: Int,
+        scratch: OcrStripScratch
     ): Pair<String, Float>? {
         val targetW = ((srcW.toFloat() * REC_HEIGHT / max(1, srcH).toFloat()).roundToInt())
             .coerceIn(32, REC_MAX_WIDTH)
         val plane = targetW * REC_HEIGHT
-        val tensorData = FloatArray(3 * plane)
+        val tensorFloats = 3 * plane
+        val directBuf = scratch.ensureRecInputCapacity(tensorFloats)
+        val tensorData = scratch.recTensor
         fillResizedBgrNorm(
             srcPx = srcPx,
             srcW = srcW,
@@ -231,9 +274,12 @@ internal object OcrEngine {
             dstH = REC_HEIGHT,
             strideW = targetW
         )
+        directBuf.clear()
+        directBuf.put(tensorData, 0, tensorFloats)
+        directBuf.flip()
         return OnnxTensor.createTensor(
             env,
-            FloatBuffer.wrap(tensorData),
+            directBuf,
             longArrayOf(1L, 3L, REC_HEIGHT.toLong(), targetW.toLong())
         ).use { tensor ->
             recSession.run(mapOf(inputName to tensor)).use { results ->
@@ -244,8 +290,8 @@ internal object OcrEngine {
                 val vocabSize = shape[2].toInt()
                 if (timeSteps <= 0 || vocabSize <= 0) return null
                 val fb = outTensor.floatBuffer
-                val raw = FloatArray(timeSteps * vocabSize)
-                val copyLen = min(raw.size, fb.remaining())
+                val raw = scratch.ensureRecProbCapacity(timeSteps * vocabSize)
+                val copyLen = min(timeSteps * vocabSize, fb.remaining())
                 fb.get(raw, 0, copyLen)
                 OcrPostProcess.ctcGreedyDecode(raw, timeSteps, vocabSize, vocab)
             }

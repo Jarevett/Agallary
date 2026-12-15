@@ -5,6 +5,7 @@ import com.agallary.ai.AiClipScorer
 import com.agallary.ai.AiEngine
 import com.agallary.ai.AiHeuristics
 import com.agallary.ai.AiMediaTag
+import com.agallary.ai.AiPipelinePlanner
 import com.agallary.ai.AiTag
 import com.agallary.ai.AiTagMapping
 import com.agallary.ai.OcrPostProcess
@@ -255,5 +256,156 @@ class AiEngine240Test {
         val manualTag = AiMediaTag(AiTag.PORTRAIT, confidence = 1.0f, isManual = true)
         assertTrue(manualTag.isManual)
         assertEquals(AiTag.PORTRAIT, manualTag.tag)
+    }
+
+    @Test
+    fun pipelinePlanner_scalesConcurrencyWithCoresAndLowRamGuardrails() {
+        // Normal RAM saturates multi-core SoCs without oversubscribing tiny batches
+        assertEquals(2, AiPipelinePlanner.computeDecodeWorkerCount(cores = 2, isLowRam = false, pendingCount = 100))
+        assertEquals(4, AiPipelinePlanner.computeDecodeWorkerCount(cores = 4, isLowRam = false, pendingCount = 100))
+        assertEquals(6, AiPipelinePlanner.computeDecodeWorkerCount(cores = 8, isLowRam = false, pendingCount = 100))
+        assertEquals(6, AiPipelinePlanner.computeDecodeWorkerCount(cores = 12, isLowRam = false, pendingCount = 100))
+        assertEquals(2, AiPipelinePlanner.computeDecodeWorkerCount(cores = 8, isLowRam = false, pendingCount = 2))
+
+        // Low RAM caps decode workers, batch size, and intra-op threads to prevent OOM
+        assertEquals(2, AiPipelinePlanner.computeDecodeWorkerCount(cores = 8, isLowRam = true, pendingCount = 100))
+        assertEquals(1, AiPipelinePlanner.computeDecodeWorkerCount(cores = 1, isLowRam = true, pendingCount = 100))
+        assertEquals(4, AiPipelinePlanner.computeClipBatchSize(isLowRam = true, pendingCount = 100))
+        assertEquals(8, AiPipelinePlanner.computeClipBatchSize(isLowRam = false, pendingCount = 100))
+        assertEquals(3, AiPipelinePlanner.computeClipBatchSize(isLowRam = false, pendingCount = 3))
+
+        assertEquals(4, AiPipelinePlanner.computeClipIntraThreads(cores = 4, isLowRam = false))
+        assertEquals(8, AiPipelinePlanner.computeClipIntraThreads(cores = 8, isLowRam = false))
+        assertEquals(2, AiPipelinePlanner.computeClipIntraThreads(cores = 8, isLowRam = true))
+        assertEquals(1, AiPipelinePlanner.computeFaceIntraThreads(cores = 8, isLowRam = true))
+        assertEquals(2, AiPipelinePlanner.computeFaceIntraThreads(cores = 8, isLowRam = false))
+        assertEquals(24, AiPipelinePlanner.computeQueueCapacity(batchSize = 8))
+        assertEquals(12, AiPipelinePlanner.computeQueueCapacity(batchSize = 4))
+    }
+
+    @Test
+    fun tensorBufferPool_reusesBuffersAcrossConcurrentWorkersWithoutLeaks() {
+        val floatCount = 128
+        val pool = AiPipelinePlanner.TensorBufferPool(floatCount = floatCount, maxRetained = 4)
+        val first = pool.acquire()
+        assertEquals(floatCount, first.size)
+        pool.release(first)
+        assertEquals(1, pool.pooledCount())
+        val reused = pool.acquire()
+        assertTrue("Expected exact same buffer instance to be reused", first === reused)
+
+        // Mismatched sizes are safely ignored
+        pool.release(FloatArray(64))
+        assertEquals(0, pool.pooledCount())
+        pool.release(reused)
+
+        // Concurrent acquire/release stress across 6 threads
+        val threads = 6
+        val iters = 250
+        val latch = java.util.concurrent.CountDownLatch(threads)
+        val errors = java.util.concurrent.atomic.AtomicInteger(0)
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(threads)
+        try {
+            repeat(threads) { tid ->
+                executor.execute {
+                    try {
+                        for (iter in 0 until iters) {
+                            val buf = pool.acquire()
+                            if (buf.size != floatCount) {
+                                errors.incrementAndGet()
+                            } else {
+                                buf[0] = (tid * 1000 + iter).toFloat()
+                                buf[floatCount - 1] = buf[0]
+                                if (buf[0] != buf[floatCount - 1]) errors.incrementAndGet()
+                            }
+                            pool.release(buf)
+                        }
+                    } catch (_: Throwable) {
+                        errors.incrementAndGet()
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            }
+            assertTrue(latch.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(0, errors.get())
+            assertTrue("Pool size must remain bounded <= maxRetained", pool.pooledCount() in 1..4)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun clipScorer_batchedOffsetSimilaritiesAndConcurrentScoringMatchSingleImage() {
+        val dim = 4
+        val buf = ByteBuffer.allocate(12 + 3 + 3 * dim * 2).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put('A'.code.toByte()).put('C'.code.toByte()).put('L'.code.toByte()).put('P'.code.toByte())
+        buf.putShort(1) // version
+        buf.putShort(18) // numTags
+        buf.putShort(dim.toShort()) // dim
+        buf.putShort(3) // numProtos
+        buf.put(AiTag.PORTRAIT.ordinal.toByte())
+        buf.put(AiTag.FOOD.ordinal.toByte())
+        buf.put(AiTag.LANDSCAPE.ordinal.toByte())
+        // proto 0 = [1, 0, 0, 0], proto 1 = [0, 1, 0, 0], proto 2 = [0, 0, 1, 0]
+        buf.putShort(0x3C00.toShort()).putShort(0).putShort(0).putShort(0)
+        buf.putShort(0).putShort(0x3C00.toShort()).putShort(0).putShort(0)
+        buf.putShort(0).putShort(0).putShort(0x3C00.toShort()).putShort(0)
+        val table = AiClipScorer.parsePromptTable(buf.array())
+
+        // Batched embeddings [3, 4] flattened
+        val batchedEmbeddings = floatArrayOf(
+            3.0f, 0.0f, 0.0f, 0.0f,
+            0.0f, 5.0f, 0.0f, 0.0f,
+            0.0f, 0.0f, 2.0f, 0.0f
+        )
+        val outSims = FloatArray(table.numTags)
+        val normScratch = FloatArray(dim)
+
+        val expectedTags = arrayOf(AiTag.PORTRAIT, AiTag.FOOD, AiTag.LANDSCAPE)
+        for (b in 0 until 3) {
+            AiClipScorer.computeTagSimilaritiesInto(batchedEmbeddings, b * dim, table, outSims, normScratch)
+            val single = AiClipScorer.computeTagSimilarities(
+                batchedEmbeddings.copyOfRange(b * dim, (b + 1) * dim),
+                table
+            )
+            for (i in single.indices) {
+                assertEquals(single[i], outSims[i], 1e-6f)
+            }
+            val scored = AiClipScorer.scoreFromTagSimilarities(outSims)
+            assertEquals(listOf(expectedTags[b]), scored.map { it.first })
+        }
+
+        // Concurrent ThreadLocal scoring verification across threads
+        val threads = 4
+        val latch = java.util.concurrent.CountDownLatch(threads)
+        val errors = java.util.concurrent.atomic.AtomicInteger(0)
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(threads)
+        try {
+            repeat(threads) { tid ->
+                executor.execute {
+                    try {
+                        val localOut = FloatArray(table.numTags)
+                        val localNorm = FloatArray(dim)
+                        for (iter in 0 until 100) {
+                            val b = (tid + iter) % 3
+                            AiClipScorer.computeTagSimilaritiesInto(batchedEmbeddings, b * dim, table, localOut, localNorm)
+                            val res = AiClipScorer.scoreFromTagSimilarities(localOut)
+                            if (res.size != 1 || res[0].first != expectedTags[b]) {
+                                errors.incrementAndGet()
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        errors.incrementAndGet()
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            }
+            assertTrue(latch.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(0, errors.get())
+        } finally {
+            executor.shutdownNow()
+        }
     }
 }

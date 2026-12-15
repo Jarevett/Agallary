@@ -31,6 +31,8 @@ class AiTagStore(context: Context) : SQLiteOpenHelper(
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         runCatching { db.enableWriteAheadLogging() }
+        runCatching { db.rawQuery("PRAGMA synchronous = NORMAL", null).use { it.moveToFirst() } }
+        runCatching { db.rawQuery("PRAGMA temp_store = MEMORY", null).use { it.moveToFirst() } }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -91,7 +93,7 @@ class AiTagStore(context: Context) : SQLiteOpenHelper(
     }
 
     /**
-     * 批量事务写入自动分析结果（显著降低 SQLite fsync 开销，低配机写万张图不卡顿）。
+     * 批量事务写入自动分析结果（单次 `IN` 查询替代 N 次逐行查询 + 编译 `SQLiteStatement` 零 `ContentValues` 分配，显著降低 SQLite 开销）。
      * 若某条媒体已被用户手动指定分类（`has_manual = 1`），仅更新 `date_modified` 而保留用户手动标签！
      */
     fun saveAutoBatch(
@@ -102,41 +104,71 @@ class AiTagStore(context: Context) : SQLiteOpenHelper(
         val db = writableDatabase
         val now = System.currentTimeMillis()
         db.beginTransactionNonExclusive()
+        var upsertMediaStmt: android.database.sqlite.SQLiteStatement? = null
+        var deleteAutoTagsStmt: android.database.sqlite.SQLiteStatement? = null
+        var upsertTagStmt: android.database.sqlite.SQLiteStatement? = null
         try {
             val manualSet = HashSet<String>()
-            for (e in entries) {
-                db.rawQuery(
-                    "SELECT has_manual FROM ai_media WHERE media_uri = ? LIMIT 1",
-                    arrayOf(e.mediaUri)
-                ).use { c ->
-                    if (c.moveToFirst() && c.getInt(0) != 0) manualSet.add(e.mediaUri)
+            val chunkSize = 500
+            var offset = 0
+            while (offset < entries.size) {
+                val end = minOf(offset + chunkSize, entries.size)
+                val count = end - offset
+                val args = Array(count) { i -> entries[offset + i].mediaUri }
+                val sb = StringBuilder(64 + count * 2)
+                sb.append("SELECT media_uri FROM ai_media WHERE has_manual = 1 AND media_uri IN (")
+                for (i in 0 until count) {
+                    if (i > 0) sb.append(',')
+                    sb.append('?')
                 }
+                sb.append(')')
+                db.rawQuery(sb.toString(), args).use { c ->
+                    while (c.moveToNext()) {
+                        manualSet.add(c.getString(0))
+                    }
+                }
+                offset = end
             }
+
+            upsertMediaStmt = db.compileStatement(
+                "INSERT OR REPLACE INTO ai_media(media_uri, media_key, date_modified, analyzed_at, has_manual) VALUES(?,?,?,?,?)"
+            )
+            deleteAutoTagsStmt = db.compileStatement(
+                "DELETE FROM ai_media_tag WHERE media_uri = ? AND is_manual = 0"
+            )
+            upsertTagStmt = db.compileStatement(
+                "INSERT OR REPLACE INTO ai_media_tag(media_uri, tag_id, confidence, is_manual) VALUES(?,?,?,0)"
+            )
+
             for (e in entries) {
                 val isManual = e.mediaUri in manualSet
-                val mediaCv = ContentValues(5).apply {
-                    put("media_uri", e.mediaUri)
-                    put("media_key", e.mediaKey)
-                    put("date_modified", e.dateModified)
-                    put("analyzed_at", now)
-                    put("has_manual", if (isManual) 1 else 0)
-                }
-                db.insertWithOnConflict("ai_media", null, mediaCv, SQLiteDatabase.CONFLICT_REPLACE)
+                upsertMediaStmt.clearBindings()
+                upsertMediaStmt.bindString(1, e.mediaUri)
+                upsertMediaStmt.bindString(2, e.mediaKey)
+                upsertMediaStmt.bindLong(3, e.dateModified)
+                upsertMediaStmt.bindLong(4, now)
+                upsertMediaStmt.bindLong(5, if (isManual) 1L else 0L)
+                upsertMediaStmt.executeInsert()
+
                 if (!isManual) {
-                    db.delete("ai_media_tag", "media_uri = ? AND is_manual = 0", arrayOf(e.mediaUri))
+                    deleteAutoTagsStmt.clearBindings()
+                    deleteAutoTagsStmt.bindString(1, e.mediaUri)
+                    deleteAutoTagsStmt.executeUpdateDelete()
+
                     for ((tag, conf) in e.tags) {
-                        val tagCv = ContentValues(4).apply {
-                            put("media_uri", e.mediaUri)
-                            put("tag_id", tag.id)
-                            put("confidence", conf.coerceIn(0f, 1f))
-                            put("is_manual", 0)
-                        }
-                        db.insertWithOnConflict("ai_media_tag", null, tagCv, SQLiteDatabase.CONFLICT_REPLACE)
+                        upsertTagStmt.clearBindings()
+                        upsertTagStmt.bindString(1, e.mediaUri)
+                        upsertTagStmt.bindString(2, tag.id)
+                        upsertTagStmt.bindDouble(3, conf.coerceIn(0f, 1f).toDouble())
+                        upsertTagStmt.executeInsert()
                     }
                 }
             }
             db.setTransactionSuccessful()
         } finally {
+            runCatching { upsertMediaStmt?.close() }
+            runCatching { deleteAutoTagsStmt?.close() }
+            runCatching { upsertTagStmt?.close() }
             db.endTransaction()
         }
         if (notify) bumpVersion()
