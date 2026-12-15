@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items as lazyRowItems
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -113,9 +116,13 @@ import coil3.size.Precision
 import com.agallary.util.DevicePerfTier
 import com.agallary.data.Album
 import com.agallary.data.FolderEntry
+import com.agallary.data.GridColumnPolicy
 import com.agallary.data.MediaItem
 import com.agallary.data.MediaKind
 import com.agallary.data.thumbUri
+import com.agallary.util.AppLog
+import com.agallary.util.GridThumbTierPolicy
+import com.agallary.util.ThumbnailFetcher
 import com.agallary.ui.GalleryViewModel
 import com.agallary.ui.SelectionController
 import com.agallary.ui.components.BarAction
@@ -150,14 +157,28 @@ import com.agallary.ui.theme.toImmutableList
 object LibraryPinchPolicy {
     const val MIN_COLUMNS = 2
     const val MAX_COLUMNS = 4
+    const val MIN_LANDSCAPE_COLUMNS = 4
+    const val MAX_LANDSCAPE_COLUMNS = 8
 
     fun isPinchEnabled(selectionActive: Boolean, @Suppress("UNUSED_PARAMETER") folderListView: Boolean): Boolean =
         !selectionActive
 
+    fun minColumns(isLandscape: Boolean): Int =
+        if (isLandscape) MIN_LANDSCAPE_COLUMNS else MIN_COLUMNS
+
+    fun maxColumns(isLandscape: Boolean): Int =
+        if (isLandscape) MAX_LANDSCAPE_COLUMNS else MAX_COLUMNS
+
     fun clampColumns(columns: Int): Int = columns.coerceIn(MIN_COLUMNS, MAX_COLUMNS)
+
+    fun clampColumns(columns: Int, isLandscape: Boolean): Int =
+        columns.coerceIn(minColumns(isLandscape), maxColumns(isLandscape))
 
     fun folderRowSpan(folderListView: Boolean, gridColumns: Int): Int =
         if (folderListView) clampColumns(gridColumns) else 1
+
+    fun folderRowSpan(folderListView: Boolean, gridColumns: Int, isLandscape: Boolean): Int =
+        if (folderListView) clampColumns(gridColumns, isLandscape) else 1
 }
 
 /**
@@ -207,23 +228,56 @@ fun AlbumsScreen(
 
     val listState = rememberLazyGridState()
     ReportGlassScrolling(listState)
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val layoutDir = LocalLayoutDirection.current
+    val config = LocalConfiguration.current
+    val isLandscape = GridColumnPolicy.isLandscape(config.orientation, config.screenWidthDp, config.screenHeightDp)
     val pinch = rememberPinchColumnZoom(
-        columns = prefs.libraryGridColumns,
-        minColumns = LibraryPinchPolicy.MIN_COLUMNS,
-        maxColumns = LibraryPinchPolicy.MAX_COLUMNS,
+        columns = prefs.effectiveLibraryGridColumns(isLandscape),
+        minColumns = LibraryPinchPolicy.minColumns(isLandscape),
+        maxColumns = LibraryPinchPolicy.maxColumns(isLandscape),
         enabled = LibraryPinchPolicy.isPinchEnabled(
             selectionActive = librarySelection.active,
             folderListView = prefs.folderViewList
         ),
         onColumnsCommit = { cols ->
-            com.agallary.util.AppLog.i("[Library] pinch_columns -> $cols (folderListView=${prefs.folderViewList})")
-            vm.setLibraryGridColumns(cols)
+            com.agallary.util.AppLog.i("[Library] pinch_columns landscape=$isLandscape -> $cols (folderListView=${prefs.folderViewList})")
+            if (isLandscape) vm.setLandscapeLibraryGridColumns(cols) else vm.setLibraryGridColumns(cols)
         },
         onPinchingChange = onPinchingChange
     )
     val gridColumns = pinch.displayColumns
-    val compactCards = gridColumns >= 3
+    val compactCards = GridColumnPolicy.isCompactLibraryColumns(gridColumns, isLandscape)
     val gridSpacing = if (compactCards) 10.dp else 14.dp
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
+    val horizontalPadPx = with(density) {
+        (contentPadding.calculateStartPadding(layoutDir) + contentPadding.calculateEndPadding(layoutDir)).toPx().roundToInt()
+    }
+    val fallbackWidthPx = with(density) { config.screenWidthDp.dp.toPx().roundToInt() }
+    val effectiveContainerWidthPx = if (viewportWidthPx > 0) viewportWidthPx else fallbackWidthPx
+    val gridSpacingPx = with(density) { gridSpacing.toPx().roundToInt() }
+    val libraryCellPx = GridThumbTierPolicy.computeCellWidthPx(
+        containerWidthPx = effectiveContainerWidthPx,
+        horizontalPaddingPx = horizontalPadPx,
+        cellGapPx = gridSpacingPx,
+        columns = gridColumns
+    )
+    val libraryCoverPx = GridThumbTierPolicy.libraryCoverPx(
+        containerWidthPx = effectiveContainerWidthPx,
+        horizontalPaddingPx = horizontalPadPx,
+        gridSpacingPx = gridSpacingPx,
+        columns = gridColumns,
+        isLowPerf = DevicePerfTier.isLowPerfHaze(context)
+    )
+    val libraryThumbBucket = ThumbnailFetcher.bucket(libraryCoverPx, libraryCoverPx)
+    val libraryPyrTier = GridThumbTierPolicy.pyramidTierForPx(libraryCoverPx)
+    LaunchedEffect(gridColumns, libraryThumbBucket, libraryPyrTier, isLandscape) {
+        AppLog.i(
+            "[Library] layout landscape=$isLandscape cols=$gridColumns compact=$compactCards " +
+                "cellPx=$libraryCellPx coverPx=$libraryCoverPx bucket=$libraryThumbBucket pyrTier=$libraryPyrTier"
+        )
+    }
     val totalGridItems = remember(albums.size, folders.size, smartAlbums.size, showSmartAlbums, prefs.folderViewList, foldersSettled) {
         val base = 1 + 1 + albums.size + 1 + 1 // header1 + bookmarks + albums + new + header2
         val smartItems = if (showSmartAlbums) 1 + smartAlbums.size else 0
@@ -240,7 +294,7 @@ fun AlbumsScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().then(pinch.gestureModifier)) {
+    Box(Modifier.fillMaxSize().onSizeChanged { viewportWidthPx = it.width }.then(pinch.gestureModifier)) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(gridColumns),
             state = listState,
@@ -258,6 +312,7 @@ fun AlbumsScreen(
                     count = visibleBookmarks.size,
                     cover = bookmarkCoverUri,
                     compact = compactCards,
+                    targetPx = libraryCoverPx,
                     dimmed = librarySelection.active,
                     onClick = { if (!librarySelection.active) onOpenBookmarks() }
                 )
@@ -267,6 +322,7 @@ fun AlbumsScreen(
                 AlbumCard(
                     album = album,
                     compact = compactCards,
+                    targetPx = libraryCoverPx,
                     selectionActive = librarySelection.active,
                     selected = selected,
                     onClick = {
@@ -301,6 +357,7 @@ fun AlbumsScreen(
                     SmartAlbumCard(
                         entry = entry,
                         compact = compactCards,
+                        targetPx = libraryCoverPx,
                         dimmed = librarySelection.active,
                         onClick = { if (!librarySelection.active) onOpenSmartAlbum(entry) }
                     )
@@ -356,6 +413,7 @@ fun AlbumsScreen(
                     FolderAlbumCard(
                         folder = folder,
                         compact = compactCards,
+                        targetPx = libraryCoverPx,
                         selectionActive = librarySelection.active,
                         selected = selected,
                         onClick = {
@@ -511,6 +569,7 @@ private fun BookmarksLibraryCard(
     count: Int,
     cover: Uri?,
     compact: Boolean = false,
+    targetPx: Int = 0,
     dimmed: Boolean = false,
     onClick: () -> Unit
 ) {
@@ -522,6 +581,7 @@ private fun BookmarksLibraryCard(
         placeholder = AppIcons.Bookmark,
         accentTint = true,
         compact = compact,
+        targetPx = targetPx,
         dimmed = dimmed,
         source = source,
         clickModifier = Modifier.clickable(enabled = !dimmed, interactionSource = source, indication = ripple(), onClick = onClick)
@@ -534,6 +594,7 @@ private fun BookmarksLibraryCard(
 private fun FolderAlbumCard(
     folder: FolderEntry,
     compact: Boolean = false,
+    targetPx: Int = 0,
     selectionActive: Boolean = false,
     selected: Boolean = false,
     onClick: () -> Unit,
@@ -548,6 +609,7 @@ private fun FolderAlbumCard(
         placeholder = if (isAudioCover) AppIcons.MusicNoteRounded else AppIcons.Folder,
         accentTint = isAudioCover,
         compact = compact,
+        targetPx = targetPx,
         selectionActive = selectionActive,
         selected = selected,
         source = source,
@@ -565,6 +627,7 @@ private fun FolderAlbumCard(
 private fun AlbumCard(
     album: Album,
     compact: Boolean = false,
+    targetPx: Int = 0,
     selectionActive: Boolean = false,
     selected: Boolean = false,
     onClick: () -> Unit,
@@ -579,6 +642,7 @@ private fun AlbumCard(
         placeholder = if (isAudioCover) AppIcons.MusicNoteRounded else AppIcons.PhotoAlbumOutlined,
         accentTint = isAudioCover,
         compact = compact,
+        targetPx = targetPx,
         nestedCount = album.nestedCount,
         selectionActive = selectionActive,
         selected = selected,
@@ -615,6 +679,7 @@ private fun CoverCard(
     clickModifier: Modifier,
     accentTint: Boolean = false,
     compact: Boolean = false,
+    targetPx: Int = 0,
     nestedCount: Int = 0,
     selectionActive: Boolean = false,
     selected: Boolean = false,
@@ -628,8 +693,10 @@ private fun CoverCard(
     val shape = if (compact) GalleryTokens.ControlShape else GalleryTokens.MenuShape
     val radiusDp = if (compact) GalleryTokens.Radius.Control else GalleryTokens.Radius.Menu
     val borderColor = if (selectionActive && selected) scheme.primary else if (spec.isGlass) spec.hairline else spec.solidBorder
-    val coverPx = remember(context, compact) {
+    val coverPx = remember(context, compact, targetPx) {
+        val lowPerfCap = if (DevicePerfTier.isLowPerfHaze(context)) 384 else 512
         when {
+            targetPx > 0 -> targetPx.coerceIn(128, lowPerfCap)
             compact -> 288
             DevicePerfTier.isLowPerfHaze(context) -> 384
             else -> 512
@@ -948,24 +1015,23 @@ fun BookmarksScreen(
     val resolved by vm.visibleBookmarks.collectAsStateWithLifecycle()
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     var confirmClear by remember { mutableStateOf(false) }
+    val config = LocalConfiguration.current
+    val isLandscape = GridColumnPolicy.isLandscape(config.orientation, config.screenWidthDp, config.screenHeightDp)
     val pinch = rememberPinchColumnZoom(
-        columns = prefs.bookmarksGridColumns,
-        minColumns = 3,
-        maxColumns = 12,
-        onColumnsCommit = { vm.setBookmarksGridColumns(it) }
+        columns = prefs.columnsForBookmarks(isLandscape),
+        minColumns = GridColumnPolicy.detailMin(isLandscape),
+        maxColumns = GridColumnPolicy.detailMax(isLandscape),
+        onColumnsCommit = { cols ->
+            if (isLandscape) vm.setLandscapeBookmarksGridColumns(cols)
+            else vm.setBookmarksGridColumns(cols)
+        }
     )
     val columns = pinch.displayColumns
-    val compact = columns >= 9
+    val compact = GridColumnPolicy.isCompactDetailColumns(columns, isLandscape)
     val cellGap = if (compact) 1.dp else 2.dp
     val density = LocalDensity.current
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val thumbPx = when {
-        columns >= 10 -> 96
-        columns == 9 -> 128
-        else -> with(density) {
-            ((screenWidthDp.dp - 4.dp) / columns).toPx().roundToInt().coerceIn(96, 720)
-        }
-    }
+    val layoutDir = LocalLayoutDirection.current
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
     var chipLabel by remember { mutableStateOf("") }
     var chipY by remember { mutableFloatStateOf(0f) }
     var chipTick by remember { mutableIntStateOf(0) }
@@ -1057,6 +1123,31 @@ fun BookmarksScreen(
         } else {
             ReportGlassScrolling(gridState)
             val gridPad = padding.plus(horizontal = 2.dp, top = 2.dp, bottom = 8.dp)
+            val horizontalPadPx = with(density) {
+                (gridPad.calculateStartPadding(layoutDir) + gridPad.calculateEndPadding(layoutDir)).toPx().roundToInt()
+            }
+            val fallbackWidthPx = with(density) { config.screenWidthDp.dp.toPx().roundToInt() }
+            val effectiveContainerWidthPx = if (viewportWidthPx > 0) viewportWidthPx else fallbackWidthPx
+            val cellGapPx = with(density) { cellGap.toPx().roundToInt() }
+            val cellWidthPx = GridThumbTierPolicy.computeCellWidthPx(
+                containerWidthPx = effectiveContainerWidthPx,
+                horizontalPaddingPx = horizontalPadPx,
+                cellGapPx = cellGapPx,
+                columns = columns
+            )
+            val thumbPx = GridThumbTierPolicy.detailThumbPx(
+                cellWidthPx = cellWidthPx,
+                columns = columns,
+                isLandscape = isLandscape
+            )
+            val thumbBucket = ThumbnailFetcher.bucket(thumbPx, thumbPx)
+            val pyrTier = GridThumbTierPolicy.pyramidTierForPx(thumbPx)
+            LaunchedEffect(columns, thumbBucket, pyrTier, isLandscape) {
+                AppLog.i(
+                    "[Grid] bookmarks layout landscape=$isLandscape cols=$columns compact=$compact " +
+                        "cellPx=$cellWidthPx thumbPx=$thumbPx bucket=$thumbBucket pyrTier=$pyrTier"
+                )
+            }
             val canScrollBm by remember(gridState, resolved.size) {
                 derivedStateOf {
                     FastScrollerMath.shouldShowScroller(
@@ -1066,7 +1157,7 @@ fun BookmarksScreen(
                     )
                 }
             }
-            Box(Modifier.fillMaxSize().then(pinch.gestureModifier)) {
+            Box(Modifier.fillMaxSize().onSizeChanged { viewportWidthPx = it.width }.then(pinch.gestureModifier)) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
                     state = gridState,
@@ -1161,11 +1252,16 @@ fun AlbumDetailScreen(
 
     LaunchedEffect(Unit) { vm.ensureFoldersLoaded() }
 
+    val config = LocalConfiguration.current
+    val isLandscape = GridColumnPolicy.isLandscape(config.orientation, config.screenWidthDp, config.screenHeightDp)
     val pinch = rememberPinchColumnZoom(
-        columns = prefs.columnsForAlbum(albumId),
-        minColumns = 3,
-        maxColumns = 12,
-        onColumnsCommit = { vm.setAlbumGridColumns(albumId, it) }
+        columns = prefs.columnsForAlbum(albumId, isLandscape),
+        minColumns = GridColumnPolicy.detailMin(isLandscape),
+        maxColumns = GridColumnPolicy.detailMax(isLandscape),
+        onColumnsCommit = { cols ->
+            if (isLandscape) vm.setLandscapeAlbumGridColumns(albumId, cols)
+            else vm.setAlbumGridColumns(albumId, cols)
+        }
     )
 
     var menu by remember { mutableStateOf(false) }
@@ -1426,6 +1522,7 @@ private fun NestedLibrariesStrip(
                 val source = remember { MutableInteractionSource() }
                 val isAlbum = item.ref.targetType == NestedLibraryType.ALBUM
                 val isAudioCover = item.coverIsAudio || isLikelyAudioUri(item.coverUri)
+                val nestedCardPx = with(LocalDensity.current) { 108.dp.toPx().roundToInt() }
                 Box(Modifier.width(108.dp)) {
                     CoverCard(
                         name = item.name,
@@ -1438,6 +1535,7 @@ private fun NestedLibrariesStrip(
                         },
                         accentTint = isAudioCover || isAlbum,
                         compact = true,
+                        targetPx = nestedCardPx,
                         source = source,
                         clickModifier = Modifier.combinedClickable(
                             interactionSource = source,
@@ -1464,6 +1562,7 @@ private fun NestedLibrariesStrip(
 private fun SmartAlbumCard(
     entry: com.agallary.ui.SmartAlbumEntry,
     compact: Boolean = false,
+    targetPx: Int = 0,
     dimmed: Boolean = false,
     onClick: () -> Unit
 ) {
@@ -1476,6 +1575,7 @@ private fun SmartAlbumCard(
         placeholder = AppIcons.ImageOutlined,
         accentTint = true,
         compact = compact,
+        targetPx = targetPx,
         dimmed = dimmed,
         source = source,
         clickModifier = Modifier.clickable(
@@ -1509,25 +1609,24 @@ fun SmartAlbumDetailScreen(
 ) {
     val resolved by remember(tag) { vm.smartAlbumItemsFlow(tag) }.collectAsStateWithLifecycle(emptyList())
     val prefs by vm.prefs.collectAsStateWithLifecycle()
+    val config = LocalConfiguration.current
+    val isLandscape = GridColumnPolicy.isLandscape(config.orientation, config.screenWidthDp, config.screenHeightDp)
     val pinch = rememberPinchColumnZoom(
-        columns = prefs.columnsForSmartAlbum(tag.id),
-        minColumns = 3,
-        maxColumns = 12,
+        columns = prefs.columnsForSmartAlbum(tag.id, isLandscape),
+        minColumns = GridColumnPolicy.detailMin(isLandscape),
+        maxColumns = GridColumnPolicy.detailMax(isLandscape),
         enabled = !selection.active,
-        onColumnsCommit = { vm.setSmartAlbumGridColumns(tag.id, it) }
+        onColumnsCommit = { cols ->
+            if (isLandscape) vm.setLandscapeSmartAlbumGridColumns(tag.id, cols)
+            else vm.setSmartAlbumGridColumns(tag.id, cols)
+        }
     )
     val columns = pinch.displayColumns
-    val compact = columns >= 9
+    val compact = GridColumnPolicy.isCompactDetailColumns(columns, isLandscape)
     val cellGap = if (compact) 1.dp else 2.dp
     val density = LocalDensity.current
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val thumbPx = when {
-        columns >= 10 -> 96
-        columns == 9 -> 128
-        else -> with(density) {
-            ((screenWidthDp.dp - 4.dp) / columns).toPx().roundToInt().coerceIn(96, 720)
-        }
-    }
+    val layoutDir = LocalLayoutDirection.current
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
     var chipLabel by remember { mutableStateOf("") }
     var chipY by remember { mutableFloatStateOf(0f) }
     var chipTick by remember { mutableIntStateOf(0) }
@@ -1615,6 +1714,31 @@ fun SmartAlbumDetailScreen(
         } else {
             ReportGlassScrolling(gridState)
             val gridPad = padding.plus(horizontal = 2.dp, top = 2.dp, bottom = 8.dp)
+            val horizontalPadPx = with(density) {
+                (gridPad.calculateStartPadding(layoutDir) + gridPad.calculateEndPadding(layoutDir)).toPx().roundToInt()
+            }
+            val fallbackWidthPx = with(density) { config.screenWidthDp.dp.toPx().roundToInt() }
+            val effectiveContainerWidthPx = if (viewportWidthPx > 0) viewportWidthPx else fallbackWidthPx
+            val cellGapPx = with(density) { cellGap.toPx().roundToInt() }
+            val cellWidthPx = GridThumbTierPolicy.computeCellWidthPx(
+                containerWidthPx = effectiveContainerWidthPx,
+                horizontalPaddingPx = horizontalPadPx,
+                cellGapPx = cellGapPx,
+                columns = columns
+            )
+            val thumbPx = GridThumbTierPolicy.detailThumbPx(
+                cellWidthPx = cellWidthPx,
+                columns = columns,
+                isLandscape = isLandscape
+            )
+            val thumbBucket = ThumbnailFetcher.bucket(thumbPx, thumbPx)
+            val pyrTier = GridThumbTierPolicy.pyramidTierForPx(thumbPx)
+            LaunchedEffect(columns, thumbBucket, pyrTier, isLandscape) {
+                AppLog.i(
+                    "[Grid] smartAlbum(${tag.id}) layout landscape=$isLandscape cols=$columns compact=$compact " +
+                        "cellPx=$cellWidthPx thumbPx=$thumbPx bucket=$thumbBucket pyrTier=$pyrTier"
+                )
+            }
             val canScroll by remember(gridState, resolved.size) {
                 derivedStateOf {
                     FastScrollerMath.shouldShowScroller(
@@ -1624,7 +1748,7 @@ fun SmartAlbumDetailScreen(
                     )
                 }
             }
-            Box(Modifier.fillMaxSize().then(pinch.gestureModifier)) {
+            Box(Modifier.fillMaxSize().onSizeChanged { viewportWidthPx = it.width }.then(pinch.gestureModifier)) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columns),
                     state = gridState,

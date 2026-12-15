@@ -25,10 +25,12 @@ import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
+import com.agallary.data.GridColumnPolicy
 import com.agallary.data.PackedTimelineLayout
 import com.agallary.util.ActiveLoadCoordinator
 import com.agallary.util.DevicePerfTier
 import com.agallary.util.GridThumbBatchLoader
+import com.agallary.util.GridThumbTierPolicy
 import com.agallary.util.Thumbnails
 import kotlinx.coroutines.coroutineScope
 import java.util.Collections
@@ -582,16 +584,30 @@ fun MediaGrid(
     entriesCache.count = items.itemCount
     entriesCache.groupByMonth = groupByMonth
 
-    val compact = columns >= 9
+    val config = LocalConfiguration.current
+    val isLandscape = GridColumnPolicy.isLandscape(config.orientation, config.screenWidthDp, config.screenHeightDp)
+    val compact = GridColumnPolicy.isCompactDetailColumns(columns, isLandscape)
+    val cellGap = if (compact) 1.dp else 2.dp
     val density = LocalDensity.current
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val thumbPx = when {
-        columns >= 10 -> 96
-        columns == 9 -> 128
-        else -> with(density) {
-            ((screenWidthDp.dp - 4.dp) / columns).toPx().roundToInt().coerceIn(96, 720)
-        }
+    val layoutDir = LocalLayoutDirection.current
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
+    val horizontalPadPx = with(density) {
+        (contentPadding.calculateStartPadding(layoutDir) + contentPadding.calculateEndPadding(layoutDir)).toPx().roundToInt()
     }
+    val fallbackWidthPx = with(density) { config.screenWidthDp.dp.toPx().roundToInt() }
+    val effectiveContainerWidthPx = if (viewportWidthPx > 0) viewportWidthPx else fallbackWidthPx
+    val cellGapPx = with(density) { cellGap.toPx().roundToInt() }
+    val cellWidthPx = GridThumbTierPolicy.computeCellWidthPx(
+        containerWidthPx = effectiveContainerWidthPx,
+        horizontalPaddingPx = horizontalPadPx,
+        cellGapPx = cellGapPx,
+        columns = columns
+    )
+    val thumbPx = GridThumbTierPolicy.detailThumbPx(
+        cellWidthPx = cellWidthPx,
+        columns = columns,
+        isLandscape = isLandscape
+    )
 
     // 回调走 rememberUpdatedState：格子里的 lambda 只随格子本身变化，父级重组时格子可以跳过
     val latestOnOpen by rememberUpdatedState(onOpen)
@@ -643,8 +659,15 @@ fun MediaGrid(
     val prefetchContext = LocalContext.current
     val prefetchLoader = remember(prefetchContext) { GridThumbLoader.get(prefetchContext) }
     val thumbBucket = ThumbnailFetcher.bucket(thumbPx, thumbPx)
-    val aheadBatch = (columns * 16).coerceIn(48, 120)
-    val behindBatch = (columns * 6).coerceIn(18, 48)
+    val pyrTier = GridThumbTierPolicy.pyramidTierForPx(thumbPx)
+    LaunchedEffect(columns, thumbBucket, pyrTier, isLandscape) {
+        AppLog.i(
+            "[Grid] media layout landscape=$isLandscape cols=$columns compact=$compact " +
+                "cellPx=$cellWidthPx thumbPx=$thumbPx bucket=$thumbBucket pyrTier=$pyrTier"
+        )
+    }
+    val aheadBatch = (columns * 16).coerceIn(48, if (isLandscape) 240 else 120)
+    val behindBatch = (columns * 6).coerceIn(18, if (isLandscape) 96 else 48)
     LaunchedEffect(gridState, thumbPx, thumbBucket, aheadBatch, headerOffset) {
         var prevFirst = 0
         snapshotFlow {
@@ -737,7 +760,7 @@ fun MediaGrid(
         prevFallbackCount = cur
     }
 
-    Box(modifier.fillMaxSize()) {
+    Box(modifier.fillMaxSize().onSizeChanged { viewportWidthPx = it.width }) {
         if (emptyConfirmed) {
             // 内容铺在半透明栏位下面：空状态要让开栏位
             Box(Modifier.fillMaxSize().padding(contentPadding)) { emptyContent() }
@@ -761,7 +784,6 @@ fun MediaGrid(
                     if (reported) ActiveLoadCoordinator.endScrolling()
                 }
             }
-            val cellGap = if (compact) 1.dp else 2.dp
             val reduce = LocalGlass.current.reduceMotion
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
@@ -941,22 +963,33 @@ fun TimelineGrid(
     isOccluded: Boolean = false,
     emptyContent: @Composable () -> Unit = {}
 ) {
-    val compact = columns >= 9
+    val config = LocalConfiguration.current
+    val isLandscape = GridColumnPolicy.isLandscape(config.orientation, config.screenWidthDp, config.screenHeightDp)
+    val compact = GridColumnPolicy.isCompactDetailColumns(columns, isLandscape)
     val cellGap = if (compact) 1.dp else 2.dp
     val density = LocalDensity.current
     val layoutDir = LocalLayoutDirection.current
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val horizontalPadDp = contentPadding.calculateStartPadding(layoutDir) + contentPadding.calculateEndPadding(layoutDir)
-    val rowHeightDp = remember(screenWidthDp, horizontalPadDp, columns, cellGap) {
-        ((screenWidthDp.dp - horizontalPadDp - cellGap * (columns - 1)) / columns).coerceAtLeast(24.dp)
+    val containerWidthDp = if (viewportSize.width > 0) with(density) { viewportSize.width.toDp() } else config.screenWidthDp.dp
+    val rowHeightDp = remember(containerWidthDp, horizontalPadDp, columns, cellGap) {
+        ((containerWidthDp - horizontalPadDp - cellGap * (columns - 1)) / columns).coerceAtLeast(16.dp)
     }
-    val thumbPx = when {
-        columns >= 10 -> 96
-        columns == 9 -> 128
-        else -> with(density) {
-            ((screenWidthDp.dp - 4.dp) / columns).toPx().roundToInt().coerceIn(96, 720)
-        }
-    }
+    val fallbackWidthPx = with(density) { config.screenWidthDp.dp.toPx().roundToInt() }
+    val effectiveContainerWidthPx = if (viewportSize.width > 0) viewportSize.width else fallbackWidthPx
+    val horizontalPadPx = with(density) { horizontalPadDp.toPx().roundToInt() }
+    val cellGapPxInt = with(density) { cellGap.toPx().roundToInt() }
+    val cellWidthPx = GridThumbTierPolicy.computeCellWidthPx(
+        containerWidthPx = effectiveContainerWidthPx,
+        horizontalPaddingPx = horizontalPadPx,
+        cellGapPx = cellGapPxInt,
+        columns = columns
+    )
+    val thumbPx = GridThumbTierPolicy.detailThumbPx(
+        cellWidthPx = cellWidthPx,
+        columns = columns,
+        isLandscape = isLandscape
+    )
     val packed = remember(layout, columns) { layout.packedFor(columns) }
     val latestOnOpen by rememberUpdatedState(onOpen)
     val latestOnSelectClick by rememberUpdatedState(onSelectClick)
@@ -966,6 +999,13 @@ fun TimelineGrid(
     val context = LocalContext.current
     val loader = remember(context) { GridThumbLoader.get(context) }
     val thumbBucket = ThumbnailFetcher.bucket(thumbPx, thumbPx)
+    val pyrTier = GridThumbTierPolicy.pyramidTierForPx(thumbPx)
+    LaunchedEffect(columns, thumbBucket, pyrTier, isLandscape) {
+        AppLog.i(
+            "[Grid] timeline layout landscape=$isLandscape cols=$columns compact=$compact " +
+                "cellPx=$cellWidthPx thumbPx=$thumbPx bucket=$thumbBucket pyrTier=$pyrTier"
+        )
+    }
     val rowRedraws = remember { RowRedrawRegistry() }
     val rowPaints = rememberRowDrawPaints(density, compact)
     val thumbCacheEpoch by Thumbnails.cacheEpoch.collectAsState()
@@ -1097,8 +1137,8 @@ fun TimelineGrid(
             // 2. 停稳后才做前后视口预加载与远处仅落盘预热，避免甩动期抢占 CPU/IO
             if (!sig.scrolling) {
                 delay(30)
-                val aheadCount = (columns * 8).coerceIn(36, 96)
-                val behindCount = (columns * 3).coerceIn(12, 36)
+                val aheadCount = (columns * 8).coerceIn(36, if (isLandscape) 192 else 96)
+                val behindCount = (columns * 3).coerceIn(12, if (isLandscape) 72 else 36)
                 val near = collectPackedForPrefetch(
                     packed = p,
                     items = items,
@@ -1134,7 +1174,6 @@ fun TimelineGrid(
         }
     }
 
-    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val rowHeightPx = with(density) { rowHeightDp.toPx() }
     val gapPx = with(density) { cellGap.toPx() }
     val startPadPx = with(density) { contentPadding.calculateStartPadding(layoutDir).toPx() }

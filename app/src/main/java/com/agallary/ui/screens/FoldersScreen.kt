@@ -49,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +61,7 @@ import coil3.request.allowRgb565
 import coil3.request.crossfade
 import coil3.size.Precision
 import com.agallary.data.FolderEntry
+import com.agallary.data.GridColumnPolicy
 import com.agallary.data.MediaItem
 import com.agallary.data.MediaKind
 import com.agallary.data.thumbUri
@@ -295,11 +297,16 @@ fun FolderDetailScreen(
     val list = items.itemSnapshotList.items
     val prefs by vm.prefs.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val config = LocalConfiguration.current
+    val isLandscape = GridColumnPolicy.isLandscape(config.orientation, config.screenWidthDp, config.screenHeightDp)
     val pinch = rememberPinchColumnZoom(
-        columns = prefs.columnsForFolder(bucketId),
-        minColumns = 3,
-        maxColumns = 12,
-        onColumnsCommit = { vm.setFolderGridColumns(bucketId, it) }
+        columns = prefs.columnsForFolder(bucketId, isLandscape),
+        minColumns = GridColumnPolicy.detailMin(isLandscape),
+        maxColumns = GridColumnPolicy.detailMax(isLandscape),
+        onColumnsCommit = { cols ->
+            if (isLandscape) vm.setLandscapeFolderGridColumns(bucketId, cols)
+            else vm.setFolderGridColumns(bucketId, cols)
+        }
     )
 
     GlassScaffold(
@@ -380,7 +387,7 @@ fun FolderDetailScreen(
             gridState = gridState,
             contentPadding = padding.plus(horizontal = 2.dp, top = 2.dp, bottom = 8.dp),
             columns = pinch.displayColumns,
-            groupByMonth = pinch.displayColumns >= 9,
+            groupByMonth = GridColumnPolicy.shouldGroupByMonth(pinch.displayColumns, isLandscape),
             modifier = pinch.gestureModifier,
             pinchModifier = pinch.visualModifier,
             selection = selection,

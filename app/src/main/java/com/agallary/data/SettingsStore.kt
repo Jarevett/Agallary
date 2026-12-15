@@ -1,6 +1,7 @@
 package com.agallary.data
 
 import android.content.Context
+import android.content.res.Configuration
 import androidx.compose.runtime.Immutable
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -80,6 +81,85 @@ object ScopedGridColumnsCodec {
         map.entries.mapTo(LinkedHashSet(map.size)) { (k, v) -> "$k=${v.coerceIn(min, max)}" }
 }
 
+/**
+ * 竖屏 / 横屏网格列数策略（2.5.0，纯 JVM 可单测）：
+ * - 竖屏保持原范围：明细网格 3..12 列（>=9 紧凑/按月分组），媒体库主页 2..4 列（>=3 紧凑卡片）；
+ * - 横屏列数严格翻倍（2x）：明细网格 6..24 列（>=18 紧凑/按月分组），媒体库主页 4..8 列（>=6 紧凑卡片）；
+ * - 横屏独立持久化列数未显式调整前默认按 `portrait * 2` 自动映射，互不覆盖。
+ */
+object GridColumnPolicy {
+    const val DETAIL_MIN_PORTRAIT = 3
+    const val DETAIL_MAX_PORTRAIT = 12
+    const val DETAIL_DEFAULT_PORTRAIT = 3
+    const val DETAIL_COMPACT_THRESHOLD_PORTRAIT = 9
+
+    const val DETAIL_MIN_LANDSCAPE = 6
+    const val DETAIL_MAX_LANDSCAPE = 24
+    const val DETAIL_DEFAULT_LANDSCAPE = 6
+    const val DETAIL_COMPACT_THRESHOLD_LANDSCAPE = 18
+
+    const val LIBRARY_MIN_PORTRAIT = 2
+    const val LIBRARY_MAX_PORTRAIT = 4
+    const val LIBRARY_DEFAULT_PORTRAIT = 2
+    const val LIBRARY_COMPACT_THRESHOLD_PORTRAIT = 3
+
+    const val LIBRARY_MIN_LANDSCAPE = 4
+    const val LIBRARY_MAX_LANDSCAPE = 8
+    const val LIBRARY_DEFAULT_LANDSCAPE = 4
+    const val LIBRARY_COMPACT_THRESHOLD_LANDSCAPE = 6
+
+    fun isLandscape(orientation: Int, screenWidthDp: Int, screenHeightDp: Int): Boolean =
+        orientation == Configuration.ORIENTATION_LANDSCAPE ||
+            (orientation != Configuration.ORIENTATION_PORTRAIT && screenWidthDp > screenHeightDp)
+
+    fun detailMin(isLandscape: Boolean): Int =
+        if (isLandscape) DETAIL_MIN_LANDSCAPE else DETAIL_MIN_PORTRAIT
+
+    fun detailMax(isLandscape: Boolean): Int =
+        if (isLandscape) DETAIL_MAX_LANDSCAPE else DETAIL_MAX_PORTRAIT
+
+    fun clampDetailColumns(columns: Int, isLandscape: Boolean): Int =
+        columns.coerceIn(detailMin(isLandscape), detailMax(isLandscape))
+
+    fun resolveDetailColumns(
+        portraitColumns: Int,
+        landscapeOverride: Int?,
+        isLandscape: Boolean
+    ): Int {
+        val portrait = portraitColumns.coerceIn(DETAIL_MIN_PORTRAIT, DETAIL_MAX_PORTRAIT)
+        if (!isLandscape) return portrait
+        return (landscapeOverride ?: (portrait * 2)).coerceIn(DETAIL_MIN_LANDSCAPE, DETAIL_MAX_LANDSCAPE)
+    }
+
+    fun isCompactDetailColumns(columns: Int, isLandscape: Boolean): Boolean =
+        columns >= if (isLandscape) DETAIL_COMPACT_THRESHOLD_LANDSCAPE else DETAIL_COMPACT_THRESHOLD_PORTRAIT
+
+    fun shouldGroupByMonth(columns: Int, isLandscape: Boolean): Boolean =
+        isCompactDetailColumns(columns, isLandscape)
+
+    fun libraryMin(isLandscape: Boolean): Int =
+        if (isLandscape) LIBRARY_MIN_LANDSCAPE else LIBRARY_MIN_PORTRAIT
+
+    fun libraryMax(isLandscape: Boolean): Int =
+        if (isLandscape) LIBRARY_MAX_LANDSCAPE else LIBRARY_MAX_PORTRAIT
+
+    fun clampLibraryColumns(columns: Int, isLandscape: Boolean): Int =
+        columns.coerceIn(libraryMin(isLandscape), libraryMax(isLandscape))
+
+    fun resolveLibraryColumns(
+        portraitColumns: Int,
+        landscapeOverride: Int?,
+        isLandscape: Boolean
+    ): Int {
+        val portrait = portraitColumns.coerceIn(LIBRARY_MIN_PORTRAIT, LIBRARY_MAX_PORTRAIT)
+        if (!isLandscape) return portrait
+        return (landscapeOverride ?: (portrait * 2)).coerceIn(LIBRARY_MIN_LANDSCAPE, LIBRARY_MAX_LANDSCAPE)
+    }
+
+    fun isCompactLibraryColumns(columns: Int, isLandscape: Boolean): Boolean =
+        columns >= if (isLandscape) LIBRARY_COMPACT_THRESHOLD_LANDSCAPE else LIBRARY_COMPACT_THRESHOLD_PORTRAIT
+}
+
 /** 界面偏好。V1 只保留真正影响浏览体验的几项，不堆设置项。 */
 @Immutable
 data class AppPrefs(
@@ -103,6 +183,20 @@ data class AppPrefs(
     val smartAlbumGridColumns: Map<String, Int> = emptyMap(),
     /** 搜索结果网格独立列数（3–12，2.4.0） */
     val searchGridColumns: Int = 3,
+    /** 横屏时间轴独立列数（6–24，未设置时自动按竖屏 2 倍映射） */
+    val landscapeGridColumns: Int? = null,
+    /** 横屏媒体库外层方格视图独立列数（4–8，未设置时自动按竖屏 2 倍映射） */
+    val landscapeLibraryGridColumns: Int? = null,
+    /** 横屏各文件夹详情页独立列数（bucketId -> 6..24） */
+    val landscapeFolderGridColumns: Map<Long, Int> = emptyMap(),
+    /** 横屏各「我的组合」详情页独立列数（albumId -> 6..24） */
+    val landscapeAlbumGridColumns: Map<Long, Int> = emptyMap(),
+    /** 横屏「书签」详情页独立列数（6–24） */
+    val landscapeBookmarksGridColumns: Int? = null,
+    /** 横屏各 AI「影集」详情页独立列数（tagId -> 6..24） */
+    val landscapeSmartAlbumGridColumns: Map<String, Int> = emptyMap(),
+    /** 横屏搜索结果网格独立列数（6–24） */
+    val landscapeSearchGridColumns: Int? = null,
     /** 省电模式自动关闭 HDR 显示（2.4.0，默认打开） */
     val powerSaveDisableHdr: Boolean = true,
     /** 省电模式自动关闭毛玻璃切换为透明（2.4.0，默认打开） */
@@ -125,6 +219,27 @@ data class AppPrefs(
     fun columnsForFolder(bucketId: Long): Int = (folderGridColumns[bucketId] ?: 3).coerceIn(3, 12)
     fun columnsForAlbum(albumId: Long): Int = (albumGridColumns[albumId] ?: 3).coerceIn(3, 12)
     fun columnsForSmartAlbum(tagId: String): Int = (smartAlbumGridColumns[tagId] ?: 3).coerceIn(3, 12)
+
+    fun effectiveGridColumns(isLandscape: Boolean): Int =
+        GridColumnPolicy.resolveDetailColumns(gridColumns, landscapeGridColumns, isLandscape)
+
+    fun effectiveLibraryGridColumns(isLandscape: Boolean): Int =
+        GridColumnPolicy.resolveLibraryColumns(libraryGridColumns, landscapeLibraryGridColumns, isLandscape)
+
+    fun columnsForFolder(bucketId: Long, isLandscape: Boolean): Int =
+        GridColumnPolicy.resolveDetailColumns(columnsForFolder(bucketId), landscapeFolderGridColumns[bucketId], isLandscape)
+
+    fun columnsForAlbum(albumId: Long, isLandscape: Boolean): Int =
+        GridColumnPolicy.resolveDetailColumns(columnsForAlbum(albumId), landscapeAlbumGridColumns[albumId], isLandscape)
+
+    fun columnsForBookmarks(isLandscape: Boolean): Int =
+        GridColumnPolicy.resolveDetailColumns(bookmarksGridColumns, landscapeBookmarksGridColumns, isLandscape)
+
+    fun columnsForSmartAlbum(tagId: String, isLandscape: Boolean): Int =
+        GridColumnPolicy.resolveDetailColumns(columnsForSmartAlbum(tagId), landscapeSmartAlbumGridColumns[tagId], isLandscape)
+
+    fun columnsForSearch(isLandscape: Boolean): Int =
+        GridColumnPolicy.resolveDetailColumns(searchGridColumns, landscapeSearchGridColumns, isLandscape)
 }
 
 class SettingsStore(private val context: Context) {
@@ -140,6 +255,13 @@ class SettingsStore(private val context: Context) {
         val bookmarksColumns = intPreferencesKey("bookmarks_grid_columns_v240")
         val smartAlbumColumns = stringSetPreferencesKey("smart_album_grid_columns_v240")
         val searchColumns = intPreferencesKey("search_grid_columns_v240")
+        val landscapeColumns = intPreferencesKey("grid_columns_landscape_v250")
+        val landscapeLibraryColumns = intPreferencesKey("library_grid_columns_landscape_v250")
+        val landscapeFolderColumns = stringSetPreferencesKey("folder_grid_columns_landscape_v250")
+        val landscapeAlbumColumns = stringSetPreferencesKey("album_grid_columns_landscape_v250")
+        val landscapeBookmarksColumns = intPreferencesKey("bookmarks_grid_columns_landscape_v250")
+        val landscapeSmartAlbumColumns = stringSetPreferencesKey("smart_album_grid_columns_landscape_v250")
+        val landscapeSearchColumns = intPreferencesKey("search_grid_columns_landscape_v250")
         val powerSaveDisableHdr = booleanPreferencesKey("power_save_disable_hdr")
         val powerSaveDisableGlass = booleanPreferencesKey("power_save_disable_glass")
         val showVideos = booleanPreferencesKey("show_videos")
@@ -171,6 +293,13 @@ class SettingsStore(private val context: Context) {
             bookmarksGridColumns = (p[Keys.bookmarksColumns] ?: 3).coerceIn(3, 12),
             smartAlbumGridColumns = ScopedGridColumnsCodec.decodeStringMap(p[Keys.smartAlbumColumns]),
             searchGridColumns = (p[Keys.searchColumns] ?: 3).coerceIn(3, 12),
+            landscapeGridColumns = p[Keys.landscapeColumns]?.coerceIn(6, 24),
+            landscapeLibraryGridColumns = p[Keys.landscapeLibraryColumns]?.coerceIn(4, 8),
+            landscapeFolderGridColumns = ScopedGridColumnsCodec.decodeLongMap(p[Keys.landscapeFolderColumns], min = 6, max = 24),
+            landscapeAlbumGridColumns = ScopedGridColumnsCodec.decodeLongMap(p[Keys.landscapeAlbumColumns], min = 6, max = 24),
+            landscapeBookmarksGridColumns = p[Keys.landscapeBookmarksColumns]?.coerceIn(6, 24),
+            landscapeSmartAlbumGridColumns = ScopedGridColumnsCodec.decodeStringMap(p[Keys.landscapeSmartAlbumColumns], min = 6, max = 24),
+            landscapeSearchGridColumns = p[Keys.landscapeSearchColumns]?.coerceIn(6, 24),
             powerSaveDisableHdr = p[Keys.powerSaveDisableHdr] ?: true,
             powerSaveDisableGlass = p[Keys.powerSaveDisableGlass] ?: true,
             showVideos = p[Keys.showVideos] ?: true,
@@ -223,6 +352,28 @@ class SettingsStore(private val context: Context) {
         }
     }
     suspend fun setSearchGridColumns(n: Int) = context.dataStore.edit { it[Keys.searchColumns] = n.coerceIn(3, 12) }
+    suspend fun setLandscapeGridColumns(n: Int) = context.dataStore.edit { it[Keys.landscapeColumns] = n.coerceIn(6, 24) }
+    suspend fun setLandscapeLibraryGridColumns(n: Int) = context.dataStore.edit { it[Keys.landscapeLibraryColumns] = n.coerceIn(4, 8) }
+    suspend fun setLandscapeFolderGridColumns(bucketId: Long, n: Int) = context.dataStore.edit { p ->
+        val cur = ScopedGridColumnsCodec.decodeLongMap(p[Keys.landscapeFolderColumns], min = 6, max = 24).toMutableMap()
+        cur[bucketId] = n.coerceIn(6, 24)
+        p[Keys.landscapeFolderColumns] = ScopedGridColumnsCodec.encodeLongMap(cur, min = 6, max = 24)
+    }
+    suspend fun setLandscapeAlbumGridColumns(albumId: Long, n: Int) = context.dataStore.edit { p ->
+        val cur = ScopedGridColumnsCodec.decodeLongMap(p[Keys.landscapeAlbumColumns], min = 6, max = 24).toMutableMap()
+        cur[albumId] = n.coerceIn(6, 24)
+        p[Keys.landscapeAlbumColumns] = ScopedGridColumnsCodec.encodeLongMap(cur, min = 6, max = 24)
+    }
+    suspend fun setLandscapeBookmarksGridColumns(n: Int) = context.dataStore.edit { it[Keys.landscapeBookmarksColumns] = n.coerceIn(6, 24) }
+    suspend fun setLandscapeSmartAlbumGridColumns(tagId: String, n: Int) = context.dataStore.edit { p ->
+        val clean = tagId.trim()
+        if (clean.isNotEmpty()) {
+            val cur = ScopedGridColumnsCodec.decodeStringMap(p[Keys.landscapeSmartAlbumColumns], min = 6, max = 24).toMutableMap()
+            cur[clean] = n.coerceIn(6, 24)
+            p[Keys.landscapeSmartAlbumColumns] = ScopedGridColumnsCodec.encodeStringMap(cur, min = 6, max = 24)
+        }
+    }
+    suspend fun setLandscapeSearchGridColumns(n: Int) = context.dataStore.edit { it[Keys.landscapeSearchColumns] = n.coerceIn(6, 24) }
     suspend fun setPowerSaveDisableHdr(on: Boolean) = context.dataStore.edit { it[Keys.powerSaveDisableHdr] = on }
     suspend fun setPowerSaveDisableGlass(on: Boolean) = context.dataStore.edit { it[Keys.powerSaveDisableGlass] = on }
     suspend fun setShowVideos(on: Boolean) = context.dataStore.edit { it[Keys.showVideos] = on }

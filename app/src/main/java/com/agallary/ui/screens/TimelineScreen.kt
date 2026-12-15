@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
@@ -38,6 +39,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.agallary.R
+import com.agallary.data.GridColumnPolicy
 import com.agallary.data.MediaItem
 import com.agallary.data.PackedTimelineLayout
 import com.agallary.data.TimelineLayout
@@ -46,6 +48,7 @@ import com.agallary.ui.SelectionController
 import com.agallary.ui.TimelineState
 import com.agallary.ui.components.EmptyState
 import com.agallary.ui.components.MediaGrid
+import com.agallary.ui.components.PinchColumnMath
 import com.agallary.ui.components.TimelineGrid
 import com.agallary.ui.theme.Motion
 import com.agallary.util.AppLog
@@ -121,8 +124,22 @@ fun TimelineScreen(
         wasOccluded = isOccluded
     }
 
-    // 内存实时列数（R6-1：双指手势期间单次阈值触发，绝不随手指连跳）
-    var displayColumns by remember { mutableIntStateOf(columns.coerceIn(3, 12)) }
+    val prefs by vm.prefs.collectAsStateWithLifecycle()
+    val config = LocalConfiguration.current
+    val isLandscape = GridColumnPolicy.isLandscape(config.orientation, config.screenWidthDp, config.screenHeightDp)
+    val minCols = GridColumnPolicy.detailMin(isLandscape)
+    val maxCols = GridColumnPolicy.detailMax(isLandscape)
+    val resolvedColumns = GridColumnPolicy.resolveDetailColumns(
+        portraitColumns = columns,
+        landscapeOverride = prefs.landscapeGridColumns,
+        isLandscape = isLandscape
+    )
+    val latestIsLandscape by rememberUpdatedState(isLandscape)
+    val latestMinCols by rememberUpdatedState(minCols)
+    val latestMaxCols by rememberUpdatedState(maxCols)
+
+    // 内存实时列数（R6-1：双指手势期间单次阈值触发，绝不随手指连跳；横屏 6..24 / 竖屏 3..12）
+    var displayColumns by remember { mutableIntStateOf(resolvedColumns) }
     var pinching by remember { mutableStateOf(false) }
     var committedVisual by remember { mutableStateOf(false) }
 
@@ -133,10 +150,11 @@ fun TimelineScreen(
     var pinchPivotX by remember { mutableFloatStateOf(0.5f) }
     var pinchPivotY by remember { mutableFloatStateOf(0.35f) }
 
-    // 供手势中捕获当前锚点照片绝对位置（跨 8↔9 按天↔按月与行打包列数切换时锁定同一张照片位置）
+    // 供手势中捕获当前锚点照片绝对位置（跨 8↔9 / 17↔18 天/月与行打包列数切换时锁定同一张照片位置）
     val currentBaseLayout = (state as? TimelineState.Ready)?.layout
-    val effectiveLayout = remember(currentBaseLayout, displayColumns >= 9) {
-        currentBaseLayout?.groupBy(displayColumns >= 9)
+    val groupByMonth = GridColumnPolicy.shouldGroupByMonth(displayColumns, isLandscape)
+    val effectiveLayout = remember(currentBaseLayout, groupByMonth) {
+        currentBaseLayout?.groupBy(groupByMonth)
     }
     val effectivePacked = remember(effectiveLayout, displayColumns) {
         effectiveLayout?.packedFor(displayColumns)
@@ -144,7 +162,7 @@ fun TimelineScreen(
     val latestEffectivePacked by rememberUpdatedState(effectivePacked)
     val latestDisplayColumns by rememberUpdatedState(displayColumns)
 
-    // 追踪按天↔按月与任意列数切换（双指缩放或设置页改列数均锚定当前可见照片位置）
+    // 追踪按天↔按月与任意列数切换（双指缩放、旋转横竖屏或设置页改列数均锚定当前可见照片位置）
     var pendingAnchorPos by remember { mutableIntStateOf(-1) }
 
     fun captureViewportAnchorPos(packed: PackedTimelineLayout?): Int {
@@ -164,22 +182,22 @@ fun TimelineScreen(
         return packed.positionOfPackedRow(visible[midIdx].index)
     }
 
-    LaunchedEffect(columns) {
-        val next = columns.coerceIn(3, 12)
-        if (!pinching && next != displayColumns) {
+    LaunchedEffect(resolvedColumns, minCols, maxCols) {
+        val next = resolvedColumns.coerceIn(minCols, maxCols)
+        if ((!pinching || displayColumns !in minCols..maxCols) && next != displayColumns) {
             val anchor = captureViewportAnchorPos(effectivePacked)
             if (anchor >= 0) pendingAnchorPos = anchor
             displayColumns = next
         }
     }
 
-    LaunchedEffect(displayColumns, effectivePacked) {
-        val nowMonth = displayColumns >= 9
+    LaunchedEffect(displayColumns, effectivePacked, isLandscape) {
+        val nowMonth = GridColumnPolicy.shouldGroupByMonth(displayColumns, isLandscape)
         val packed = effectivePacked
         if (packed != null && pendingAnchorPos >= 0) {
             val targetRow = packed.packedRowOfPosition(pendingAnchorPos)
             AppLog.i(
-                "[Pinch] 对齐锚点 columns=$displayColumns byMonth=$nowMonth " +
+                "[Pinch] 对齐锚点 landscape=$isLandscape columns=$displayColumns byMonth=$nowMonth " +
                     "anchorPos=$pendingAnchorPos -> packedRow=$targetRow"
             )
             gridState.scrollToItem(targetRow)
@@ -215,8 +233,6 @@ fun TimelineScreen(
                 // 3) 未达阈值松手则无弹跳弹簧回弹，零切列；已提交后在全部手指抬起前绝不二次触发。
                 val deadzonePx = 16.dp.toPx()
                 val minSpanDeltaPx = 40.dp.toPx()
-                val zoomInRatio = 1.32f
-                val zoomOutRatio = 0.76f
 
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -286,56 +302,53 @@ fun TimelineScreen(
                                 val safeBase = gestureStartSpan.coerceAtLeast(1f)
                                 val ratio = (currentSpan / safeBase).coerceIn(0.25f, 4f)
                                 val curCols = latestDisplayColumns
+                                val curMin = latestMinCols
+                                val curMax = latestMaxCols
 
-                                if (!deadzoneCleared) {
-                                    // 死区内极轻阻尼，防止双指轻放/微抖导致网格晃动
-                                    livePinchScale = (1f + ((ratio - 1f) * 0.10f)).coerceIn(0.988f, 1.012f)
-                                } else {
-                                    val atMinEdge = curCols <= 3 && ratio > 1f
-                                    val atMaxEdge = curCols >= 12 && ratio < 1f
-                                    val rawVisualOffset = if (ratio >= 1f) {
-                                        ((ratio - 1f) / (zoomInRatio - 1f)) * 0.10f
-                                    } else {
-                                        -((1f - ratio) / (1f - zoomOutRatio)) * 0.10f
-                                    }
-                                    val dampedOffset = if (atMinEdge || atMaxEdge) {
-                                        (rawVisualOffset * 0.42f).coerceIn(-0.042f, 0.042f)
-                                    } else {
-                                        rawVisualOffset.coerceIn(-0.10f, 0.10f)
-                                    }
-                                    livePinchScale = 1f + dampedOffset
+                                livePinchScale = PinchColumnMath.computeRubberBandScale(
+                                    ratio = ratio,
+                                    currentColumns = curCols,
+                                    minColumns = curMin,
+                                    maxColumns = curMax,
+                                    deadzoneCleared = deadzoneCleared
+                                )
 
+                                if (deadzoneCleared) {
                                     // 单次手势阈值提交：跨过倍率 + 物理指距后立即切 ±1 列并锁死本轮手势
-                                    if (absSpanDelta >= minSpanDeltaPx) {
-                                        val zoomIn = ratio >= zoomInRatio && curCols > 3
-                                        val zoomOut = ratio <= zoomOutRatio && curCols < 12
-                                        if (zoomIn || zoomOut) {
-                                            val target = if (zoomIn) {
-                                                (curCols - 1).coerceAtLeast(3)
-                                            } else {
-                                                (curCols + 1).coerceAtMost(12)
-                                            }
-                                            gestureCommitted = true
-                                            committedVisual = true
-                                            livePinchScale = 1f
-                                            if (anchorPos >= 0) pendingAnchorPos = anchorPos
-                                            displayColumns = target
+                                    val target = PinchColumnMath.resolveCommitTarget(
+                                        ratio = ratio,
+                                        absSpanDeltaPx = absSpanDelta,
+                                        minSpanDeltaPx = minSpanDeltaPx,
+                                        currentColumns = curCols,
+                                        minColumns = curMin,
+                                        maxColumns = curMax
+                                    )
+                                    if (target != null) {
+                                        val zoomIn = target < curCols
+                                        gestureCommitted = true
+                                        committedVisual = true
+                                        livePinchScale = 1f
+                                        if (anchorPos >= 0) pendingAnchorPos = anchorPos
+                                        displayColumns = target
+                                        if (latestIsLandscape) {
+                                            vm.setLandscapeGridColumns(target)
+                                        } else {
                                             vm.setGridColumns(target)
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            AppLog.i(
-                                                "[Pinch] commit $curCols->$target " +
-                                                    "ratio=${"%.2f".format(java.util.Locale.US, ratio)} " +
-                                                    "spanDeltaPx=${spanDelta.roundToInt()} anchorPos=$anchorPos"
-                                            )
-                                            // 舒展非线性缓动过渡动画（顺势缩放 0.93/1.07 + 轻微淡入 0.86→1f，480ms SmoothDecelerate）
-                                            val fromScale = if (zoomIn) 0.93f else 1.07f
-                                            scope.launch {
-                                                settleScale.snapTo(fromScale)
-                                                settleAlpha.snapTo(0.86f)
-                                                val animSpec = Motion.smooth<Float>(Motion.LONG)
-                                                launch { settleScale.animateTo(1f, animSpec) }
-                                                launch { settleAlpha.animateTo(1f, animSpec) }
-                                            }
+                                        }
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        AppLog.i(
+                                            "[Pinch] commit landscape=$latestIsLandscape $curCols->$target " +
+                                                "ratio=${"%.2f".format(java.util.Locale.US, ratio)} " +
+                                                "spanDeltaPx=${spanDelta.roundToInt()} anchorPos=$anchorPos"
+                                        )
+                                        // 舒展非线性缓动过渡动画（顺势缩放 0.93/1.07 + 轻微淡入 0.86→1f，480ms SmoothDecelerate）
+                                        val fromScale = if (zoomIn) 0.93f else 1.07f
+                                        scope.launch {
+                                            settleScale.snapTo(fromScale)
+                                            settleAlpha.snapTo(0.86f)
+                                            val animSpec = Motion.smooth<Float>(Motion.LONG)
+                                            launch { settleScale.animateTo(1f, animSpec) }
+                                            launch { settleAlpha.animateTo(1f, animSpec) }
                                         }
                                     }
                                 }
@@ -433,8 +446,8 @@ fun TimelineScreen(
                         vm.reportTimelineSynced(st.layout.version)
                     }
                 }
-                val shownLayout = remember(syncedBase, displayColumns >= 9) {
-                    syncedBase.groupBy(displayColumns >= 9)
+                val shownLayout = remember(syncedBase, groupByMonth) {
+                    syncedBase.groupBy(groupByMonth)
                 }
                 TimelineGrid(
                     items = items,
@@ -470,7 +483,7 @@ fun TimelineScreen(
                     onOpen = openCb,
                     onSelectClick = selectCb,
                     pinchModifier = pinchVisualModifier,
-                    groupByMonth = displayColumns >= 9,
+                    groupByMonth = groupByMonth,
                     gridState = gridState,
                     contentPadding = contentPadding,
                     fastScrollThreshold = 40,

@@ -54,11 +54,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.agallary.BuildConfig
+import com.agallary.data.GridColumnPolicy
 import com.agallary.data.MediaItem
 import com.agallary.data.MediaKind
 import com.agallary.data.SearchDateBounds
@@ -114,12 +116,17 @@ fun SearchScreen(
     onHide: ((List<MediaItem>) -> Unit)? = null
 ) {
     val prefs by vm.prefs.collectAsState()
+    val config = LocalConfiguration.current
+    val isLandscape = GridColumnPolicy.isLandscape(config.orientation, config.screenWidthDp, config.screenHeightDp)
     val pinch = rememberPinchColumnZoom(
-        columns = prefs.searchGridColumns,
-        minColumns = 3,
-        maxColumns = 12,
+        columns = prefs.columnsForSearch(isLandscape),
+        minColumns = GridColumnPolicy.detailMin(isLandscape),
+        maxColumns = GridColumnPolicy.detailMax(isLandscape),
         enabled = !selection.active,
-        onColumnsCommit = { vm.setSearchGridColumns(it) }
+        onColumnsCommit = { cols ->
+            if (isLandscape) vm.setLandscapeSearchGridColumns(cols)
+            else vm.setSearchGridColumns(cols)
+        }
     )
     var query by rememberSaveable { mutableStateOf("") }
     var fromDate by rememberSaveable { mutableStateOf<Long?>(null) }

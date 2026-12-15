@@ -1947,6 +1947,41 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         AppLog.i("[Grid] 搜索列数 -> $v")
         viewModelScope.launch { settingsStore.setSearchGridColumns(v) }
     }
+    fun setLandscapeGridColumns(n: Int) {
+        val v = n.coerceIn(6, 24)
+        AppLog.i("[Grid] 横屏时间轴列数 -> $v")
+        viewModelScope.launch { settingsStore.setLandscapeGridColumns(v) }
+    }
+    fun setLandscapeLibraryGridColumns(n: Int) {
+        val v = n.coerceIn(4, 8)
+        AppLog.i("[Grid] 横屏媒体库外层列数 -> $v")
+        viewModelScope.launch { settingsStore.setLandscapeLibraryGridColumns(v) }
+    }
+    fun setLandscapeFolderGridColumns(bucketId: Long, n: Int) {
+        val v = n.coerceIn(6, 24)
+        AppLog.i("[Grid] 横屏文件夹($bucketId)列数 -> $v")
+        viewModelScope.launch { settingsStore.setLandscapeFolderGridColumns(bucketId, v) }
+    }
+    fun setLandscapeAlbumGridColumns(albumId: Long, n: Int) {
+        val v = n.coerceIn(6, 24)
+        AppLog.i("[Grid] 横屏组合($albumId)列数 -> $v")
+        viewModelScope.launch { settingsStore.setLandscapeAlbumGridColumns(albumId, v) }
+    }
+    fun setLandscapeBookmarksGridColumns(n: Int) {
+        val v = n.coerceIn(6, 24)
+        AppLog.i("[Grid] 横屏书签列数 -> $v")
+        viewModelScope.launch { settingsStore.setLandscapeBookmarksGridColumns(v) }
+    }
+    fun setLandscapeSmartAlbumGridColumns(tagId: String, n: Int) {
+        val v = n.coerceIn(6, 24)
+        AppLog.i("[Grid] 横屏影集($tagId)列数 -> $v")
+        viewModelScope.launch { settingsStore.setLandscapeSmartAlbumGridColumns(tagId, v) }
+    }
+    fun setLandscapeSearchGridColumns(n: Int) {
+        val v = n.coerceIn(6, 24)
+        AppLog.i("[Grid] 横屏搜索列数 -> $v")
+        viewModelScope.launch { settingsStore.setLandscapeSearchGridColumns(v) }
+    }
     fun setPowerSaveDisableHdr(on: Boolean) = viewModelScope.launch {
         settingsStore.setPowerSaveDisableHdr(on)
         AppLog.i("[PowerSave] setting disable_hdr -> $on (isPowerSave=${_powerSaveMode.value})")

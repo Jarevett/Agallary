@@ -3166,6 +3166,78 @@ class ThumbnailFetcher(
 }
 
 
+/**
+ * 网格缩略图档位自适应策略（2.5.0，纯 JVM 可单测）：
+ * - 按真实像素格宽（容器宽 - 水平内边距 - 单元格间距）与横竖屏高密度阈值精准映射请求像素；
+ * - 横屏 24 列（如 2400px 宽约 ~100px/格）自动走 96px 微缩略图金字塔档位，杜绝解码 512px 大图浪费内存与 CPU；
+ * - 横屏媒体库 4 列（约 ~580px/格）保持 512px 清晰档位，卡片封面锐利清晰。
+ */
+object GridThumbTierPolicy {
+    private val PYRAMID_TIERS = intArrayOf(512, 256, 96)
+
+    fun computeCellWidthPx(
+        containerWidthPx: Int,
+        horizontalPaddingPx: Int,
+        cellGapPx: Int,
+        columns: Int
+    ): Int {
+        val cols = columns.coerceAtLeast(1)
+        val contentW = (containerWidthPx - horizontalPaddingPx.coerceAtLeast(0)).coerceAtLeast(cols)
+        val totalGap = cellGapPx.coerceAtLeast(0) * (cols - 1)
+        return ((contentW - totalGap).toFloat() / cols).roundToInt().coerceAtLeast(1)
+    }
+
+    fun detailThumbPx(
+        cellWidthPx: Int,
+        columns: Int,
+        isLandscape: Boolean
+    ): Int {
+        val cell = cellWidthPx.coerceAtLeast(1)
+        val microColThreshold = if (isLandscape) 20 else 10
+        val compactColThreshold = if (isLandscape) 18 else 9
+        return when {
+            cell <= 108 -> 96
+            columns >= microColThreshold && cell <= 144 -> 96
+            columns >= compactColThreshold && cell <= 160 -> 128
+            else -> cell.coerceIn(96, 720)
+        }
+    }
+
+    fun detailThumbPxForContainer(
+        containerWidthPx: Int,
+        horizontalPaddingPx: Int,
+        cellGapPx: Int,
+        columns: Int,
+        isLandscape: Boolean
+    ): Int {
+        val cell = computeCellWidthPx(containerWidthPx, horizontalPaddingPx, cellGapPx, columns)
+        return detailThumbPx(cell, columns, isLandscape)
+    }
+
+    fun libraryCoverPx(
+        containerWidthPx: Int,
+        horizontalPaddingPx: Int,
+        gridSpacingPx: Int,
+        columns: Int,
+        isLowPerf: Boolean
+    ): Int {
+        val cell = computeCellWidthPx(containerWidthPx, horizontalPaddingPx, gridSpacingPx, columns)
+        val maxCap = if (isLowPerf) 384 else 512
+        val snapped = if (cell in 240..272) 256 else cell
+        return snapped.coerceIn(128, maxCap)
+    }
+
+    fun pyramidTierForPx(thumbPx: Int): Int {
+        val bucket = ThumbnailFetcher.bucket(thumbPx, thumbPx)
+        return ThumbPyrStore.selectTierSlot(
+            tiers = PYRAMID_TIERS,
+            count = PYRAMID_TIERS.size,
+            requestedTier = bucket,
+            allowLowerFallback = false
+        )?.tier ?: bucket
+    }
+}
+
 /** 暴露底层缓冲区的 ByteArrayOutputStream，消除缩略图压缩落盘时的 `toByteArray()` 额外拷贝 */
 internal class ExposedByteArrayOutputStream(initialCapacity: Int) : ByteArrayOutputStream(initialCapacity) {
     fun rawBuffer(): ByteArray = buf
