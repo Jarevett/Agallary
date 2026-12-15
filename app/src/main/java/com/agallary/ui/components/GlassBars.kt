@@ -1,6 +1,5 @@
 package com.agallary.ui.components
 
-import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -66,14 +65,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agallary.R
@@ -86,6 +86,7 @@ import com.agallary.ui.theme.LocalHazeState
 import com.agallary.ui.theme.Motion
 import com.agallary.ui.theme.glassSurface
 import com.agallary.ui.theme.pressScale
+import com.agallary.ui.theme.rememberUiFormFactor
 
 /** 底部导航的一项 */
 @Immutable
@@ -121,15 +122,14 @@ fun GlassNavBar(
 ) {
     val spec = LocalGlass.current
     val scheme = MaterialTheme.colorScheme
-    val cfg = LocalConfiguration.current
-    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-        cfg.screenWidthDp > cfg.screenHeightDp
+    val formFactor = rememberUiFormFactor()
+    val horizontalNav = formFactor.navBarHorizontalLayout
     val safeBottomAndHorizontalInsets = WindowInsets.navigationBars.union(
         WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
     )
 
     if (!spec.isGlass) {
-        if (isLandscape) {
+        if (horizontalNav) {
             Column(Modifier.fillMaxWidth()) {
                 HorizontalDivider(thickness = 0.75.dp, color = spec.solidBorder)
                 Surface(color = scheme.surface, tonalElevation = 0.dp) {
@@ -137,8 +137,8 @@ fun GlassNavBar(
                         Modifier
                             .fillMaxWidth()
                             .windowInsetsPadding(safeBottomAndHorizontalInsets)
-                            .height(50.dp)
-                            .padding(horizontal = 16.dp),
+                            .height(formFactor.navSolidHeight)
+                            .padding(horizontal = formFactor.navOuterHorizontalPadding),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -147,9 +147,9 @@ fun GlassNavBar(
                             val source = remember { MutableInteractionSource() }
                             Row(
                                 Modifier
-                                    .widthIn(max = 180.dp)
+                                    .widthIn(max = formFactor.navSolidItemMaxWidth)
                                     .weight(1f)
-                                    .height(38.dp)
+                                    .height(formFactor.navSolidItemHeight)
                                     .clip(CircleShape)
                                     .background(if (isSel) scheme.primaryContainer else Color.Transparent, CircleShape)
                                     .pressScale(source, 0.94f, enabled = !spec.reduceMotion)
@@ -166,13 +166,14 @@ fun GlassNavBar(
                                         if (s) item.selectedIcon else item.icon,
                                         contentDescription = null,
                                         tint = if (isSel) scheme.onPrimaryContainer else scheme.onSurfaceVariant,
-                                        modifier = Modifier.size(19.dp)
+                                        modifier = Modifier.size(formFactor.navIconSize)
                                     )
                                 }
-                                Spacer(Modifier.width(6.dp))
+                                Spacer(Modifier.width(formFactor.navItemSpacing))
                                 Text(
                                     item.label,
                                     style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = formFactor.navLabelFontSize,
                                         fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium
                                     ),
                                     color = if (isSel) scheme.primary else scheme.onSurfaceVariant,
@@ -214,26 +215,26 @@ fun GlassNavBar(
         return
     }
 
-    val dockHeight = if (isLandscape) 46.dp else 66.dp
-    val pillHeight = if (isLandscape) 36.dp else 54.dp
-    val dockMaxWidth = if (isLandscape) 430.dp else 520.dp
-    val dockShape = if (isLandscape) CircleShape else DockShape
-    val activeShape = if (isLandscape) CircleShape else ActivePillShape
+    val dockHeight = formFactor.navDockHeight
+    val pillHeight = formFactor.navActivePillHeight
+    val dockMaxWidth = formFactor.navDockMaxWidth
+    val dockShape = if (horizontalNav) CircleShape else DockShape
+    val activeShape = if (horizontalNav) CircleShape else ActivePillShape
 
     Box(
         Modifier
             .fillMaxWidth()
             .then(
-                if (isLandscape) {
+                if (formFactor.isLandscape) {
                     Modifier.windowInsetsPadding(safeBottomAndHorizontalInsets)
                 } else {
                     Modifier.navigationBarsPadding()
                 }
             )
             .padding(
-                start = if (isLandscape) 16.dp else 18.dp,
-                end = if (isLandscape) 16.dp else 18.dp,
-                bottom = if (isLandscape) 8.dp else 12.dp
+                start = formFactor.navOuterHorizontalPadding,
+                end = formFactor.navOuterHorizontalPadding,
+                bottom = formFactor.navOuterBottomPadding
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -244,7 +245,7 @@ fun GlassNavBar(
                 .height(dockHeight)
                 .glassSurface(LocalHazeState.current, dockShape)
         ) {
-            BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = if (isLandscape) 5.dp else 6.dp)) {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = formFactor.navInnerHorizontalPadding)) {
             val itemW = maxWidth / items.size
             val animatedX by animateDpAsState(
                 targetValue = itemW * selected,
@@ -297,7 +298,7 @@ fun GlassNavBar(
                         animationSpec = if (spec.reduceMotion) Motion.standard(Motion.REDUCE) else Motion.gentleSpring(),
                         label = "navScale"
                     )
-                    if (isLandscape) {
+                    if (horizontalNav) {
                         Row(
                             Modifier
                                 .weight(1f)
@@ -326,14 +327,15 @@ fun GlassNavBar(
                                         if (s) item.selectedIcon else item.icon,
                                         contentDescription = null,
                                         tint = contentColor,
-                                        modifier = Modifier.size(19.dp)
+                                        modifier = Modifier.size(formFactor.navIconSize)
                                     )
                                 }
                             }
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(formFactor.navItemSpacing))
                             Text(
                                 item.label,
                                 style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = formFactor.navLabelFontSize,
                                     fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium
                                 ),
                                 color = contentColor,
@@ -370,14 +372,15 @@ fun GlassNavBar(
                                         if (s) item.selectedIcon else item.icon,
                                         contentDescription = null,
                                         tint = contentColor,
-                                        modifier = Modifier.size(23.dp)
+                                        modifier = Modifier.size(formFactor.navIconSize)
                                     )
                                 }
                             }
-                            Spacer(Modifier.height(2.dp))
+                            Spacer(Modifier.height(formFactor.navItemSpacing))
                             Text(
                                 item.label,
                                 style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = formFactor.navLabelFontSize,
                                     fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium
                                 ),
                                 color = contentColor,
@@ -395,17 +398,19 @@ fun GlassNavBar(
 
 /**
  * 多选操作条（时间流、媒体库、文件夹、搜索、回收站、隐藏媒体共用）。
- * - 毛玻璃：竖屏 66dp 悬浮光学玻璃胶囊，横屏收窄为 48dp 紧凑单行胶囊；
+ * - 毛玻璃：手机竖屏 66dp 悬浮光学玻璃胶囊，紧凑手机横屏 48dp 单行胶囊，平板横屏 62dp 舒展大胶囊；
  * - 纯色：简洁贴底表面 + 顶部微分割线。触控目标 ≥ 48dp。
  */
 @Composable
 fun GlassActionBar(actions: ImmutableList<BarAction>) {
     val spec = LocalGlass.current
     val scheme = MaterialTheme.colorScheme
-    val cfg = LocalConfiguration.current
-    val isLandscape = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-        cfg.screenWidthDp > cfg.screenHeightDp
+    val formFactor = rememberUiFormFactor()
+    val horizontalBar = formFactor.actionBarHorizontalLayout
     val compactActions = actions.size >= 6
+    val iconSize = formFactor.actionIconSize(compactActions)
+    val labelFontSize = formFactor.actionLabelFontSize(compactActions)
+    val itemSpacing = formFactor.actionItemSpacing(compactActions)
     val safeBottomAndHorizontalInsets = WindowInsets.navigationBars.union(
         WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
     )
@@ -418,18 +423,20 @@ fun GlassActionBar(actions: ImmutableList<BarAction>) {
                     Modifier
                         .fillMaxWidth()
                         .then(
-                            if (isLandscape) Modifier.windowInsetsPadding(safeBottomAndHorizontalInsets)
+                            if (formFactor.isLandscape) Modifier.windowInsetsPadding(safeBottomAndHorizontalInsets)
                             else Modifier.navigationBarsPadding()
                         )
-                        .padding(vertical = if (isLandscape) 2.dp else 4.dp)
+                        .padding(vertical = if (formFactor.isCompactLandscape) 2.dp else 4.dp)
                 ) {
                     actions.forEach {
                         ActionItem(
                             action = it,
-                            modifier = Modifier.weight(1f).height(if (isLandscape) 48.dp else 58.dp),
+                            modifier = Modifier.weight(1f).height(formFactor.actionBarSolidItemHeight),
                             pressable = !spec.reduceMotion,
-                            compact = compactActions,
-                            horizontal = isLandscape
+                            horizontal = horizontalBar,
+                            iconSize = iconSize,
+                            labelFontSize = labelFontSize,
+                            itemSpacing = itemSpacing
                         )
                     }
                 }
@@ -437,29 +444,32 @@ fun GlassActionBar(actions: ImmutableList<BarAction>) {
         }
         return
     }
+    val outerHorizontalPadding = if (compactActions && !formFactor.isTablet) 10.dp else formFactor.navOuterHorizontalPadding
     Box(
         Modifier
             .fillMaxWidth()
             .then(
-                if (isLandscape) Modifier.windowInsetsPadding(safeBottomAndHorizontalInsets)
+                if (formFactor.isLandscape) Modifier.windowInsetsPadding(safeBottomAndHorizontalInsets)
                 else Modifier.navigationBarsPadding()
             )
             .padding(
-                start = if (compactActions) 10.dp else 18.dp,
-                end = if (compactActions) 10.dp else 18.dp,
-                bottom = if (isLandscape) 8.dp else 12.dp
+                start = outerHorizontalPadding,
+                end = outerHorizontalPadding,
+                bottom = formFactor.navOuterBottomPadding
             ),
         contentAlignment = Alignment.Center
     ) {
         Box(
             Modifier
-                .widthIn(max = if (isLandscape && compactActions) 660.dp else 560.dp)
+                .widthIn(max = formFactor.actionBarMaxWidth(compactActions))
                 .fillMaxWidth()
-                .height(if (isLandscape) 48.dp else 66.dp)
-                .glassSurface(LocalHazeState.current, if (isLandscape) CircleShape else DockShape)
+                .height(formFactor.actionBarHeight)
+                .glassSurface(LocalHazeState.current, if (horizontalBar) CircleShape else DockShape)
         ) {
             Row(
-                Modifier.fillMaxSize().padding(horizontal = if (compactActions) 6.dp else 10.dp),
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = if (formFactor.isTablet) 14.dp else if (compactActions) 6.dp else 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 actions.forEach {
@@ -467,8 +477,10 @@ fun GlassActionBar(actions: ImmutableList<BarAction>) {
                         action = it,
                         modifier = Modifier.weight(1f).fillMaxHeight(),
                         pressable = !spec.reduceMotion,
-                        compact = compactActions,
-                        horizontal = isLandscape
+                        horizontal = horizontalBar,
+                        iconSize = iconSize,
+                        labelFontSize = labelFontSize,
+                        itemSpacing = itemSpacing
                     )
                 }
             }
@@ -481,8 +493,10 @@ private fun ActionItem(
     action: BarAction,
     modifier: Modifier,
     pressable: Boolean,
-    compact: Boolean = false,
-    horizontal: Boolean = false
+    horizontal: Boolean = false,
+    iconSize: Dp = 22.dp,
+    labelFontSize: TextUnit = 11.sp,
+    itemSpacing: Dp = 3.dp
 ) {
     val scheme = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
@@ -502,12 +516,12 @@ private fun ActionItem(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(if (compact) 17.dp else 19.dp))
-            Spacer(Modifier.width(if (compact) 4.dp else 5.dp))
+            Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(iconSize))
+            Spacer(Modifier.width(itemSpacing))
             Text(
                 action.label,
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = if (compact) 10.sp else 11.sp,
+                fontSize = labelFontSize,
                 color = labelColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -519,12 +533,12 @@ private fun ActionItem(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(if (compact) 20.dp else 22.dp))
-            Spacer(Modifier.height(3.dp))
+            Icon(action.icon, contentDescription = action.label, tint = tint, modifier = Modifier.size(iconSize))
+            Spacer(Modifier.height(itemSpacing))
             Text(
                 action.label,
                 style = MaterialTheme.typography.labelSmall,
-                fontSize = if (compact) 10.sp else 11.sp,
+                fontSize = labelFontSize,
                 color = labelColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
