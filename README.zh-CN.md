@@ -1,6 +1,6 @@
 [English](README.md) | **简体中文**
 
-# 画廊（Gallary / Agallary）
+# 画廊（Gallery / Agallery）
 
 一个**纯本地、完全不联网**的 Android 原生相册与多媒体应用，使用 **Kotlin + Jetpack Compose** 构建，全面兼容 **Android 10–17（API 29–37，100% 16KB 页对齐）**。
 
