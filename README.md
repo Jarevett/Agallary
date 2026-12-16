@@ -1,6 +1,6 @@
 **English** | [简体中文](README.zh-CN.md)
 
-# Gallary (Agallary)
+# Gallery (Agallery)
 
 A **100% offline, zero-network** native Android gallery and media viewer built with **Kotlin + Jetpack Compose**, supporting **Android 10–17 (API 29–37, full 16KB page-size alignment)**.
 
